@@ -77,17 +77,9 @@ final class MonthlyRentReconciliation
                     || ($contract['end_date'] && $contract['end_date'] < $first)) continue;
                 $entry = &$this->entry($report[$month], $contract);
                 try {
-                    $billingEnd=ArchivedRentCorrection::confirmedBillingEnd($contract,$month);
-                    if (!$terms || !$contract['start_date'] || !$billingEnd) {
-                        throw new RuntimeException('Нужны подтверждённые сроки и цены аренды.');
-                    }
-                    HandoverQuestion::assertBillingReady($this->db, (int)$id, $month);
-                    $openingDate = $previousStart !== null && substr($contract['start_date'],0,7) === $month
-                        ? $previousStart : $contract['start_date'];
-                    $planContract = array_replace($contract,['start_date'=>$openingDate,'end_date'=>$billingEnd]);
-                    $entry['planned'][$contract['number']] = $sharedRent !== null
-                        ? self::prorateSharedRent($sharedRent, $contract, $first, $last)
-                        : BillableMonthlyPlan::calculate($planContract, $terms, [], $month)['amount'];
+                    $entry['planned'][$contract['number']] = self::plannedAmount(
+                        $this->db,$contract,$terms,$month,$first,$last,$sharedRent,$previousStart
+                    );
                 } catch (RuntimeException $error) {
                     if ($error instanceof \PDOException) throw $error;
                     $entry['planned'][$contract['number']] = null;
@@ -306,6 +298,32 @@ final class MonthlyRentReconciliation
     private static function includesContract(array $contract,string $month,array $preceding): bool
     {
         return $contract['status']==='active' || $month<=($preceding[$contract['id']] ?? '');
+    }
+
+    public static function contractAmount(PDO $db,array $contract,string $month): ?string
+    {
+        if (!PhysicalRentScope::contract($contract)) return null;
+        [$first,$last] = InvoicePeriods::bounds($month);
+        if (($contract['start_date'] && $contract['start_date'] > $last)
+            || ($contract['end_date'] && $contract['end_date'] < $first)) return null;
+        $terms = PhysicalRentScope::terms(BillableTerms::forContract($db,(int)$contract['id']));
+        return self::plannedAmount($db,$contract,$terms,$month,$first,$last,
+            self::sharedMonthlyRent($db,$contract,$terms),self::previousReplacementTermStart($contract,$terms));
+    }
+
+    private static function plannedAmount(PDO $db,array $contract,array $terms,string $month,string $first,string $last,
+        ?string $sharedRent,?string $previousStart): string
+    {
+        $billingEnd = ArchivedRentCorrection::confirmedBillingEnd($contract,$month);
+        if (!$terms || !$contract['start_date'] || !$billingEnd) {
+            throw new RuntimeException('Нужны подтверждённые сроки и цены аренды.');
+        }
+        HandoverQuestion::assertBillingReady($db,(int)$contract['id'],$month);
+        if ($sharedRent !== null) return self::prorateSharedRent($sharedRent,$contract,$first,$last);
+        $openingDate = $previousStart !== null && substr($contract['start_date'],0,7) === $month
+            ? $previousStart : $contract['start_date'];
+        $planContract = array_replace($contract,['start_date'=>$openingDate,'end_date'=>$billingEnd]);
+        return BillableMonthlyPlan::calculate($planContract,$terms,[],$month)['amount'];
     }
 
     /** Include the old object in the month of a confirmed uninterrupted replacement. */

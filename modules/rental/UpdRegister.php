@@ -24,8 +24,9 @@ final class UpdRegister
 
     public static function invoices(PDO $db,string $month,int $id=0): array
     {
-        $query=$db->prepare('SELECT i.*,c.party_id,c.number AS contract_number FROM invoices i
-            JOIN contracts c ON c.id=i.contract_id WHERE (?=0 OR i.id=?) AND ('.InvoicePeriods::rentalPredicate().'
+        $query=$db->prepare('SELECT i.*,c.party_id,c.number AS contract_number,p.name AS party_name FROM invoices i
+            JOIN contracts c ON c.id=i.contract_id JOIN parties p ON p.id=c.party_id
+            WHERE (?=0 OR i.id=?) AND ('.InvoicePeriods::rentalPredicate().'
             OR i.period=? OR EXISTS (SELECT 1 FROM rental_facts f WHERE f.operative=1 AND f.namespace IN (?,?)
                 AND f.source_key=CONCAT(i.id,\':\',?))) ORDER BY i.id DESC');
         $query->execute([$id,$id,...InvoicePeriods::rentalParameters($month),$month,UpdEvidence::BASIS,self::DRAFT,$month]);
