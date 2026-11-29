@@ -26,6 +26,11 @@ def fragment(response):
     return Fields(response.text).values
 
 
+def progress_events(response):
+    assert response.headers['Content-Type'].startswith('text/event-stream')
+    return [json.loads(line[6:]) for line in response.iter_lines() if line.startswith(b'data: ')]
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--base', required=True)
 parser.add_argument('--accounts', required=True, help='Private file of disposable local accounts')
@@ -44,7 +49,8 @@ with requests.Session() as session:
     }, timeout=15)
     assert login.ok and urlparse(login.url).path != '/login'
     page = session.get(url, timeout=15)
-    assert 'Локальная проверка в ERP.' in page.text and '/assets/yakovlev-testing.js' in page.text
+    assert 'Локальная проверка в ERP.' in page.text and '/assets/yakovlev-testing-progress.js' in page.text
+    assert 'id="yakovlev-progress"' in page.text
     session.headers['X-Requested-With'] = 'ERP-Fetch'
     initial = fragment(session.get(url, timeout=15))
 
@@ -65,5 +71,26 @@ with requests.Session() as session:
     cleaned = session.post(url, data=latest | {'test_action': 'cleanup'}, timeout=15)
     assert fragment(cleaned)['run'] != latest['run']
     assert 'Прогон очищен.' in cleaned.text
+    new_run = fragment(cleaned)
+    session.headers['Accept'] = 'text/event-stream'
+    with session.post(url, data=new_run | {'test_action': 'add:party'}, timeout=15, stream=True) as tracked:
+        events = progress_events(tracked)
+        assert [event['type'] for event in events] == ['start', 'step', 'step-end', 'finish']
+        assert events[2]['durationMs'] >= 0 and events[-1]['status'] == 200 and not events[-1]['failed']
+    with session.post(url, data=new_run | {'test_action': 'cleanup'}, timeout=15, stream=True) as stale:
+        events = progress_events(stale)
+        assert events[-1]['status'] == 409 and events[-1]['failed']
+    current = fragment(session.get(url, timeout=15))
+    assert int(current['revision']) == int(new_run['revision']) + 1
+    session.headers.pop('Accept')
+    with_invoice = fragment(session.post(url, data=current | {'test_action': 'add:invoice'}, timeout=15))
+    with session.post(url, data=with_invoice | {'test_action': 'cleanup'},
+                      headers={'Accept': 'text/event-stream'}, timeout=15, stream=True) as tracked:
+        events = progress_events(tracked)
+        assert [event['label'] for event in events if event['type'] == 'step'] == [
+            'Очистка — Счёт покупателю', 'Очистка — Контрагент 1С',
+        ]
+        assert sum(event['type'] == 'step-end' for event in events) == 2
+        assert not events[-1]['failed']
 
-print('Yakovlev testing: fragment, stale revision, sandbox boundary and cleanup OK')
+print('Yakovlev testing: fragment, stale revision, sandbox boundary, cleanup and timed progress OK')

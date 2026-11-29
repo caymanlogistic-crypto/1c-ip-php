@@ -31,16 +31,18 @@ foreach (['party','invoice','sale'] as $slot) {
 }
 $state['records']['party']['name_check'] = $rows['party']['Description'];
 $state['records']['invoice']['number'] = $rows['invoice']['Number'];
+$state['records']['sale']['number'] = $rows['sale']['Number'];
 $state['records']['sale']['posted'] = true;
 $state['contract'] = ['id'=>$ids['contract'],'description'=>$tag];
 $collections = ['Catalog_Контрагенты'=>'party','Catalog_ДоговорыКонтрагентов'=>'contract',
     'Document_СчетНаОплатуПокупателю'=>'invoice','Document_РеализацияТоваровУслуг'=>'sale',
     'Document_СчетФактураВыданный'=>'upd','Document_СчетФактураВыданный_ДокументыОснования'=>'upd_basis'];
 $writes = [];
+$failSaleRead = true;
 $loseSaleDeleteReceipt = true;
 $foreign = true;
 $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
-    static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,&$loseSaleDeleteReceipt,&$foreign,
+    static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,&$loseSaleDeleteReceipt,&$foreign,&$failSaleRead,
         $collections,$ids,$base,$prefix,$amounts):array {
         verify(str_starts_with($url,YakovlevSandbox::BASE),'The transport is pinned to the demo publication');
         $rest = rawurldecode(substr(explode('?',$url,2)[0],strlen(YakovlevSandbox::BASE)));
@@ -49,6 +51,10 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
         $id = $parts[2]??'';
         $verb = $parts[3]??'';
         if ($method==='GET') {
+            if ($kind==='sale' && $id===$ids['sale'] && $failSaleRead) {
+                $failSaleRead = false;
+                throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
+            }
             if ($id!=='') return (($rows[$kind]['Ref_Key']??null)===$id)?[200,$rows[$kind]]:[404,null];
             $values = match ($kind) {
                 'upd','upd_basis' => isset($rows['upd'])?[['Ref_Key'=>$rows['upd']['Ref_Key']]]:[],
@@ -77,7 +83,7 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
             unset($rows[$kind]);
             if ($kind==='sale' && $loseSaleDeleteReceipt) {
                 $loseSaleDeleteReceipt = false;
-                throw new RuntimeException('ONEC_SANDBOX_NETWORK_28');
+                throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
             }
         }
         return [204,null];
@@ -92,6 +98,11 @@ verify(!file_exists($file) && !file_exists($file.'.lock'),'Use an independent ru
 $service = new YakovlevSandboxRun($api,$actor);
 try {
     file_put_contents($file,Support::json($state));
+    $notice = $service->clean($state['id'],$state['revision']);
+    $state = $service->read();
+    verify(!$writes && !isset($state['pending']) && $rows['sale']['Posted'],'Timed-out read stops before any mutation');
+    verify(str_contains($notice,YakovlevSandbox::TIMEOUT_MESSAGE)
+        && $state['results']['sale']['number']==='TEST-SALE','Timeout explains the failure and keeps the affected document number');
     $state = $service->apply('upd',true,$state['id'],$state['revision']);
     verify(($state['records']['upd']['number']??null)==='TEST-UPD','Native issued invoice is checked before success '.Support::json([$state['results']['upd']??null,$writes]));
     $service->clean($state['id'],$state['revision']);

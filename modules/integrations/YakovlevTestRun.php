@@ -88,7 +88,7 @@ final class YakovlevTestRun
         return $run;
     }
 
-    public static function clean(array $run,string $id,int $revision,bool $saleOnly=false): array
+    public static function clean(array $run,string $id,int $revision,bool $saleOnly=false,?YakovlevTestProgress $progress=null): array
     {
         if ($run['id']!==$id || $run['revision']!==$revision || !$run['records']) {
             throw new \RuntimeException('Состояние прогона изменилось. Обновите страницу.',409);
@@ -99,14 +99,18 @@ final class YakovlevTestRun
         $groups = $saleOnly ? ['sale'] : ['draft','invitation','upd','sale','invoice','party'];
         foreach ($groups as $group) {
             if (!isset($run['records'][$group])) continue;
-            if ($group!=='sale' || $run['records']['sale']['posted']) {
-                $run = self::apply($run,$group,false,$run['id'],$run['revision']);
-            }
-            if ($group==='sale') {
-                $run['results']['sale'] = array_replace($run['results']['sale'],['status'=>'Удалена']);
-                unset($run['records']['sale']);
-                $run['revision']++;
-            }
+            $undo = static function () use (&$run,$group): void {
+                if ($group!=='sale' || $run['records']['sale']['posted']) {
+                    $run = self::apply($run,$group,false,$run['id'],$run['revision']);
+                }
+                if ($group==='sale') {
+                    $run['results']['sale'] = array_replace($run['results']['sale'],['status'=>'Удалена']);
+                    unset($run['records']['sale']);
+                    $run['revision']++;
+                }
+            };
+            if ($progress) $progress->measure('Очистка — '.self::GROUPS[$group][0],$undo);
+            else $undo();
         }
         if (!$saleOnly) $run['id'] = Support::uuid();
         return $run;
