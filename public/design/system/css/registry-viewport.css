@@ -25,3 +25,33 @@
 .registry-ui-horizontal-range:hover::-webkit-slider-thumb{border-color:var(--p-text)}
 .registry-ui-horizontal-range:hover::-moz-range-thumb{border-color:var(--p-text)}
 .registry-ui-data :is(th,td).registry-ui-number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+.registry-ui-card table.registry-ui-data[data-column-profile="rental-issue-schedule"]{min-width:620px}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(1){width:auto}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(2){width:14%}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(3){width:22%}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(4){width:20%}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(5){width:132px}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] td{white-space:normal}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-child{text-overflow:clip}
+
+/* Keep adjacent amounts comparable at all widths; reveal document metadata in its own column on wide desktops. */
+.registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:620px}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(1){width:auto}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:is(:nth-child(2),:nth-child(4)){width:19%}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(3){width:23%}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(6){width:104px}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] td.registry-ui-number .registry-ui-reason{white-space:normal}
+@media(max-width:1539px){
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] :is(col,th,td):nth-child(5){display:none}
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] td.registry-ui-number{vertical-align:top}
+}
+@media(max-width:700px){
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] td.registry-column-text{white-space:normal;overflow-wrap:anywhere}
+}
+@media(min-width:1540px){
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:is(:nth-child(2),:nth-child(3),:nth-child(4)){width:200px}
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(5){width:24%}
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(6){width:140px}
+  table.registry-ui-data[data-column-profile="rental-amount-comparison"] .registry-amount-reference-inline{display:none}
+}

@@ -7,6 +7,27 @@ use RuntimeException;
 
 final class PaymentDayCalendar
 {
+    public static function lastWorkdayOfMonth(string $month): array
+    {
+        [$first,$last] = InvoicePeriods::bounds($month);
+        $source = self::approved('working');
+        if ($source) {
+            $days = array_fill_keys($source['days'],true);
+            $isWorking = static fn(string $date): bool => isset($days[$date]);
+        } else {
+            $local = !getenv('APP_STAND') && in_array(PHP_SAPI,['cli','cli-server'],true) ? SourceCalendar::registered() : null;
+            if (!$local) return ['question'=>'Подтвердите рабочий календарь для даты УПД.'];
+            $source = $local->metadata();
+            $isWorking = $local->isWorkingDate(...);
+        }
+        for ($cursor = new DateTimeImmutable($last); ; $cursor = $cursor->modify('-1 day')) {
+            $date = $cursor->format('Y-m-d');
+            if ($date < $first || $date < $source['valid_from'] || $date > $source['valid_to']) break;
+            if ($isWorking($date)) return ['date'=>$date,'source'=>$source['source']];
+        }
+        return ['question'=>'В рабочем календаре нет подтверждённой даты выпуска УПД за этот месяц.'];
+    }
+
     public static function after(string $date, int $days, string $unit, bool $operative = false, bool $proof = false): array
     {
         $start = new DateTimeImmutable(Service::date($date));

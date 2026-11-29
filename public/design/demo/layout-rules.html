@@ -245,4 +245,24 @@
 <tr><td>Следующий контрагент</td><td></td></tr></tbody></table></div>
 </section>
 <script defer src="/assets/source-registry-components.js"></script>
+<section id="amount-comparison" class="table-card registry-ui-card registry-ui-card--full-width">
+<section class="panel-section"><h2 class="section-title">Сравнение трёх сумм</h2><p class="registry-ui-secondary">Реестр занимает ширину рабочей области. Три суммы стоят рядом и выровнены вправо. На широком экране реквизиты счёта вынесены в отдельную колонку. На узком они остаются под суммой, прокручивается только таблица.</p></section>
+<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-amount-comparison">
+<colgroup><col class="registry-column-text"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-text"><col class="registry-column-text"></colgroup>
+<thead><tr><th scope="col">Арендатор / договор</th><th scope="col" class="registry-ui-number">Расчёт ERP</th><th scope="col" class="registry-ui-number">Выставлено в 1С</th><th scope="col" class="registry-ui-number">Получено в 1С</th><th scope="col">Счёт 1С</th><th scope="col">Статус</th></tr></thead>
+<tbody>
+<tr><td class="registry-column-text">ООО «Пример аренды»<div class="registry-ui-reason">Дог. № 65</div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽<div class="registry-amount-reference-inline"><div class="registry-ui-reason">№ А-001322</div><div class="registry-ui-reason">Счёт целиком 72&nbsp;450,00&nbsp;₽</div></div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-column-text"><div class="registry-ui-reason">№ А-001322</div><div class="registry-ui-reason">Счёт целиком 72&nbsp;450,00&nbsp;₽</div></td><td class="registry-column-text"><span class="registry-ui-status">Сошлось</span></td></tr>
+<tr><td class="registry-column-text">ООО «Учебный контрагент»<div class="registry-ui-reason">Дог. № 24</div></td><td class="registry-ui-number">44&nbsp;280,00&nbsp;₽</td><td class="registry-ui-number">44&nbsp;279,99&nbsp;₽</td><td class="registry-ui-number">44&nbsp;279,99&nbsp;₽</td><td class="registry-column-text"><div class="registry-ui-reason">Сумма по договору</div></td><td class="registry-column-text"><span class="registry-ui-status registry-ui-error">Расхождение</span></td></tr>
+</tbody></table></div></section>
+<section id="document-schedule" class="table-card registry-ui-card registry-ui-card--full-width">
+<section class="panel-section"><h2 class="section-title">График выставления</h2></section>
+<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-issue-schedule">
+<colgroup><col class="registry-column-text"><col class="registry-column-text"><col class="registry-column-text"><col class="registry-column-text"><col class="registry-column-text"></colgroup>
+<thead><tr><th scope="col">Документы</th><th scope="col">Проверка</th><th scope="col">Плановый выпуск</th><th scope="col">Состояние</th><th scope="col">Действия</th></tr></thead>
+<tbody>
+<tr><td><strong class="registry-ui-primary">Выставление УПД за аренду</strong><div class="registry-ui-reason">За ноябрь 2026</div></td><td>29.11.2026</td><td>30.11.2026</td><td>Доступна сверка УПД</td><td><button class="btn btn-primary" type="button">Сверить УПД</button></td></tr>
+<tr><td><strong class="registry-ui-primary">Переменные расходы · часть 1</strong><div class="registry-ui-reason">За ноябрь 2026</div></td><td>04.12.2026</td><td>05.12.2026</td><td>Данные не настроены</td><td><button class="btn btn-secondary" type="button">Подробности</button></td></tr>
+<tr><td><strong class="registry-ui-primary">Переменные расходы · часть 2</strong><div class="registry-ui-reason">За ноябрь 2026</div></td><td>14.12.2026</td><td>15.12.2026</td><td>Данные не настроены</td><td><button class="btn btn-secondary" type="button">Подробности</button></td></tr>
+<tr><td><strong class="registry-ui-primary">Счета за аренду</strong><div class="registry-ui-reason">За январь 2027</div></td><td>19.12.2026</td><td>20.12.2026</td><td>Доступен расчёт счетов</td><td><button class="btn btn-secondary" type="button">Подробности</button></td></tr>
+</tbody></table></div></section>
 </body></html>

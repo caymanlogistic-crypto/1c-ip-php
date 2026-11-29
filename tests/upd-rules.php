@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Rental\{UpdEvidence,UpdRegister};
+use Modules\Rental\{UpdEvidence,UpdOnecCheck,UpdRegister};
 
 function updExpect(mixed $actual,mixed $expected,string $case): void
 {
@@ -15,7 +15,27 @@ $db=new class extends PDO {
     public function __construct() {}
 };
 $date=new ReflectionMethod(UpdRegister::class,'datePlan');
-foreach (['rent','regular','extra'] as $kind) {
+$calendar=tempnam(sys_get_temp_dir(),'upd-calendar-');
+if ($calendar===false) throw new RuntimeException('Cannot create workday calendar fixture.');
+try {
+    $contents=json_encode(['unit'=>'working','admitted'=>true,'source'=>'UPD rules fixture',
+        'valid_from'=>'2026-10-30','valid_to'=>'2026-12-31',
+        'days'=>['2026-10-30','2026-11-30','2026-12-30']],JSON_THROW_ON_ERROR);
+    if (file_put_contents($calendar,$contents)===false) throw new RuntimeException('Cannot write workday calendar fixture.');
+    putenv('APP_RENTAL_WORKING_CALENDAR_FILE='.$calendar);
+    putenv('APP_RENTAL_WORKING_CALENDAR_SHA256='.hash('sha256',$contents));
+    foreach (['2026-10'=>'2026-10-30','2026-11'=>'2026-11-30','2026-12'=>'2026-12-30'] as $month=>$expected) {
+        $result=$date->invoke(null,$db,[],$month,'rent','company');
+        updExpect($result['date'],$expected,'last working day for rent in '.$month);
+    }
+    $unknown=$date->invoke(null,$db,[],'2027-01','rent','company');
+    updExpect(isset($unknown['date']),false,'month-end date requires calendar coverage');
+} finally {
+    putenv('APP_RENTAL_WORKING_CALENDAR_FILE');
+    putenv('APP_RENTAL_WORKING_CALENDAR_SHA256');
+    unlink($calendar);
+}
+foreach (['regular','extra'] as $kind) {
     $result=$date->invoke(null,$db,[],'2026-10',$kind,'company');
     updExpect($result['date'],'2026-10-31','month end remains Saturday for '.$kind);
 }
@@ -25,3 +45,12 @@ foreach ([['rent','entrepreneur'],['pass','person'],['regular','person'],['rent'
 }
 updExpect(UpdEvidence::money('50000.00000000'),'50000.00','exact amount from stored archive');
 updExpect(UpdEvidence::money('50000.001'),null,'archive cents are never rounded silently');
+updExpect(UpdOnecCheck::compare('120.00','120.00000000','120.00')['matched'],true,'cross-source equality at money precision');
+updExpect(UpdOnecCheck::compare('120.00','120.00',null)['matched'],false,'missing payment evidence cannot match');
+updExpect(UpdOnecCheck::compare('120.00','120.00','100.00')['mismatch'],true,'partial payment is visible as a difference');
+$compared=UpdOnecCheck::index([['planned'=>['1'=>'120.00'],'billed'=>[
+    ['contract'=>'1','invoice_id'=>10,'amount'=>'70.00','paid_from_1c'=>'70.00','bank_confirmed'=>true],
+    ['contract'=>'1','invoice_id'=>11,'amount'=>'50.00','paid_from_1c'=>'50.00','bank_confirmed'=>false],
+]]]);
+updExpect($compared[10]['billed'],'120.00','split invoices compare to the contract total once');
+updExpect($compared[10]['bank_confirmed'],false,'one unconfirmed bank source prevents completion');
