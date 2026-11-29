@@ -121,19 +121,18 @@ final class UpdCard
                 : ($group==='prepared' ? ' registry-ui-success' : '')).'">'
                 .View::e(match ($group) {
                     'resolved'=>'Сумма принята',
+                    'review'=>'На сверке · суммы совпали',
                     'figures'=>$moneyMismatch
                         ? (!$amountDecision && UpdAmountDecision::token($check)!==null ? 'Расхождение сумм' : ($paymentIssue ?? 'Расхождение'))
                         : $statusLabel,
                     default=>$statusLabel,
                 }).'</span>';
-            if ($group==='review') $decision.=self::note('Суммы совпали');
             $action=in_array($group,['figures','resolved'],true)
                 ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch),
                     $group==='resolved' ? 'Решение' : 'Разобрать') : '';
             $url=View::e(self::route($month,(int)$invoice['id'],$filter));
             $tenant=$choice.'<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
-                .'<div class="registry-ui-reason">Дог. № '.View::e($invoice['contract_number']).' · '
-                .'<a href="'.$url.'" data-rental-open="'.$url.'" aria-label="Открыть основание">Основание</a></div>';
+                .'<div class="registry-ui-reason"><a href="'.$url.'" data-rental-open="'.$url.'" aria-label="Открыть основание">Основание</a></div>';
             $invoiceReference='';
             if (($check['count'] ?? 0)>1) {
                 $invoiceReference=self::note('Сумма по договору');
@@ -144,7 +143,8 @@ final class UpdCard
                 }
             }
             $invoiceCell=self::money($check['billed']).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
-            $cells=[$tenant,self::money($check['calculated']),$invoiceCell,self::money($check['received']),$invoiceReference,$decision,$action];
+            $cells=[$tenant,View::e($invoice['contract_number']),self::money($check['calculated']),$invoiceCell,
+                self::money($check['received']),$invoiceReference,$decision,$action];
             if ($filter==='figures' && $moneyMismatch) $priorityIssues[]=$cells;
             else $rows[]=$cells;
         }
@@ -160,12 +160,13 @@ final class UpdCard
             if (!in_array($filter,['all','figures'],true)) continue;
             $serviceAction=$service['service_id']
                 ? self::issueAction('/rental/service?'.http_build_query(['id'=>$service['service_id'],'period'=>$month]),'Разобрать') : '';
-            $rows[]=['<strong>Договор № '.View::e($lease['number']).'</strong><div>'.View::e($service['kind']).'</div>',
+            $rows[]=[View::e($service['kind']),View::e($lease['number']),
                 self::money($service['amount']),'—','—','','<strong class="registry-ui-error">Нет счёта</strong>',$serviceAction];
         }
-        $table=Controller::table(['Арендатор / договор','Расчёт ERP','Выставлено в 1С',
+        $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
-            ['text','money','money','money','text','text','text'],inferRowLinks:false,profile:'rental-amount-comparison');
+            ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
+            profile:'rental-amount-comparison',horizontalScroll:true);
         $reconciliation=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query([
             'first'=>$month,'last'=>$month,
         ]);
@@ -190,7 +191,8 @@ final class UpdCard
             $tabs[$key]=[$label,$counts[$key]];
         }
         $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
-            .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$form.$toolbar.$actions.$table.'</section>';
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll">'.$form.$toolbar.$actions.$table.'</section>'
+            .'<script defer src="/design/system/registry-interactions.js"></script>';
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
 
