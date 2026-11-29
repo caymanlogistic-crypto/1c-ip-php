@@ -134,4 +134,7 @@
   document.querySelector('[data-open-invoice-reading]')?.addEventListener('click',()=>{
     document.getElementById('invoice-reading-dialog').showModal();
   });
+  document.querySelector('[data-open-upd-draft]')?.addEventListener('click',()=>{
+    document.getElementById('upd-draft-dialog').showModal();
+  });
 })();

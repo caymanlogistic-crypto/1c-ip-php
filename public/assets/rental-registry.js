@@ -134,33 +134,20 @@
       return Number(a.dataset.updPosition)-Number(b.dataset.updPosition);
     });
     let visible = 0;
-    let canPrepare = false;
     const empty = tbody.querySelector('[data-registry-empty]');
     for (const row of rows) {
       row.hidden = flag!=='all' && row.dataset.updGroup!==flag;
       if (!row.hidden) visible++;
-      const choice = row.querySelector('input[type="checkbox"]');
-      if (choice) {
-        choice.checked = false;
-        choice.disabled = row.hidden;
-        canPrepare ||= !row.hidden;
-      }
-      for (const link of row.querySelectorAll('a[data-rental-open]')) {
-        const url = localURL(link.href);
-        if (url.pathname!=='/rental/upd') continue;
-        if (flag==='all') url.searchParams.delete('flag');
-        else url.searchParams.set('flag',flag);
-        link.href = link.dataset.rentalOpen = url.pathname + url.search;
-      }
       tbody.insertBefore(row,empty);
     }
     empty.hidden = visible!==0;
-    const prepare = list.querySelector('[data-upd-prepare]');
-    if (prepare) {
-      prepare.hidden = !canPrepare;
-      prepare.querySelector('input[type="checkbox"]').checked = false;
+    for (const link of list.querySelectorAll('a[data-rental-open]')) {
+      const url = localURL(link.href);
+      if (url.pathname!=='/rental/upd') continue;
+      if (flag==='all') url.searchParams.delete('flag');
+      else url.searchParams.set('flag',flag);
+      link.href = link.dataset.rentalOpen = url.pathname + url.search;
     }
-    list.querySelector('input[name="flag"]').value = flag;
     for (const tab of form.querySelectorAll('button[name="flag"]')) {
       tab.classList.toggle('is-active',tab===button);
       tab.setAttribute('aria-pressed',String(tab===button));
@@ -219,6 +206,12 @@
     searchTimer = setTimeout(()=>fromForm(form), 220);
   });
   document.addEventListener('change', event=>{
+    const draft = event.target.closest('form[data-upd-draft-limit]');
+    if (draft && event.target.matches('input[type="checkbox"]')) {
+      const count = draft.querySelectorAll('input[type="checkbox"]:checked').length;
+      const save = [...draft.elements].find(control=>control.hasAttribute('data-upd-draft-save'));
+      if (save) save.disabled = count===0 || count>Number(draft.dataset.updDraftLimit);
+    }
     const form = event.target.closest('form[data-rental-registry-filter]');
     if (form && !form.closest('dialog') && event.target.matches('select,input[type=checkbox],input[type=month]')) fromForm(form);
   });

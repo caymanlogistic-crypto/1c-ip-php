@@ -10,6 +10,7 @@ final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
+    private const DRAFT_ACTION='Выставить УПД и сохранить в черновики';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','resolved'=>'Решены',
         'ready'=>'К подготовке','prepared'=>'Подготовлены','excluded'=>'Исключены'];
 
@@ -27,6 +28,7 @@ final class UpdCard
             unset($input['flag'],$input['action']);
             try {
                 $result=Service::command($action,$input);
+                if ($action===UpdRegister::SAVE) $filter='prepared';
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                 if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
@@ -37,14 +39,16 @@ final class UpdCard
             }
             $_SESSION['rental_notice']=$result['message'];
             if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')!=='ERP-Fetch') Http::redirect(self::route($month,filter:$filter));
-            if ($action===UpdAmountDecision::SAVE) {
-                header('X-Rental-Completion-URL: '.self::route($month,filter:$filter));
-                return '';
-            }
-            return self::listing($month,$filter);
+            header('X-Rental-Completion-URL: '.self::route($month,filter:$filter));
+            return '';
         }
         $month=UpdRegister::month($_GET['month'] ?? date('Y-m'));
         $filter=self::filter($_GET['flag'] ?? null);
+        if (($_GET['view'] ?? null)==='prepare') {
+            RegularInvoice::requireAccess(2);
+            if (!UpdAmountDecision::canDecide()) throw new RuntimeException('Нет права сохранять черновики УПД.',403);
+            return self::listing($month,$filter,prepare:true);
+        }
         return isset($_GET['id']) ? self::detail($month,(int)$_GET['id'],$filter,($_GET['view'] ?? null)==='amount') : self::listing($month,$filter);
     }
 
@@ -60,14 +64,10 @@ final class UpdCard
         return is_string($value) && isset(self::FILTERS[$value]) ? $value : 'all';
     }
 
-    private static function listing(string $month,string $filter): string
+    private static function listing(string $month,string $filter,bool $prepare=false): string
     {
         $db=DB::pdo();
-        $form='<form method="post" action="'.self::ROUTE.'" id="'.self::FORM.'" hidden>'
-            .PremisesActsCard::hidden('_csrf',Http::csrf()).PremisesActsCard::hidden('month',$month)
-            .PremisesActsCard::hidden('flag',$filter)
-            .PremisesActsCard::hidden('command_key',bin2hex(random_bytes(16))).'</form>';
-        $ready=false;
+        $ready=[];
         $rows=[];
         $priorityIssues=[];
         $counts=array_fill_keys(array_keys(self::FILTERS),0);
@@ -101,12 +101,8 @@ final class UpdCard
             $counts['all']++;
             $counts[$group]++;
             $visible=$filter==='all' || $filter===$group;
-            $choice='';
             if ($canPrepare) {
-                $ready=true;
-                $choice='<label class="registry-ui-checkbox"><input type="checkbox" form="'.self::FORM.'" name="choices['.$invoice['id'].']" value="'
-                    .View::e($row['token']).'" aria-label="'.View::e('Выбрать счёт '.$invoice['number']).'"'
-                    .($visible?'':' disabled').'></label>';
+                $ready[]=['invoice'=>$invoice,'token'=>$row['token'],'amount'=>$row['amount']];
             }
             $statusLabel=match ($status) {
                 'Нужна сверка'=>'На сверке',
@@ -138,7 +134,7 @@ final class UpdCard
                 ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch),
                     $group==='resolved' ? 'Решение' : 'Разобрать') : '';
             $url=View::e(self::route($month,(int)$invoice['id'],$filter));
-            $tenant=$choice.'<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
+            $tenant='<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
                 .'<div class="registry-ui-reason"><a href="'.$url.'" data-rental-open="'.$url.'" aria-label="Открыть основание">Основание</a></div>';
             $invoiceReference='';
             if (($check['count'] ?? 0)>1) {
@@ -174,21 +170,24 @@ final class UpdCard
                 '_attrs'=>'data-upd-group="figures" data-upd-position="'.$counts['all'].'"'
                     .(in_array($filter,['all','figures'],true)?'':' hidden')];
         }
+        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready);
         $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
             profile:'rental-amount-comparison',horizontalScroll:true,showEmptyRow:$counts[$filter]===0);
-        $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="toolbar-right">'
-            .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
-            .'Вернуться к графику</a></div></div>';
-        $actions='';
-        if ($ready) {
-            $actions='<div class="table-toolbar registry-ui-toolbar" data-upd-prepare'
-                .(in_array($filter,['all','ready'],true)?'':' hidden').'><div class="inline-actions">'
-                .'<label class="registry-ui-checkbox"><input type="checkbox" form="'.self::FORM.'" name="confirmed" value="1" required>'
-                .'<span>Подтверждаю сохранение выбранных проектов</span></label>'
-                .'<button class="btn btn-primary" type="submit" form="'.self::FORM.'">Сформировать проекты</button></div></div>';
+        $draftAction='';
+        if ($counts['all']>0 && $counts['figures']===0 && UpdAmountDecision::canDecide()) {
+            $preview=self::route($month,filter:$filter).'&view=prepare';
+            $draftAction=$ready
+                ? '<a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
+                    .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a>'
+                : '<button class="btn btn-success-solid" type="button" disabled aria-describedby="upd-draft-unavailable">'
+                    .self::DRAFT_ACTION.'</button><span id="upd-draft-unavailable" class="registry-ui-reason">Нет УПД, готовых к сохранению</span>';
+            $draftAction='<div class="inline-actions">'.$draftAction.'</div>';
         }
+        $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary">'.$draftAction.'<div class="toolbar-right">'
+            .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
+            .'Вернуться к графику</a></div></div></div>';
         $title='УПД · '.MonthlyRentReconciliationPage::monthLabel($month);
         $tabs=[];
         foreach (self::FILTERS as $key=>$label) {
@@ -196,9 +195,41 @@ final class UpdCard
             $tabs[$key]=[$label,$counts[$key]];
         }
         $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
-            .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list>'.$form.$toolbar.$actions.$table.'</section>'
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list>'.$toolbar.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
+    }
+
+    private static function draftPreview(string $month,string $filter,int $issues,array $ready): string
+    {
+        $body='';
+        $actions='';
+        if ($issues>0 || !$ready) {
+            $message=$issues>0 ? 'В списке снова есть открытые расхождения.' : 'Нет УПД, готовых к сохранению.';
+            $body=RentalUI::alert($message,'','warning');
+        } else {
+            $limit=UpdRegister::MAX_DRAFTS;
+            $form='<form id="'.self::FORM.'" method="post" action="'.self::ROUTE.'" data-upd-draft-limit="'.$limit.'">';
+            foreach (['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'confirmed'=>'1',
+                'command_key'=>bin2hex(random_bytes(16))] as $name=>$value) {
+                $form.=PremisesActsCard::hidden($name,$value);
+            }
+            $rows=[];
+            $checked=count($ready)<=$limit;
+            foreach ($ready as ['invoice'=>$invoice,'token'=>$token,'amount'=>$amount]) {
+                $choice='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$invoice['id'].']" value="'
+                    .View::e($token).'"'.($checked?' checked':'').'> '.View::e($invoice['number']).'</label>';
+                $rows[]=[$choice,View::e($invoice['party_name']),self::money($amount)];
+            }
+            $help=$checked ? 'Снимите отметку со счетов, которые хотите отложить.' : 'Выберите до '.$limit.' счетов.';
+            $body=$form.'<p class="registry-ui-modal-help">'.$help.' Документы сохранятся в черновики ERP.</p>'
+                .'<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД'],$rows,
+                    ['text','flex','money'],inferRowLinks:false,profile:'rental-upd-drafts').'</div></form>';
+            $actions='<button class="btn btn-success-solid" type="submit" form="'.self::FORM.'" data-upd-draft-save'
+                .($checked?'':' disabled').'>Сохранить в черновики</button>';
+        }
+        return RentalUI::modal(self::DRAFT_ACTION,$body,$actions,DocumentSchedulePage::MENU_KEY,extractForms:false,
+            closeLabel:$actions ? 'Отмена' : 'Закрыть',returnUrl:self::route($month,filter:$filter));
     }
 
     private static function issueAction(string $url,string $label): string
