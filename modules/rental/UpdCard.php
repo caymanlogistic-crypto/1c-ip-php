@@ -128,6 +128,7 @@ final class UpdCard
                 'Проект сохранён'=>'Проект готов',
                 default=>$status,
             };
+            $multipleBills=($check['count'] ?? 0)>1;
             if ($group==='figures' && $rent && !$moneyMismatch) {
                 $statusLabel=match (null) {
                     $check['calculated']=>'Нет расчёта ERP',
@@ -142,7 +143,8 @@ final class UpdCard
                     'resolved'=>$issueDecision ? UpdAmountDecision::PAYMENT_CHOICES[$issueDecision['source']] : 'Сумма принята',
                     'review'=>!empty($row['person_no_upd']) ? 'Суммы совпали' : 'На сверке · суммы совпали',
                     'figures'=>$moneyMismatch
-                        ? (!$amountDecision && UpdAmountDecision::token($check)!==null ? 'Расхождение сумм' : ($paymentIssue ?? 'Расхождение'))
+                        ? (!$amountDecision && UpdAmountDecision::token($check)!==null
+                            ? ($multipleBills ? 'Разница по договору' : 'Расхождение сумм') : ($paymentIssue ?? 'Расхождение'))
                         : $statusLabel,
                     default=>$statusLabel,
                 }).'</span>';
@@ -154,17 +156,25 @@ final class UpdCard
             $tenant='<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
                 .'<div class="registry-ui-reason"><a href="'.$url.'" data-rental-open="'.$url.'" aria-label="Открыть основание">Основание</a></div>';
             $invoiceReference='';
-            if (($check['count'] ?? 0)>1) {
-                $invoiceReference=self::note('Сумма по договору');
-            } elseif ($check['billed']!==null) {
-                $invoiceReference=self::note('№ '.$invoice['number']);
-                if ($invoice['amount']!==null && bccomp($check['billed'],$invoice['amount'],2)!==0) {
+            $bill=null;
+            foreach ($check['bills'] ?? [] as $candidate) {
+                if ((int)$candidate['invoice_id']!==(int)$invoice['id']) continue;
+                $bill=$candidate;
+                break;
+            }
+            if ($bill!==null || trim((string)$invoice['number'])!=='') {
+                $billUrl='/rental/invoice?id='.(int)$invoice['id'];
+                $billLabel=$bill!==null ? '№ '.$bill['number'] : 'ERP № '.$invoice['number'];
+                $invoiceReference='<div class="registry-ui-reason"><a href="'.$billUrl.'" data-rental-open="'.$billUrl.'">'
+                    .View::e($billLabel).'</a></div>';
+                if (isset($bill['amount'],$invoice['amount']) && bccomp($bill['amount'],$invoice['amount'],2)!==0) {
                     $invoiceReference.=self::note('Счёт целиком '.self::moneyText($invoice['amount']));
                 }
             }
-            $invoiceCell=self::money($check['billed']).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
-            $cells=[$tenant,View::e($invoice['contract_number']),self::money($check['calculated']),$invoiceCell,
-                self::money($check['received']),$invoiceReference,$decision,$action];
+            $invoiceCell=self::money($bill['amount'] ?? null).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
+            $calculated=self::money($check['calculated']).($multipleBills ? self::note('За весь договор') : '');
+            $cells=[$tenant,View::e($invoice['contract_number']),$calculated,$invoiceCell,
+                self::money($bill['paid_from_1c'] ?? null),$invoiceReference,$decision,$action];
             $position=$counts['all'];
             $cells['_attrs']='data-upd-group="'.$group.'" data-upd-position="'.$position.'"'
                 .($moneyMismatch?' data-upd-amount-issue':'').($visible?'':' hidden');
@@ -336,12 +346,7 @@ final class UpdCard
         if (isset($row['created_at'])) $fields[]=['Проект сохранён',self::timestamp($row['created_at'])];
         $body.=RentalUI::reviewSection('Сверка сумм',RentalUI::pairs($sums)
             .'<div class="demo-row">'.RentalUI::button('Счёт № '.$invoice['number'],'/rental/invoice?id='.$id).'</div>');
-        if (($check['count'] ?? 0)>1) {
-            $bills=[];
-            foreach ($check['bills'] as $bill) $bills[]=[View::e($bill['number']),self::money($bill['amount']),self::money($bill['paid_from_1c'])];
-            $body.=RentalUI::reviewSection('Счета по договору','<div class="registry-ui-review-terms">'
-                .Controller::table(['Счёт','Выставлено за месяц','Получено за месяц'],$bills,['flex','money','money']).'</div>');
-        }
+        $body.=self::contractBills($check);
         $body.=RentalUI::reviewSection('Данные УПД',RentalUI::pairs($fields),!empty($row['person_no_upd'])
             ? UpdRegister::PERSON_NOTICE : $row['status']);
         $lines=[];
@@ -377,6 +382,17 @@ final class UpdCard
             returnUrl:self::route($month,filter:$filter));
     }
 
+    private static function contractBills(array $check): string
+    {
+        if (($check['count'] ?? 0)<2) return '';
+        $bills=[];
+        foreach ($check['bills'] as $bill) {
+            $bills[]=[View::e($bill['number']),self::money($bill['amount']),self::money($bill['paid_from_1c'])];
+        }
+        return RentalUI::reviewSection('Счета по договору','<div class="registry-ui-review-terms">'
+            .Controller::table(['Счёт','Выставлено за месяц','Получено за месяц'],$bills,['flex','money','money']).'</div>');
+    }
+
     private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string
     {
         $amountToken=UpdAmountDecision::token($check);
@@ -391,8 +407,10 @@ final class UpdCard
         $body='<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
             .RentalUI::reviewSection('Договор',RentalUI::pairs([['Арендатор',$invoice['party_name']],
                 ['№ договора',$invoice['contract_number']],['Период',MonthlyRentReconciliationPage::monthLabel($month)]]))
-            .RentalUI::reviewSection('Сверка сумм',RentalUI::pairs([['Расчёт ERP',self::moneyText($check['calculated'])],
-                ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]]),$paymentIssue ?? '');
+            .RentalUI::reviewSection(($check['count'] ?? 0)>1 ? 'Сверка по договору' : 'Сверка сумм',
+                RentalUI::pairs([['Расчёт ERP',self::moneyText($check['calculated'])],
+                ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]]),$paymentIssue ?? '')
+            .self::contractBills($check);
         if ($amountDecision) {
             $body.=RentalUI::reviewSection('Принятая сумма',RentalUI::pairs([
                 ['Источник',UpdAmountDecision::SOURCES[$amountDecision['source']]],['Сумма',self::moneyText($amountDecision['amount'])]]));
