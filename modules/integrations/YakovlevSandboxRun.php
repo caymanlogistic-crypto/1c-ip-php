@@ -5,7 +5,7 @@ namespace Modules\Integrations;
 
 final class YakovlevSandboxRun
 {
-    public const GROUPS = ['party','invoice','sale','upd'];
+    public const GROUPS = ['party','contract','invoice','sale','upd'];
     public const UNCONFIRMED = '1С пока не подтвердила результат.';
     private string $file;
 
@@ -19,8 +19,13 @@ final class YakovlevSandboxRun
         $handle = fopen($this->file.'.lock','c');
         if (!$handle || !flock($handle,LOCK_EX)) throw new \RuntimeException('ONEC_SANDBOX_LOCK');
         try {
-            if (!is_file($this->file)) $this->save(YakovlevTestRun::start());
-            return $this->load();
+            if (!is_file($this->file)) $this->save($this->newRun());
+            $run = $this->load();
+            if ($contract = self::contractRecord($run)) {
+                $run['records']['contract'] = $contract;
+                $run['results']['contract'] = ($run['results']['contract']??[])+$contract;
+            }
+            return $run;
         } finally {
             fclose($handle);
         }
@@ -92,7 +97,10 @@ final class YakovlevSandboxRun
                     $run['results']['party'] = array_replace($party,['status'=>'Существующая карточка сохранена в 1С']);
                     unset($run['records']['party']);
                 }
-                $run['id'] = Support::uuid();
+                $fresh = $this->newRun();
+                $run['id'] = $fresh['id'];
+                unset($run['reference'],$run['reference_item_keys']);
+                if (isset($fresh['reference'])) $run['reference'] = $fresh['reference'];
                 $this->save($run);
             }
             return $saleOnly?'Реализация удалена из демобазы.':'Прогон очищен. Можно начать заново.';
@@ -116,11 +124,12 @@ final class YakovlevSandboxRun
             } catch (\Throwable $error) {
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_CLEANUP_FAILED';
                 $pending = isset($run['pending']);
+                $previous = $group==='contract' ? self::contractRecord($run) : ($run['records'][$group]??null);
                 $failure = $this->receipt(
-                    $run['pending']['id']??$run['records'][$group]['id']??'—', $run['id'],
+                    $run['pending']['id']??$previous['id']??'—', $run['id'],
                     ($pending?self::UNCONFIRMED:'Ошибка очистки').' · '.$code
                 );
-                $run['results'][$group] = array_replace($run['records'][$group]??[],$failure);
+                $run['results'][$group] = array_replace($previous??[],$failure);
                 $this->save($run);
                 $prefix = 'Очистка приостановлена на шаге «'.YakovlevTestRun::GROUPS[$group][0].'». ';
                 if ($pending) {
@@ -153,7 +162,8 @@ final class YakovlevSandboxRun
         $order = [];
         if (isset($run['records']['upd']) || isset($run['upd_intent'])) $order[] = 'upd';
         if (isset($run['records']['sale'])) $order[] = 'sale';
-        if (isset($run['records']['invoice']) || isset($run['contract'])) $order[] = 'invoice';
+        if (isset($run['records']['invoice'])) $order[] = 'invoice';
+        if (isset($run['contract'])) $order[] = 'contract';
         if (!empty($run['records']['party']['owned'])) $order[] = 'party';
         return $order;
     }
@@ -179,7 +189,7 @@ final class YakovlevSandboxRun
                 throw new \RuntimeException('ONEC_SANDBOX_SALE_POSTING_READBACK');
             }
         }
-        if ($this->client->linkedIssued($record['id'])) {
+        if ($this->issuedFor($run,$record['id'])) {
             throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
         }
         $this->deleteConfirmed($run,'sale',$row);
@@ -191,8 +201,9 @@ final class YakovlevSandboxRun
     {
         $sale = $this->verifiedSale($run);
         if (!$sale['Posted']) throw new \RuntimeException('ONEC_SANDBOX_UPD_REQUIRES_POSTED_SALE');
-        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        $links = $this->issuedFor($run,$sale['Ref_Key']);
         $ownedIntent = ($run['upd_intent']??null)===$sale['Ref_Key'];
+        if ($ownedIntent && isset($run['reference'])) return $this->issueReference($run,$sale,$links);
         if ($links && $ownedIntent) {
             $result = $this->confirmIssued($run,$links);
             unset($run['pending']);
@@ -204,22 +215,66 @@ final class YakovlevSandboxRun
         $run['upd_intent'] = $sale['Ref_Key'];
 
         $this->changeUpdFlag($run,$sale,true);
-        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        $links = $this->issuedFor($run,$sale['Ref_Key']);
+        if (isset($run['reference'])) return $this->issueReference($run,$sale,$links);
         if (!$links) {
             $run['pending'] = ['operation'=>'upd-issue','kind'=>'upd','id'=>$sale['Ref_Key']];
             $this->save($run);
             $this->client->setSalePosted($sale['Ref_Key'],true);
-            $links = $this->client->linkedIssued($sale['Ref_Key']);
+            $links = $this->issuedFor($run,$sale['Ref_Key']);
         }
         $result = $this->confirmIssued($run,$links);
         unset($run['pending']);
         return $result;
     }
 
+    private function issueReference(array &$run,array $sale,array $links): array
+    {
+        if (count($links)>1) throw new \RuntimeException('ONEC_SANDBOX_UPD_LINK_NOT_UNIQUE');
+        $linked = $links[0]??null;
+        if (isset($run['upd_draft']) && (!$linked || $linked['Ref_Key']!==$run['upd_draft'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_CHANGED');
+        }
+        if (!$linked) {
+            $key = Support::uuid();
+            $body = YakovlevSandboxUpd::body($sale,$run['records']['invoice'],$key);
+            if ($this->client->get('upd',$key)!==null) throw new \RuntimeException('ONEC_SANDBOX_ID_EXISTS');
+            $run['pending'] = ['operation'=>'upd-create','kind'=>'upd','id'=>$key];
+            $this->save($run);
+            $this->client->create('upd',$body);
+            $linked = $this->rememberIssuedDraft($run,$key);
+        }
+        if (!YakovlevSandboxUpd::verified($run,$linked)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
+        }
+        if (!$linked['Posted']) {
+            $key = $linked['Ref_Key'];
+            $run['upd_draft'] = $key;
+            $run['pending'] = ['operation'=>'upd-post','kind'=>'upd','id'=>$key];
+            $this->save($run);
+            $this->client->postReferenceIssued($key);
+        }
+        $result = $this->confirmIssued($run,$this->issuedFor($run,$sale['Ref_Key']),$linked['Ref_Key']);
+        unset($run['pending'],$run['upd_draft']);
+        return $result;
+    }
+
+    private function rememberIssuedDraft(array &$run,string $id): array
+    {
+        $draft = $this->client->get('upd',$id);
+        if (!$draft || !YakovlevSandboxUpd::verified($run,$draft)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
+        }
+        $run['upd_draft'] = $id;
+        unset($run['pending']);
+        $this->save($run);
+        return $draft;
+    }
+
     private function deleteUpd(array &$run): array
     {
         $sale = $this->verifiedSale($run);
-        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        $links = $this->issuedFor($run,$sale['Ref_Key']);
         $record = $run['records']['upd']??null;
         if (!$record && ($run['upd_intent']??null)===$sale['Ref_Key']) {
             if (!$links) {
@@ -227,7 +282,12 @@ final class YakovlevSandboxRun
                 unset($run['upd_intent']);
                 return $this->receipt($sale['Ref_Key'],$run['id'],'Режим УПД снят');
             }
-            $record = $this->confirmIssued($run,$links);
+            if (isset($run['upd_draft']) && count($links)===1 && $links[0]['Ref_Key']===$run['upd_draft']
+                && YakovlevSandboxUpd::verified($run,$links[0])) {
+                $record = $this->receipt($links[0]['Ref_Key'],$run['id'],'Черновик счёта-фактуры') + ['owned'=>true];
+            } else {
+                $record = $this->confirmIssued($run,$links);
+            }
             $this->save($run);
         }
         if (!$record || empty($record['owned']) || $record['run']!==$run['id']) {
@@ -257,7 +317,7 @@ final class YakovlevSandboxRun
             }
             $this->deleteConfirmed($run,'upd',$issued);
         }
-        unset($run['records']['upd'],$run['pending'],$run['upd_intent']);
+        unset($run['records']['upd'],$run['pending'],$run['upd_intent'],$run['upd_draft']);
         return array_replace($record,['status'=>'Удалён из демобазы']);
     }
 
@@ -277,6 +337,22 @@ final class YakovlevSandboxRun
         }
     }
 
+    private function issuedFor(array $run,string $saleId): array
+    {
+        if (!isset($run['reference'])) return $this->client->linkedIssued($saleId);
+        // The reference contract belongs to this run. 1C may not find composite basis
+        // values when filtering them as text, even though the typed link is saved.
+        $contract = OnecMapping::guid($run['contract']['id']??null);
+        $rows = $this->client->lookup('upd',"ДоговорКонтрагента_Key eq guid'$contract' and DeletionMark eq false",['Ref_Key']);
+        if (count($rows)>1) throw new \RuntimeException('ONEC_SANDBOX_UPD_LINK_NOT_UNIQUE');
+        if (!$rows) return [];
+        $issued = $this->client->get('upd',OnecMapping::guid($rows[0]['Ref_Key']));
+        if (!$issued || $saleId!==($run['records']['sale']['id']??null) || !YakovlevSandboxUpd::verified($run,$issued)) {
+            throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+        }
+        return [$issued];
+    }
+
     private function verifiedSale(array $run): array
     {
         $record = $run['records']['sale']??null;
@@ -290,16 +366,18 @@ final class YakovlevSandboxRun
         return $sale;
     }
 
-    private function confirmIssued(array &$run,array $links): array
+    private function confirmIssued(array &$run,array $links,?string $expectedId=null): array
     {
         $sale = $this->verifiedSale($run);
         if (!$sale['Posted'] || ($sale['ЭтоУниверсальныйДокумент']??null)!==true
             || count($links)!==1 || !YakovlevSandboxUpd::verified($run,$links[0])
-            || $links[0]['Posted']!==true) throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
+            || $links[0]['Posted']!==true || ($expectedId!==null && $links[0]['Ref_Key']!==$expectedId)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
+        }
         $issued = $links[0];
         $receipt = $this->receipt($issued['Ref_Key'],$run['id'],'Оформлен в демобазе');
         $receipt['date'] = substr($issued['Date'],0,10);
-        return $run['records']['upd'] = $receipt + YakovlevTestRun::TOTALS + [
+        return $run['records']['upd'] = $receipt + array_intersect_key($run['records']['invoice'],YakovlevTestRun::TOTALS) + [
             'owned'=>true,'number'=>$issued['Number'],'basis'=>$sale['Ref_Key'],'basis_number'=>$sale['Number'],
         ];
     }
@@ -307,6 +385,10 @@ final class YakovlevSandboxRun
     private function reconcileUpd(array &$run,array $pending): array
     {
         $sale = $this->verifiedSale($run);
+        if ($pending['operation']==='upd-create') {
+            $draft = $this->rememberIssuedDraft($run,$pending['id']);
+            return $this->receipt($draft['Ref_Key'],$run['id'],'Счёт-фактура записан. Можно завершить проведение.');
+        }
         if ($pending['operation']==='upd-unpost') {
             $issued = $this->client->get('upd',$pending['id']);
             if (!$issued || !YakovlevSandboxUpd::verified($run,$issued) || $issued['Posted']) {
@@ -320,11 +402,14 @@ final class YakovlevSandboxRun
         if (empty($pending['enabled']) && $pending['operation']==='upd-flag') {
             return $this->receipt($pending['id'],$run['id'],'Режим УПД снят. Можно продолжить удаление.');
         }
-        $links = $this->client->linkedIssued($sale['Ref_Key']);
-        if (!$links && $pending['operation']==='upd-flag') {
+        $links = $this->issuedFor($run,$sale['Ref_Key']);
+        if (!$links && ($pending['operation']==='upd-flag'
+            || ($pending['operation']==='upd-issue' && isset($run['reference'])))) {
             return $this->receipt($pending['id'],$run['id'],'Режим УПД включён. Можно завершить оформление.');
         }
-        return $this->confirmIssued($run,$links);
+        $result = $this->confirmIssued($run,$links,$pending['operation']==='upd-post'?$pending['id']:null);
+        unset($run['upd_draft']);
+        return $result;
     }
 
     public function reconcile(string $id,int $revision): string
@@ -349,7 +434,7 @@ final class YakovlevSandboxRun
     {
         $pending = $run['pending'];
         $group = $pending['kind'];
-        $display = $group==='contract'?'invoice':$group;
+        $record = $group==='contract' ? self::contractRecord($run) : ($run['records'][$group]??null);
         $status = self::UNCONFIRMED;
         try {
             if ($checkAccess) $this->client->checkAccess();
@@ -368,7 +453,7 @@ final class YakovlevSandboxRun
                 $result = $this->confirmCreated($run,$group,$row);
                 unset($run['pending']);
             } elseif ($operation==='delete' && $row===null) {
-                $prior = $run['records'][$group]??$run['results'][$display]??null;
+                $prior = $record??$run['results'][$group]??null;
                 if ($group==='contract') unset($run['contract']);
                 else unset($run['records'][$group]);
                 if ($group==='upd') unset($run['upd_intent']);
@@ -382,10 +467,10 @@ final class YakovlevSandboxRun
         }
         if (!isset($result)) {
             $receipt = $this->receipt($pending['id'],$run['id'],$status);
-            $result = array_replace($run['records'][$group]??[],$receipt);
+            $result = array_replace($record??[],$receipt);
         }
-        $run['results'][$display] = $result;
-        return $display;
+        $run['results'][$group] = $result;
+        return $group;
     }
 
     private function matchesPending(array $pending,array $row): bool
@@ -403,13 +488,28 @@ final class YakovlevSandboxRun
     {
         if (!in_array($group,self::GROUPS,true)) return 'Действие для демобазы ещё недоступно.';
         if (isset($run['pending'])) return self::UNCONFIRMED;
-        if (!$add && $group==='party' && isset($run['contract'])) return 'Сначала удалите счёт и его учебный договор.';
+        $invoiceDraft = isset($run['reference'],$run['records']['invoice']) && empty($run['records']['invoice']['posted']);
+        if ($add && $group==='sale' && $invoiceDraft) return 'Сначала проведите счёт покупателю.';
+        if ($group==='invoice' && $invoiceDraft && $add) return null;
         if (!$add && $group==='invoice' && isset($run['records']['sale'])) return 'К счёту привязана реализация.';
-        if (!$add && $group==='invoice' && isset($run['contract']) && !isset($run['records']['invoice'])) return null;
+        if ($contract = self::contractRecord($run)) $run['records']['contract'] = $contract;
         if (!$add && isset($run['records'][$group]) && empty($run['records'][$group]['owned'])) {
             return 'Используется существующая карточка. Удаление недоступно.';
         }
         return YakovlevTestRun::problem($run,$group,$add);
+    }
+
+    private static function contractRecord(array $run): ?array
+    {
+        $contract = $run['contract']??null;
+        if (!$contract) return null;
+        return $contract + [
+            'run'=>$run['id'],
+            'date'=>$run['results']['contract']['date']??$run['records']['party']['date']??date('Y-m-d'),
+            'status'=>'Создан в демобазе',
+            'basis'=>$run['records']['party']['id']??null,
+            'owned'=>$contract['description']==='Тест ERP '.$run['id'],
+        ];
     }
 
     private function changeSale(array &$run,bool $post): array
@@ -427,12 +527,16 @@ final class YakovlevSandboxRun
                 || ($invoice['Контрагент_Key']??null)!==($run['records']['party']['id']??null)
                 || ($invoice['ДоговорКонтрагента_Key']??null)!==($run['contract']['id']??null)
                 || ($invoice['Комментарий']??null)!=='Тест ERP '.$run['id']
+                || (isset($run['reference']) && ($invoice['Posted']??null)!==true)
                 || bccomp((string)($invoice['СуммаДокумента']??'0'),$run['records']['invoice']['gross'],2)!==0
-                || bccomp((string)($invoice['Товары'][0]['СуммаНДС']??'0'),$run['records']['invoice']['vat'],2)!==0) {
+                || (isset($run['reference'])
+                    ? YakovlevRentalExample::lines($invoice['Товары']??[],array_column($run['reference']['lines'],'unit'))
+                        !==($run['records']['invoice']['lines']??[])
+                    : bccomp((string)($invoice['Товары'][0]['СуммаНДС']??'0'),$run['records']['invoice']['vat'],2)!==0)) {
                 throw new \RuntimeException('ONEC_SANDBOX_SALE_INVOICE_CHANGED');
             }
             $sample = $this->client->get('sale',$this->client->saleSample);
-            $body = YakovlevSandboxSale::build($invoice,$sample??[],$this->client->item,Support::uuid(),date('Y-m-d'));
+            $body = YakovlevSandboxSale::build($invoice,$sample??[],$this->client->item,Support::uuid(),date('Y-m-d'),isset($run['reference']));
             $this->createConfirmed($run,'sale',$body,YakovlevSandboxSale::MATCH,$row);
             $draft = $this->confirmCreated($run,'sale',$row);
             unset($run['pending']);
@@ -443,7 +547,7 @@ final class YakovlevSandboxRun
         if (!$row || !YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
             throw new \RuntimeException('ONEC_SANDBOX_SALE_CHANGED');
         }
-        if (!$post && $this->client->linkedIssued($id)) throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+        if (!$post && $this->issuedFor($run,$id)) throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
         if ($row['Posted']!==$post) {
             $run['pending'] = ['operation'=>$post?'post':'unpost','kind'=>'sale','id'=>$id];
             $this->save($run);
@@ -462,6 +566,10 @@ final class YakovlevSandboxRun
 
     private function create(array &$run,string $group): array
     {
+        if ($group==='invoice' && isset($run['reference'],$run['records']['invoice'])) {
+            $row = $this->client->get('invoice',$run['records']['invoice']['id']);
+            return $this->changeReferenceInvoicePosting($run,$row,true);
+        }
         if ($group==='party') {
             $inn = YakovlevTestRun::PARTY['inn'];
             $matches = $this->client->lookup('party',"ИНН eq '$inn' and DeletionMark eq false and IsFolder eq false",
@@ -481,13 +589,10 @@ final class YakovlevSandboxRun
                 'inn'=>$inn,'kpp'=>YakovlevTestRun::PARTY['kpp'],
             ],$id,OnecMapping::profile());
             $this->createConfirmed($run,$group,$body,['ИНН','КПП','Description'],$row);
-            $this->confirmCreated($run,$group,$row);
         } else {
             $currency = $this->one('currency',"Code eq '643' and DeletionMark eq false");
             $org = $this->client->get('organization',OnecMapping::ORGANIZATION);
-            $item = $this->client->get('item',$this->client->item);
-            if (!$org || ($org['ИНН']??null)!=='390613939405' || ($org['DeletionMark']??null)!==false
-                || !$item || ($item['Услуга']??null)!==true || ($item['DeletionMark']??null)!==false) {
+            if (!$org || ($org['ИНН']??null)!=='390613939405' || ($org['DeletionMark']??null)!==false) {
                 throw new \RuntimeException('ONEC_SANDBOX_REFERENCES');
             }
             $party = $this->client->get('party',$run['records']['party']['id']);
@@ -495,36 +600,85 @@ final class YakovlevSandboxRun
                 || ($party['КПП']??null)!==YakovlevTestRun::PARTY['kpp'] || ($party['DeletionMark']??null)!==false) {
                 throw new \RuntimeException('ONEC_SANDBOX_PARTY_CHANGED');
             }
-            if (!isset($run['contract'])) {
+            $reference = $run['reference']??null;
+            if ($group==='contract') {
                 $body = [
-                    'Ref_Key'=>Support::uuid(),'Description'=>'Тест ERP '.$run['id'],
+                    'Ref_Key'=>Support::uuid(),'Description'=>self::contractName($run),
                     'Owner_Key'=>$party['Ref_Key'],'Организация_Key'=>$org['Ref_Key'],
                     'ВалютаВзаиморасчетов_Key'=>$currency['Ref_Key'],'ВидДоговора'=>'СПокупателем',
                     'IsFolder'=>false,'DeletionMark'=>false,
                 ];
-                $this->createConfirmed($run,'contract',$body,['Owner_Key','Организация_Key','ВалютаВзаиморасчетов_Key','Description'],$contract);
-                $this->confirmCreated($run,'contract',$contract);
-                $this->save($run);
+                $match = ['Owner_Key','Организация_Key','ВалютаВзаиморасчетов_Key','Description','ВидДоговора'];
+                if ($reference) {
+                    $partyId = $party['Ref_Key'];
+                    $number = $reference['contract_number'];
+                    if ($this->client->lookup('contract',"Owner_Key eq guid'$partyId' and Номер eq '$number' and DeletionMark eq false",['Ref_Key'])) {
+                        throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_CONTRACT_EXISTS');
+                    }
+                    $body['Номер'] = $reference['contract_number'];
+                    $body['Дата'] = $reference['contract_date'].'T00:00:00';
+                    $match[] = 'Номер';
+                    $match[] = 'Дата';
+                }
+                $this->createConfirmed($run,$group,$body,$match,$row);
             } else {
+                if ($reference) {
+                    $lines = YakovlevRentalExample::invoiceRows($this->client,$reference);
+                    $run['reference_item_keys'] = array_map(static fn(array $line): string=>$line['item']['key'],$lines);
+                } else {
+                    $item = $this->client->get('item',$this->client->item);
+                    if (!$item || ($item['Услуга']??null)!==true || ($item['DeletionMark']??null)!==false) {
+                        throw new \RuntimeException('ONEC_SANDBOX_REFERENCES');
+                    }
+                    $lines = [['item'=>$this->reference('item',$item),'description'=>'Учебная услуга','quantity'=>'1',
+                        'price'=>YakovlevTestRun::TOTALS['gross'],'vat_code'=>'НДС22']];
+                }
                 $contract = $this->client->get('contract',$run['contract']['id']);
+                if (!$contract || ($contract['Description']??null)!==$run['contract']['description']
+                    || ($contract['DeletionMark']??null)!==false
+                    || !OnecMapping::customerContract($contract,$org['Ref_Key'],$party['Ref_Key'],$currency['Ref_Key'])) {
+                    throw new \RuntimeException('ONEC_SANDBOX_CONTRACT_CHANGED');
+                }
+                $body = OnecMapping::build('customer_invoice',[
+                    'organization'=>$this->reference('organization',$org),'counterparty'=>$this->reference('counterparty',$party),
+                    'contract'=>$this->reference('contract',$contract)+['organization_key'=>$org['Ref_Key'],'counterparty_key'=>$party['Ref_Key']],
+                    'currency'=>$this->reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>$reference===null,
+                    'comment'=>'Тест ERP '.$run['id'],'lines'=>$lines,
+                ],Support::uuid(),OnecMapping::profile([$currency['Ref_Key']=>['rate'=>'1','multiplicity'=>'1']]));
+                $this->createConfirmed($run,$group,$body,['Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','Комментарий'],$row);
             }
-            if (!$contract || ($contract['Description']??null)!==$run['contract']['description']
-                || !OnecMapping::customerContract($contract,$org['Ref_Key'],$party['Ref_Key'],$currency['Ref_Key'])) {
-                throw new \RuntimeException('ONEC_SANDBOX_CONTRACT_CHANGED');
-            }
-            $body = OnecMapping::build('customer_invoice',[
-                'organization'=>$this->reference('organization',$org),'counterparty'=>$this->reference('counterparty',$party),
-                'contract'=>$this->reference('contract',$contract)+['organization_key'=>$org['Ref_Key'],'counterparty_key'=>$party['Ref_Key']],
-                'currency'=>$this->reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>true,
-                'comment'=>'Тест ERP '.$run['id'],
-                'lines'=>[['item'=>$this->reference('item',$item),'description'=>'Учебная услуга','quantity'=>'1',
-                    'price'=>YakovlevTestRun::TOTALS['gross'],'vat_code'=>'НДС22']],
-            ],Support::uuid(),OnecMapping::profile([$currency['Ref_Key']=>['rate'=>'1','multiplicity'=>'1']]));
-            $this->createConfirmed($run,$group,$body,['Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','Комментарий'],$row);
-            $this->confirmCreated($run,$group,$row);
+        }
+        $record = $this->confirmCreated($run,$group,$row);
+        if ($group==='invoice' && isset($run['reference'])) {
+            return $this->changeReferenceInvoicePosting($run,$row,true);
         }
         unset($run['pending']);
-        return $run['records'][$group];
+        return $record;
+    }
+
+    private function changeReferenceInvoicePosting(array &$run,?array $row,bool $posted): array
+    {
+        $record = $run['records']['invoice'];
+        if (!$row || empty($record['owned']) || $record['run']!==$run['id']
+            || $row['Ref_Key']!==$record['id'] || $row['Number']!==$record['number']) {
+            throw new \RuntimeException('ONEC_SANDBOX_INVOICE_CHANGED');
+        }
+        $verified = $this->confirmCreated($run,'invoice',$row);
+        if ($row['Posted']===$posted) {
+            unset($run['pending']);
+            return $verified;
+        }
+        $id = $row['Ref_Key'];
+        $run['pending'] = ['operation'=>$posted?'post':'unpost','kind'=>'invoice','id'=>$id];
+        $this->save($run);
+        $this->client->setReferenceInvoicePosted($id,$posted);
+        $confirmed = $this->client->get('invoice',$id);
+        if (!$confirmed || $confirmed['Posted']!==$posted || $confirmed['Number']!==$record['number']) {
+            throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
+        }
+        $verified = $this->confirmCreated($run,'invoice',$confirmed);
+        unset($run['pending']);
+        return $verified;
     }
 
     private function confirmCreated(array &$run,string $group,array $row): array
@@ -535,8 +689,11 @@ final class YakovlevSandboxRun
                 + ['owned'=>true,'name_check'=>$row['Description']];
         }
         if ($group==='contract') {
-            $run['contract'] = ['id'=>$row['Ref_Key'],'description'=>$row['Description']];
-            return array_replace($receipt,['status'=>'Учебный договор подтверждён. Можно создать счёт.']);
+            if (isset($run['reference'])) {
+                $receipt['date'] = substr($row['Дата'],0,10);
+                $receipt['number'] = $row['Номер'];
+            }
+            return $run['contract'] = $receipt + ['description'=>$row['Description'],'basis'=>$row['Owner_Key'],'owned'=>true];
         }
         if ($group==='sale') {
             if (!YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
@@ -546,27 +703,63 @@ final class YakovlevSandboxRun
                 (($run['records']['sale']['posted']??false)?'Проведение снято':'Создана, ожидает проведения');
             $sale = $this->receipt($row['Ref_Key'],$run['id'],$status);
             $sale['date'] = substr($row['Date'],0,10);
-            return $run['records']['sale'] = $sale + YakovlevTestRun::TOTALS + [
+            return $run['records']['sale'] = $sale + array_intersect_key($run['records']['invoice'],YakovlevTestRun::TOTALS) + [
                 'owned'=>true,'posted'=>$row['Posted'],'number'=>$row['Number'],'basis'=>$row['СчетНаОплатуПокупателю_Key'],
                 'basis_number'=>$run['records']['invoice']['number'],
             ];
+        }
+        if (isset($run['reference'])) {
+            $data = $run['reference'];
+            $rows = $row['Товары']??[];
+            if (trim($row['Number']??'')==='' || count($rows)!==count($data['lines'])
+                || ($row['СуммаВключаетНДС']??null)!==false || !is_bool($row['Posted']??null)
+                || ($row['DeletionMark']??null)!==false || ($row['Организация_Key']??null)!==OnecMapping::ORGANIZATION
+                || ($row['Контрагент_Key']??null)!==($run['records']['party']['id']??null)
+                || ($row['ДоговорКонтрагента_Key']??null)!==($run['contract']['id']??null)
+                || (isset($run['records']['invoice']) && $row['Number']!==$run['records']['invoice']['number'])
+                || ($row['Комментарий']??null)!=='Тест ERP '.$run['id']) {
+                throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
+            }
+            $lines = YakovlevRentalExample::lines($rows,array_column($data['lines'],'unit'));
+            foreach ($lines as $i=>$line) {
+                $expected = $data['lines'][$i];
+                $description = str_replace('{договор}',YakovlevRentalExample::contractCaption($data),$expected['description']);
+                $net = bcadd(bcmul($expected['quantity'],$expected['price'],5),'0.005',2);
+                $tax = bcadd(bcmul($net,'0.05',4),'0.005',2);
+                if ($line['description']!==$description || $line['vat_code']!=='НДС5'
+                    || (isset($run['reference_item_keys']) && $line['item']!==$run['reference_item_keys'][$i])
+                    || $line['quantity']!==bcadd($expected['quantity'],'0',3) || $line['price']!==bcadd($expected['price'],'0',2)
+                    || $line['net']!==$net || $line['tax']!==$tax) {
+                    throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
+                }
+            }
+            $totals = YakovlevRentalExample::totals($lines);
+            if (bccomp($totals['gross'],(string)($row['СуммаДокумента']??'0'),2)!==0) {
+                throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
+            }
+            $status = $row['Posted']?'Проведён в демобазе':'Сохранён, ожидает проведения';
+            return $run['records']['invoice'] = array_replace($receipt,['status'=>$status,'date'=>substr($row['Date'],0,10)])
+                + $totals + ['owned'=>true,'posted'=>$row['Posted'],'number'=>$row['Number'],
+                    'basis'=>$row['ДоговорКонтрагента_Key'],'lines'=>$lines];
         }
         if (trim($row['Number']??'')==='' || bccomp((string)($row['СуммаДокумента']??'0'),YakovlevTestRun::TOTALS['gross'],2)!==0
             || ($row['Posted']??null)!==false || bccomp((string)($row['Товары'][0]['СуммаНДС']??'0'),YakovlevTestRun::TOTALS['vat'],2)!==0) {
             throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
         }
         return $run['records']['invoice'] = array_replace($receipt,['status'=>'Сохранён в демобазе'])
-            + YakovlevTestRun::TOTALS + ['owned'=>true,'number'=>$row['Number'],'basis'=>$row['Контрагент_Key']];
+            + YakovlevTestRun::TOTALS + ['owned'=>true,'number'=>$row['Number'],'basis'=>$row['ДоговорКонтрагента_Key']];
     }
 
     private function remove(array &$run,string $group): array
     {
+        if ($group==='contract') return $this->removeContract($run);
         $record = $run['records'][$group]??null;
         if ($record) {
             $remote = $this->client->get($group,$record['id']);
             $field = $group==='party'?'Description':'Комментарий';
             $expected = $group==='party'?$record['name_check']:'Тест ERP '.$run['id'];
-            if (!$remote || ($remote[$field]??null)!==$expected || ($remote['Posted']??false)!==false) {
+            $referenceInvoice = $group==='invoice' && isset($run['reference']);
+            if (!$remote || ($remote[$field]??null)!==$expected || (!$referenceInvoice && ($remote['Posted']??false)!==false)) {
                 throw new \RuntimeException('ONEC_SANDBOX_UNDO_CHANGED');
             }
             $id = OnecMapping::guid($record['id']);
@@ -576,23 +769,44 @@ final class YakovlevSandboxRun
             if ($linked || ($group==='party' && $this->client->lookup(
                 'invoice',"Контрагент_Key eq guid'$id' and DeletionMark eq false",['Ref_Key']
             ))) throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+            if ($referenceInvoice && $remote['Posted']) {
+                $this->changeReferenceInvoicePosting($run,$remote,false);
+                $remote = $this->client->get('invoice',$id);
+                if (!$remote || $remote['Posted']!==false) throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
+                $this->confirmCreated($run,'invoice',$remote);
+            }
             $this->deleteConfirmed($run,$group,$remote);
             unset($run['records'][$group],$run['pending']);
             $this->save($run);
         }
-        if ($group==='invoice' && isset($run['contract'])) {
-            $contract = $this->client->get('contract',$run['contract']['id']);
-            if (!$contract || ($contract['Description']??null)!==$run['contract']['description']) {
-                throw new \RuntimeException('ONEC_SANDBOX_CONTRACT_CHANGED');
-            }
-            $id = OnecMapping::guid($contract['Ref_Key']);
-            if ($this->client->lookup('invoice',"ДоговорКонтрагента_Key eq guid'$id' and DeletionMark eq false",['Ref_Key'])) {
-                throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
-            }
-            $this->deleteConfirmed($run,'contract',$contract);
-            unset($run['contract'],$run['pending']);
-        }
         return array_replace($record??$this->receipt('—',$run['id'],''),['status'=>'Удалён из демобазы']);
+    }
+
+    private static function contractName(array $run): string
+    {
+        return isset($run['reference']) ? YakovlevRentalExample::contractName($run['reference']) : 'Тест ERP '.$run['id'];
+    }
+
+    private function removeContract(array &$run): array
+    {
+        $record = self::contractRecord($run);
+        if (!$record || !$record['owned'] || isset($run['records']['invoice'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_CONTRACT_CHANGED');
+        }
+        $id = OnecMapping::guid($record['id']);
+        $contract = $this->client->get('contract',$id);
+        if (!$contract || ($contract['Description']??null)!==self::contractName($run)
+            || ($contract['Owner_Key']??null)!==($run['records']['party']['id']??null)
+            || ($contract['Организация_Key']??null)!==OnecMapping::ORGANIZATION
+            || ($contract['DeletionMark']??null)!==false) {
+            throw new \RuntimeException('ONEC_SANDBOX_CONTRACT_CHANGED');
+        }
+        if ($this->client->lookup('invoice',"ДоговорКонтрагента_Key eq guid'$id' and DeletionMark eq false",['Ref_Key'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+        }
+        $this->deleteConfirmed($run,'contract',$contract);
+        unset($run['contract'],$run['pending']);
+        return array_replace($record,['status'=>'Удалён из демобазы']);
     }
 
     private function one(string $group,string $filter): array
@@ -620,7 +834,6 @@ final class YakovlevSandboxRun
             || array_diff_assoc(array_intersect_key($body,array_flip($match)),array_intersect_key($row,array_flip($match)))) {
             throw new \RuntimeException('ONEC_SANDBOX_READBACK');
         }
-        if ($group==='contract') unset($run['pending']);
     }
 
     private function deleteConfirmed(array &$run,string $group,array $row): void
@@ -640,11 +853,26 @@ final class YakovlevSandboxRun
         return ['id'=>$id,'run'=>$run,'status'=>$status,'date'=>date('Y-m-d')];
     }
 
+    private function newRun(): array
+    {
+        $run = YakovlevTestRun::start();
+        if ($this->client->reference!==null) $run['reference'] = $this->client->reference;
+        return $run;
+    }
+
     private function load(): array
     {
         $data = file_get_contents($this->file);
         if ($data===false) throw new \RuntimeException('ONEC_SANDBOX_STATE');
-        return json_decode($data,true,12,JSON_THROW_ON_ERROR);
+        $run = json_decode($data,true,12,JSON_THROW_ON_ERROR);
+        // Earlier versions displayed the contract outcome in the invoice row.
+        $contractId = $run['contract']['id']??null;
+        if (($run['pending']['kind']??null)==='contract') $contractId = $run['pending']['id'];
+        if ($contractId!==null && !isset($run['records']['invoice']) && ($run['results']['invoice']['id']??null)===$contractId) {
+            $run['results']['contract'] ??= $run['results']['invoice'];
+            unset($run['results']['invoice']);
+        }
+        return $run;
     }
 
     private function save(array $run): void

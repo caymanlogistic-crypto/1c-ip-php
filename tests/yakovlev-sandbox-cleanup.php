@@ -18,9 +18,16 @@ $tag = 'Тест ERP '.$state['id'];
 $prefix = ['Организация_Key'=>$org,'Контрагент_Key'=>$ids['party'],'ДоговорКонтрагента_Key'=>$ids['contract']];
 $amounts = ['СуммаДокумента'=>1488.40,'СуммаНДСДокумента'=>268.40];
 $base = ['DataVersion'=>'QQ==','DeletionMark'=>false,'Date'=>'2026-11-29T00:00:00'];
+$partyFixture = ['Ref_Key'=>$ids['party'],'Description'=>'ПЛАНЭКС (тест ERP)',
+    'ИНН'=>YakovlevTestRun::PARTY['inn'],'КПП'=>YakovlevTestRun::PARTY['kpp']]+$base;
+$references = [
+    'currency'=>['Ref_Key'=>Support::uuid()]+$base,
+    'organization'=>['Ref_Key'=>$org,'ИНН'=>'390613939405']+$base,
+    'item'=>['Ref_Key'=>$item,'Услуга'=>true]+$base,
+];
 $rows = [
-    'party'=>['Ref_Key'=>$ids['party'],'Description'=>'ПЛАНЭКС (тест ERP)']+$base,
-    'contract'=>['Ref_Key'=>$ids['contract'],'Owner_Key'=>$ids['party'],'Description'=>$tag]+$base,
+    'party'=>$partyFixture,
+    'contract'=>['Ref_Key'=>$ids['contract'],'Owner_Key'=>$ids['party'],'Организация_Key'=>$org,'Description'=>$tag]+$base,
     'invoice'=>['Ref_Key'=>$ids['invoice'],'Number'=>'TEST-INVOICE','Posted'=>false,'Комментарий'=>$tag]+$prefix+$base,
     'sale'=>['Ref_Key'=>$ids['sale'],'Number'=>'TEST-SALE','Posted'=>true,'Комментарий'=>$tag,'ВидОперации'=>'Услуги',
         'ЭтоУниверсальныйДокумент'=>false,'СчетНаОплатуПокупателю_Key'=>$ids['invoice'],
@@ -30,11 +37,13 @@ foreach (['party','invoice','sale'] as $slot) {
     $state['records'][$slot] = ['id'=>$ids[$slot],'run'=>$state['id'],'owned'=>true,'date'=>'2026-11-29']+YakovlevTestRun::TOTALS;
 }
 $state['records']['party']['name_check'] = $rows['party']['Description'];
+$state['records']['party'] += YakovlevTestRun::PARTY;
 $state['records']['invoice']['number'] = $rows['invoice']['Number'];
 $state['records']['sale']['number'] = $rows['sale']['Number'];
 $state['records']['sale']['posted'] = true;
 $state['contract'] = ['id'=>$ids['contract'],'description'=>$tag];
 $collections = ['Catalog_Контрагенты'=>'party','Catalog_ДоговорыКонтрагентов'=>'contract',
+    'Catalog_Валюты'=>'currency','Catalog_Организации'=>'organization','Catalog_Номенклатура'=>'item',
     'Document_СчетНаОплатуПокупателю'=>'invoice','Document_РеализацияТоваровУслуг'=>'sale',
     'Document_СчетФактураВыданный'=>'upd','Document_СчетФактураВыданный_ДокументыОснования'=>'upd_basis'];
 $writes = [];
@@ -47,7 +56,7 @@ $foreign = true;
 $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
     static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,&$loseSaleDeleteReceipt,&$foreign,&$failSaleRead,
         &$staleDeletedSale,&$deletedSaleReads,&$unpostReads,
-        $collections,$ids,$base,$prefix,$amounts):array {
+        $collections,$ids,$base,$prefix,$amounts,$references):array {
         verify(str_starts_with($url,YakovlevSandbox::BASE),'The transport is pinned to the demo publication');
         $rest = rawurldecode(substr(explode('?',$url,2)[0],strlen(YakovlevSandbox::BASE)));
         verify((bool)preg_match("~^([^(/]+)(?:\(guid'([a-f0-9-]+)'\))?(?:/(Post|Unpost))?$~u",$rest,$parts),'Expected provider URL');
@@ -67,8 +76,13 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
                 $deletedSaleReads--;
                 return [200,$staleDeletedSale];
             }
-            if ($id!=='') return (($rows[$kind]['Ref_Key']??null)===$id)?[200,$rows[$kind]]:[404,null];
+            if ($id!=='') {
+                $row = $rows[$kind]??$references[$kind]??null;
+                return ($row['Ref_Key']??null)===$id ? [200,$row] : [404,null];
+            }
             $values = match ($kind) {
+                'currency' => [$references['currency']],
+                'party' => isset($rows['party'])?[$rows['party']]:[],
                 'upd','upd_basis' => isset($rows['upd'])?[['Ref_Key'=>$rows['upd']['Ref_Key']]]:[],
                 'sale' => isset($rows['sale'])?[['Ref_Key'=>$rows['sale']['Ref_Key']]]:[],
                 'contract' => isset($rows['contract'])?[['Ref_Key'=>$rows['contract']['Ref_Key']]]:[],
@@ -76,6 +90,14 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
                 default => [],
             };
             return [200,['value'=>$values]];
+        }
+
+        if ($method==='POST' && $id==='' && in_array($kind,['contract','invoice'],true)) {
+            verify(!isset($rows[$kind]),'No second creation for this stage');
+            $writes[] = 'CREATE:'.$kind;
+            $wire = json_decode(OnecMapping::json($body),true,16,JSON_THROW_ON_ERROR);
+            $rows[$kind] = $wire+$base+['Number'=>'TEST-NEW','Posted'=>false,'СуммаДокумента'=>1488.4];
+            return [201,$rows[$kind]];
         }
 
         verify(($rows[$kind]['Ref_Key']??null)===$id,'Writes target an exact current record');
@@ -116,6 +138,15 @@ if ($createdDirectory) verify(mkdir($directory,0700),'Create test directory');
 verify(!file_exists($file) && !file_exists($file.'.lock'),'Use an independent run file');
 $service = new YakovlevSandboxRun($api,$actor);
 try {
+    $legacy = $state;
+    unset($legacy['records']['invoice'],$legacy['records']['sale']);
+    $legacy['results']['invoice'] = ['id'=>$ids['contract'],'status'=>'Учебный договор подтверждён. Можно создать счёт.','date'=>'2026-11-29'];
+    file_put_contents($file,Support::json($legacy));
+    $view = $service->read();
+    verify($view['records']['contract']['id']===$ids['contract'] && $view['results']['contract']['id']===$ids['contract']
+        && !isset($view['results']['invoice']),'Legacy contract is displayed in its own row');
+    verify(YakovlevSandboxRun::problem($view,'invoice',true)===null && YakovlevSandboxRun::problem($view,'invoice',false)!==null,
+        'Before invoice creation only its create command is available');
     file_put_contents($file,Support::json($state));
     $notice = $service->clean($state['id'],$state['revision']);
     $state = $service->read();
@@ -144,6 +175,22 @@ try {
     verify(array_slice($writes,-3)===['DELETE:invoice','DELETE:contract','DELETE:party'],'No replay and party comes last');
     $reused = ['records'=>['party'=>['owned'=>false]]];
     verify(YakovlevSandboxRun::cleanupOrder($reused)===[],'Never delete a reused counterparty');
+
+    $rows['party'] = $partyFixture;
+    $fresh = $service->apply('party',true,$final['id'],$final['revision']);
+    verify(YakovlevSandboxRun::problem($fresh,'invoice',true)!==null,'Invoice requires a contract');
+    $contract = $service->apply('contract',true,$fresh['id'],$fresh['revision']);
+    verify(isset($rows['contract']) && !isset($rows['invoice']) && end($writes)==='CREATE:contract',
+        'Contract action creates only the contract');
+    $invoice = $service->apply('invoice',true,$contract['id'],$contract['revision']);
+    verify(($invoice['records']['invoice']['basis']??null)===$rows['contract']['Ref_Key']
+        && end($writes)==='CREATE:invoice','Invoice action uses the existing contract. '.($invoice['results']['invoice']['status']??''));
+    verify(YakovlevSandboxRun::problem($invoice,'invoice',true)!==null
+        && YakovlevSandboxRun::problem($invoice,'invoice',false)===null
+        && YakovlevSandboxRun::problem($invoice,'contract',false)!==null,'Only invoice deletion is available');
+    $cleanInvoice = $service->apply('invoice',false,$invoice['id'],$invoice['revision']);
+    verify(!isset($rows['invoice']) && isset($rows['contract']) && end($writes)==='DELETE:invoice'
+        && YakovlevSandboxRun::problem($cleanInvoice,'invoice',false)!==null,'Invoice deletion preserves the contract');
     echo "Sandbox native UPD and cleanup commands OK\n";
 } finally {
     foreach ([$file,$file.'.tmp',$file.'.lock'] as $path) if (is_file($path)) unlink($path);

@@ -83,14 +83,22 @@ with requests.Session() as session:
     current = fragment(session.get(url, timeout=15))
     assert int(current['revision']) == int(new_run['revision']) + 1
     session.headers.pop('Accept')
-    with_invoice = fragment(session.post(url, data=current | {'test_action': 'add:invoice'}, timeout=15))
+    no_contract = session.post(url, data=current | {'test_action': 'add:invoice'}, timeout=15)
+    assert no_contract.status_code == 409
+    with_contract = session.post(url, data=current | {'test_action': 'add:contract'}, timeout=15)
+    contract_form = fragment(with_contract)
+    assert 'value="add:invoice"' in with_contract.text and 'value="undo:invoice"' not in with_contract.text
+    invoice = session.post(url, data=contract_form | {'test_action': 'add:invoice'}, timeout=15)
+    with_invoice = fragment(invoice)
+    assert 'value="undo:invoice"' in invoice.text and 'value="add:invoice"' not in invoice.text
+    assert 'value="undo:contract"' not in invoice.text
     with session.post(url, data=with_invoice | {'test_action': 'cleanup'},
                       headers={'Accept': 'text/event-stream'}, timeout=15, stream=True) as tracked:
         events = progress_events(tracked)
         assert [event['label'] for event in events if event['type'] == 'step'] == [
-            'Очистка — Счёт покупателю', 'Очистка — Контрагент 1С',
+            'Очистка — Счёт покупателю', 'Очистка — Договор с контрагентом', 'Очистка — Контрагент 1С',
         ]
-        assert sum(event['type'] == 'step-end' for event in events) == 2
+        assert sum(event['type'] == 'step-end' for event in events) == 3
         assert not events[-1]['failed']
 
 print('Yakovlev testing: fragment, stale revision, sandbox boundary, cleanup and timed progress OK')
