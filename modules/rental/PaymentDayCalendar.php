@@ -7,7 +7,7 @@ use RuntimeException;
 
 final class PaymentDayCalendar
 {
-    public static function lastWorkdayOfMonth(string $month): array
+    public static function lastWorkdayOfMonth(string $month, bool $forSchedule = false): array
     {
         [$first,$last] = InvoicePeriods::bounds($month);
         $source = self::approved('working');
@@ -15,10 +15,19 @@ final class PaymentDayCalendar
             $days = array_fill_keys($source['days'],true);
             $isWorking = static fn(string $date): bool => isset($days[$date]);
         } else {
-            $local = !getenv('APP_STAND') && in_array(PHP_SAPI,['cli','cli-server'],true) ? SourceCalendar::registered() : null;
-            if (!$local) return ['question'=>'Подтвердите рабочий календарь для даты УПД.'];
-            $source = $local->metadata();
-            $isWorking = $local->isWorkingDate(...);
+            if ($forSchedule) {
+                try {
+                    $reference = SourceCalendar::candidate();
+                } catch (RuntimeException) {
+                    $reference = null;
+                }
+            } else {
+                $reference = !getenv('APP_STAND') && in_array(PHP_SAPI,['cli','cli-server'],true)
+                    ? SourceCalendar::registered() : null;
+            }
+            if (!$reference) return ['question'=>'Подтвердите рабочий календарь для даты УПД.'];
+            $source = $reference->metadata();
+            $isWorking = $reference->isWorkingDate(...);
         }
         for ($cursor = new DateTimeImmutable($last); ; $cursor = $cursor->modify('-1 day')) {
             $date = $cursor->format('Y-m-d');

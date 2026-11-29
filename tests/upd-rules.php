@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Rental\{UpdEvidence,UpdOnecCheck,UpdRegister};
+use Modules\Rental\{PaymentDayCalendar,UpdEvidence,UpdOnecCheck,UpdRegister};
 
 function updExpect(mixed $actual,mixed $expected,string $case): void
 {
@@ -34,6 +34,20 @@ try {
     putenv('APP_RENTAL_WORKING_CALENDAR_FILE');
     putenv('APP_RENTAL_WORKING_CALENDAR_SHA256');
     unlink($calendar);
+}
+$stand=getenv('APP_STAND');
+putenv('APP_STAND=ui');
+try {
+    updExpect(PaymentDayCalendar::lastWorkdayOfMonth('2026-11',forSchedule:true)['date'],
+        '2026-11-30','schedule can show November with the read-only calendar reference');
+    updExpect(PaymentDayCalendar::lastWorkdayOfMonth('2026-12',forSchedule:true)['date'],
+        '2026-12-30','schedule follows the December holiday in the calendar reference');
+    updExpect(isset(PaymentDayCalendar::lastWorkdayOfMonth('2027-01',forSchedule:true)['date']),
+        false,'schedule has no estimate outside the calendar reference');
+    updExpect(isset($date->invoke(null,$db,[],'2026-11','rent','company')['date']),
+        false,'production draft still requires admitted workday calendar');
+} finally {
+    putenv($stand===false ? 'APP_STAND' : 'APP_STAND='.$stand);
 }
 foreach (['regular','extra'] as $kind) {
     $result=$date->invoke(null,$db,[],'2026-10',$kind,'company');
