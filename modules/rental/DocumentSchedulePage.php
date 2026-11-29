@@ -103,7 +103,7 @@ final class DocumentSchedulePage
 
     private static function dates(string $month,?int $day): array
     {
-        $issueDate = $day === null ? PaymentDayCalendar::lastWorkdayOfMonth($month)['date'] ?? null
+        $issueDate = $day === null ? PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null
             : sprintf('%s-%02d',$month,$day);
         if ($issueDate === null) return ['—','—'];
         $date = new DateTimeImmutable($issueDate);
