@@ -62,6 +62,9 @@ final class YakovlevRentalExample
                 throw new \RuntimeException('ONEC_SANDBOX_RENT_DATA');
             }
         }
+        if ((isset($seller['okpo']) || isset($buyer['bank'])) && !self::hasUpdDetails($rent)) {
+            throw new \RuntimeException('ONEC_SANDBOX_RENT_UPD_DETAILS');
+        }
         foreach ([$seller['edo'],$buyer['edo']] as $participant) {
             if (!preg_match('/\A2BM-[0-9-]{15,60}\z/D',$participant)) throw new \RuntimeException('ONEC_SANDBOX_RENT_DATA');
         }
@@ -73,6 +76,20 @@ final class YakovlevRentalExample
         return [['code'=>$rent['item_code']??null,'quantity'=>'1','price'=>$net,'unit'=>'362',
             'description'=>'Аренда офиса №'.$rent['office'].' по Договору аренды нежилых помещений {договор} за '
                 .self::month($rent['period']).'.']];
+    }
+
+    public static function hasUpdDetails(array $rent): bool
+    {
+        $seller = $rent['seller']??[];
+        $buyerBank = $rent['buyer']['bank']??[];
+        return is_string($seller['okpo']??null) && preg_match('/\A\d{10}\z/D',$seller['okpo'])===1
+            && is_string($seller['phone']??null) && trim($seller['phone'])!==''
+            && mb_strlen($seller['phone'])<=255
+            && is_string($buyerBank['name']??null) && trim($buyerBank['name'])!==''
+            && mb_strlen($buyerBank['name'])<=255
+            && preg_match('/\A(?!0{9})\d{9}\z/D',$buyerBank['bik']??'')===1
+            && preg_match('/\A(?!0{20})\d{20}\z/D',$buyerBank['account']??'')===1
+            && preg_match('/\A(?!0{20})\d{20}\z/D',$buyerBank['correspondent']??'')===1;
     }
 
     public static function month(string $period): string
