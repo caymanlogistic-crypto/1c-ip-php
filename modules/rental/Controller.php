@@ -116,7 +116,7 @@ final class Controller {
         return $q->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    public static function table(array $headers, array $rows, ?array $columnOverride = null, array $details = [], array $columnWidths = [], bool $inferRowLinks = true, ?string $profile = null, bool $horizontalScroll = false): string {
+    public static function table(array $headers, array $rows, ?array $columnOverride = null, array $details = [], array $columnWidths = [], bool $inferRowLinks = true, ?string $profile = null, bool $horizontalScroll = false, ?bool $showEmptyRow = null): string {
         $profile ??= $headers[0] === 'Кадастровый номер'?'rental-cadastre':'rental-contracts';
         $columns = $headers[0] === 'Кадастровый номер'?[
             'flex',
@@ -197,7 +197,8 @@ final class Controller {
             $h.='</tr>';
             if (isset($details[$index])) $h.=RegistryDisclosure::row($details[$index], count($headers)+1);
         }
-        if (!$rows)$h.='<tr><td colspan="'
+        if (!$rows || $showEmptyRow!==null)$h.='<tr'.($showEmptyRow!==null?' data-registry-empty':'')
+        . ($showEmptyRow===false?' hidden':'').'><td colspan="'
         . count($headers)
         . '">Нет записей по выбранным условиям.</td></tr>';
         return $h

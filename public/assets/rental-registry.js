@@ -1,7 +1,7 @@
 'use strict';
 // Presentation-only registry refresh. Filtering and business completion targets come from PHP.
 (() => {
-  const completionPaths = new Set(['contracts','booking-list','contracts-active','contracts-completed','approvals','templates','invoices','invoice-list','reconciliation','parties','organization','cadastre','objects','operations','errors','journal','summary'].map(page=>'/rental/'+page));
+  const completionPaths = new Set(['contracts','booking-list','contracts-active','contracts-completed','approvals','templates','invoices','invoice-list','reconciliation','parties','organization','cadastre','objects','operations','errors','journal','summary','upd'].map(page=>'/rental/'+page));
   let pending = null;
   let generation = 0;
   let searchTimer = null;
@@ -120,6 +120,58 @@
     });
   }
 
+  function filterUpd(form, button) {
+    const list = document.querySelector('[data-upd-list]');
+    const tbody = list?.querySelector('tbody');
+    if (!tbody || button?.name!=='flag') return false;
+    const flag = button.value;
+    const rows = [...tbody.querySelectorAll('[data-upd-group]')];
+    rows.sort((a,b)=>{
+      if (flag==='figures') {
+        const priority = Number(b.hasAttribute('data-upd-amount-issue'))-Number(a.hasAttribute('data-upd-amount-issue'));
+        if (priority) return priority;
+      }
+      return Number(a.dataset.updPosition)-Number(b.dataset.updPosition);
+    });
+    let visible = 0;
+    let canPrepare = false;
+    const empty = tbody.querySelector('[data-registry-empty]');
+    for (const row of rows) {
+      row.hidden = flag!=='all' && row.dataset.updGroup!==flag;
+      if (!row.hidden) visible++;
+      const choice = row.querySelector('input[type="checkbox"]');
+      if (choice) {
+        choice.checked = false;
+        choice.disabled = row.hidden;
+        canPrepare ||= !row.hidden;
+      }
+      for (const link of row.querySelectorAll('a[data-rental-open]')) {
+        const url = localURL(link.href);
+        if (url.pathname!=='/rental/upd') continue;
+        if (flag==='all') url.searchParams.delete('flag');
+        else url.searchParams.set('flag',flag);
+        link.href = link.dataset.rentalOpen = url.pathname + url.search;
+      }
+      tbody.insertBefore(row,empty);
+    }
+    empty.hidden = visible!==0;
+    const prepare = list.querySelector('[data-upd-prepare]');
+    if (prepare) {
+      prepare.hidden = !canPrepare;
+      prepare.querySelector('input[type="checkbox"]').checked = false;
+    }
+    list.querySelector('input[name="flag"]').value = flag;
+    for (const tab of form.querySelectorAll('button[name="flag"]')) {
+      tab.classList.toggle('is-active',tab===button);
+      tab.setAttribute('aria-pressed',String(tab===button));
+    }
+    const url = localURL(location.href);
+    if (flag==='all') url.searchParams.delete('flag');
+    else url.searchParams.set('flag',flag);
+    history.replaceState(null,'',url);
+    return true;
+  }
+
   function filterEmployee(row) {
     const role = row.dataset.rentalEmployeeFilter;
     if (!['manager','lawyer','accountant','director'].includes(role)) return;
@@ -172,6 +224,11 @@
   });
   document.addEventListener('submit', event=>{
     const form = event.target;
+    if (form.matches('form.registry-ui-tabs') && !form.closest('dialog') && location.pathname==='/rental/upd'
+        && filterUpd(form,event.submitter)) {
+      event.preventDefault();
+      return;
+    }
     if (form.matches('form.registry-ui-tabs') && !form.closest('dialog')
         && ['/rental/invoices','/rental/invoice-list','/rental/payments'].includes(location.pathname)) {
       const filters = document.querySelector('[data-rental-invoice-registry] form[data-rental-registry-filter]');

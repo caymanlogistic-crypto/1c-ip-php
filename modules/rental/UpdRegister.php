@@ -31,8 +31,13 @@ final class UpdRegister
             OR i.period=? OR EXISTS (SELECT 1 FROM rental_facts f WHERE f.operative=1 AND f.namespace IN (?,?)
                 AND f.source_key=CONCAT(i.id,\':\',?))) ORDER BY i.id DESC');
         $query->execute([$id,$id,...InvoicePeriods::rentalParameters($month),$month,UpdEvidence::BASIS,self::DRAFT,$month]);
+        $candidates=$query->fetchAll();
+        if ($id===0) {
+            $allowed=Access::readableContractIds(array_unique(array_column($candidates,'contract_id')));
+            return array_values(array_filter($candidates,static fn(array $row): bool=>isset($allowed[(int)$row['contract_id']])));
+        }
         $rows=[];
-        foreach ($query->fetchAll() as $row) {
+        foreach ($candidates as $row) {
             try { Access::contract((int)$row['contract_id']); }
             catch (RuntimeException $e) {
                 if ($e instanceof \PDOException || !in_array($e->getCode(),[403,404],true)) throw $e;
@@ -43,7 +48,7 @@ final class UpdRegister
         return $rows;
     }
 
-    public static function row(PDO $db,array $invoice,string $month,array &$reconciliation = [],?string $archivePartyType=null): array
+    public static function row(PDO $db,array $invoice,string $month,array &$reconciliation = [],?string $archivePartyType=null,?array $basis=null): array
     {
         $key=$invoice['id'].':'.$month;
         $payments=UpdReconciliation::payments($db,$invoice);
@@ -52,7 +57,7 @@ final class UpdRegister
         if ($invoice['kind']==='Обеспечительный платёж')
             return array_replace($base,['kind'=>'security','amount'=>$invoice['amount'],'status'=>'Исключён',
                 'question'=>'На обеспечительный платёж УПД не формируется.']);
-        $basis=UpdEvidence::basis($db,$invoice,$month);
+        $basis ??= UpdEvidence::basis($db,$invoice,$month);
         $source=UpdEvidence::original($db,$invoice,$basis,$month);
         if (isset($source['original'])) return array_replace($base,$source,[
             'status'=>'Имеется УПД 1С','amount'=>UpdEvidence::money($source['original']['record']['amount']),

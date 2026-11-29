@@ -5,7 +5,20 @@ use App\{Auth,DB};
 use RuntimeException;
 final class Access
 {
-    public static function pages(array $keys,int $level=1):void{Auth::requirePermission('rental.read');$u=Auth::user();if(empty($u['grants_configured'])||$u['role']==='admin')return;foreach($keys as $key)if(!empty($u['workflow_role'])&&\App\PagePolicy::level('rental.'.$key,$u)>=$level)return;throw new RuntimeException('Недостаточно прав для контекста записи.',403);}
+    public static function pages(array $keys,int $level=1):void
+    {
+        Auth::requirePermission('rental.read');
+        self::requirePages($keys,$level,Auth::user() ?? throw new RuntimeException('Требуется вход',401));
+    }
+
+    private static function requirePages(array $keys,int $level,array $user):void
+    {
+        if (empty($user['grants_configured']) || $user['role']==='admin') return;
+        foreach ($keys as $key) {
+            if (!empty($user['workflow_role']) && \App\PagePolicy::level('rental.'.$key,$user)>=$level) return;
+        }
+        throw new RuntimeException('Недостаточно прав для контекста записи.',403);
+    }
     public static function statusPages(string $status):array{return match($status){
         'draft'=>['contracts'],'active'=>['contracts-active'],'reconciling'=>['contracts-active','reconciliation'],
         'ended','closed'=>['contracts-completed','reconciliation'],
@@ -18,18 +31,49 @@ final class Access
         $q=DB::pdo()->prepare('SELECT id,status,source_json FROM contracts WHERE id=?');$q->execute([$id]);
         $record=$q->fetch() ?: throw new RuntimeException('Договор не найден.',404);
         if(ContractDraft::deleted($record))throw new RuntimeException('Договор не найден.',404);
-        $pages=self::statusPages($record['status']);
-        $user=Auth::user();
-        $summary=$level===1 && in_array($user['role'],['director','admin'],true)
-            && !in_array($record['status'],['closed','cancelled'],true)
-            && \App\PagePolicy::level('rental.summary',$user)>=1;
-        if ($summary) $pages[]='summary';
-        self::pages($pages,$level);
-        if ($record['status']==='draft' && !in_array($user['role'],['admin','manager'],true) && !$summary) {
-            throw new RuntimeException('Черновик доступен менеджеру по аренде.',403);
-        }
+        self::requireContractStatus($record['status'],$level,Auth::user() ?? throw new RuntimeException('Требуется вход',401));
         $q=DB::pdo()->prepare('SELECT * FROM contracts WHERE id=?');$q->execute([$id]);
         return $q->fetch() ?: throw new RuntimeException('Договор не найден.',404);
+    }
+
+    /** @return array<int, true> */
+    public static function readableContractIds(array $ids):array
+    {
+        if (!$ids) return [];
+        Auth::requirePermission('rental.read');
+        $user=Auth::user() ?? throw new RuntimeException('Требуется вход',401);
+        $query=DB::pdo()->prepare('SELECT id,status,source_json FROM contracts WHERE id IN ('
+            .implode(',',array_fill(0,count($ids),'?')).')');
+        $query->execute(array_values($ids));
+        $statuses=$allowed=[];
+        foreach ($query as $record) {
+            if (ContractDraft::deleted($record)) continue;
+            $status=$record['status'];
+            if (!array_key_exists($status,$statuses)) {
+                try {
+                    self::requireContractStatus($status,1,$user);
+                    $statuses[$status]=true;
+                } catch (RuntimeException $error) {
+                    if ($error instanceof \PDOException || $error->getCode()!==403) throw $error;
+                    $statuses[$status]=false;
+                }
+            }
+            if ($statuses[$status]) $allowed[(int)$record['id']]=true;
+        }
+        return $allowed;
+    }
+
+    private static function requireContractStatus(string $status,int $level,array $user):void
+    {
+        $pages=self::statusPages($status);
+        $summary=$level===1 && in_array($user['role'],['director','admin'],true)
+            && !in_array($status,['closed','cancelled'],true)
+            && \App\PagePolicy::level('rental.summary',$user)>=1;
+        if ($summary) $pages[]='summary';
+        self::requirePages($pages,$level,$user);
+        if ($status==='draft' && !in_array($user['role'],['admin','manager'],true) && !$summary) {
+            throw new RuntimeException('Черновик доступен менеджеру по аренде.',403);
+        }
     }
     public static function document(int $id,int $level=1):array
     {

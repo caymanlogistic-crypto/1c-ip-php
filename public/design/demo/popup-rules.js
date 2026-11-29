@@ -131,4 +131,7 @@
       updDecision.showModal();
     }));
   }
+  document.querySelector('[data-open-invoice-reading]')?.addEventListener('click',()=>{
+    document.getElementById('invoice-reading-dialog').showModal();
+  });
 })();

@@ -137,12 +137,12 @@ final class InvoiceReport
         foreach ($proof['lines'] as $line) {
             $rate = rtrim(rtrim($line['vatRate'],'0'),'.');
             $rows[] = [View::e($line['description']),View::e($line['period']),View::e(self::LABELS[$line['category']]),
-                Controller::money($line['net']),Controller::money($line['tax']).' · '.View::e($rate).'%',
+                Controller::money($line['net']),Controller::money($line['tax']).'<div class="registry-ui-reason">'.View::e($rate).'%</div>',
                 Controller::money($line['gross'])];
         }
         return '<h3 class="registry-ui-modal-summary">Подтверждённые строки счёта</h3>'
             .Controller::table(['Начисление','Период аренды','Предмет аренды','Без НДС','НДС','С НДС'],$rows,
-                ['text','code','text','money','money','money']);
+                ['flex','code','text','money','money','money'],profile:'rental-invoice-evidence');
     }
 
     public static function page(): string

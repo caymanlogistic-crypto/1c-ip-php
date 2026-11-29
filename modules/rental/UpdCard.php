@@ -76,13 +76,14 @@ final class UpdCard
         $onec=UpdOnecCheck::load($db,$month);
         foreach (UpdRegister::invoices($db,$month) as $invoice) {
             $archived=$onec[(int)$invoice['id']] ?? null;
-            $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$archived['party_type'] ?? null);
-            $review=UpdReconciliation::amounts($db,$invoice,$row,$month,$rentAmounts);
-            $check=$archived ?? UpdOnecCheck::compare($review['charge'],null,null);
+            $basis=UpdEvidence::basis($db,$invoice,$month);
+            $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$archived['party_type'] ?? null,$basis);
+            $check=$archived ?? UpdOnecCheck::compare(
+                UpdReconciliation::amounts($db,$invoice,$row,$month,$rentAmounts)['charge'],null,null);
             $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
             $canPrepare=isset($row['token']) && empty($row['draft'])
                 && (!$rent || ($check['matched'] && !empty($check['all_linked']) && !empty($check['bank_confirmed'])));
-            if ($charge=UpdEvidence::basis($db,$invoice,$month)['service_charge'] ?? null) $matched[$charge]=true;
+            if ($charge=$basis['service_charge'] ?? null) $matched[$charge]=true;
             $status=$row['status']==='Готов к формированию' && !$canPrepare ? 'Нужна сверка' : $row['status'];
             $group=match ($status) {
                 'Готов к формированию'=>'ready',
@@ -99,12 +100,13 @@ final class UpdCard
             if (($amountDecision && $paymentIssue===null) || $issueDecision) $group='resolved';
             $counts['all']++;
             $counts[$group]++;
-            if ($filter!=='all' && $filter!==$group) continue;
+            $visible=$filter==='all' || $filter===$group;
             $choice='';
             if ($canPrepare) {
                 $ready=true;
                 $choice='<label class="registry-ui-checkbox"><input type="checkbox" form="'.self::FORM.'" name="choices['.$invoice['id'].']" value="'
-                    .View::e($row['token']).'" aria-label="'.View::e('Выбрать счёт '.$invoice['number']).'"></label>';
+                    .View::e($row['token']).'" aria-label="'.View::e('Выбрать счёт '.$invoice['number']).'"'
+                    .($visible?'':' disabled').'></label>';
             }
             $statusLabel=match ($status) {
                 'Нужна сверка'=>'На сверке',
@@ -150,6 +152,9 @@ final class UpdCard
             $invoiceCell=self::money($check['billed']).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
             $cells=[$tenant,View::e($invoice['contract_number']),self::money($check['calculated']),$invoiceCell,
                 self::money($check['received']),$invoiceReference,$decision,$action];
+            $position=$counts['all'];
+            $cells['_attrs']='data-upd-group="'.$group.'" data-upd-position="'.$position.'"'
+                .($moneyMismatch?' data-upd-amount-issue':'').($visible?'':' hidden');
             if ($filter==='figures' && $moneyMismatch) $priorityIssues[]=$cells;
             else $rows[]=$cells;
         }
@@ -162,22 +167,24 @@ final class UpdCard
             }
             $counts['all']++;
             $counts['figures']++;
-            if (!in_array($filter,['all','figures'],true)) continue;
             $serviceAction=$service['service_id']
                 ? self::issueAction('/rental/service?'.http_build_query(['id'=>$service['service_id'],'period'=>$month]),'Разобрать') : '';
             $rows[]=[View::e($service['kind']),View::e($lease['number']),
-                self::money($service['amount']),'—','—','','<strong class="registry-ui-error">Нет счёта</strong>',$serviceAction];
+                self::money($service['amount']),'—','—','','<strong class="registry-ui-error">Нет счёта</strong>',$serviceAction,
+                '_attrs'=>'data-upd-group="figures" data-upd-position="'.$counts['all'].'"'
+                    .(in_array($filter,['all','figures'],true)?'':' hidden')];
         }
         $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
-            profile:'rental-amount-comparison',horizontalScroll:true);
+            profile:'rental-amount-comparison',horizontalScroll:true,showEmptyRow:$counts[$filter]===0);
         $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="toolbar-right">'
             .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
             .'Вернуться к графику</a></div></div>';
         $actions='';
         if ($ready) {
-            $actions='<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
+            $actions='<div class="table-toolbar registry-ui-toolbar" data-upd-prepare'
+                .(in_array($filter,['all','ready'],true)?'':' hidden').'><div class="inline-actions">'
                 .'<label class="registry-ui-checkbox"><input type="checkbox" form="'.self::FORM.'" name="confirmed" value="1" required>'
                 .'<span>Подтверждаю сохранение выбранных проектов</span></label>'
                 .'<button class="btn btn-primary" type="submit" form="'.self::FORM.'">Сформировать проекты</button></div></div>';
@@ -189,7 +196,7 @@ final class UpdCard
             $tabs[$key]=[$label,$counts[$key]];
         }
         $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
-            .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll">'.$form.$toolbar.$actions.$table.'</section>'
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list>'.$form.$toolbar.$actions.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
