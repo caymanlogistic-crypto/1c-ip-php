@@ -163,7 +163,12 @@ final class YakovlevSandbox
     {
         $create = function () use ($group,$body): void {
             $id = OnecMapping::guid($body['Ref_Key']??null);
-            [$status,$result] = $this->request('POST',$group,null,[],$body,trace:false);
+            $sentAt = date(DATE_ATOM);
+            $response = $this->request('POST',$group,null,[],$body,trace:false);
+            [$status,$result] = $response;
+            if ($group==='upd' && $status>=400 && $status<=599) {
+                throw new YakovlevUpdCreateError($status,$result,$response[2]??null,$sentAt,$this->profile);
+            }
             if ($status!==201 || ($result['Ref_Key']??null)!==$id) {
                 throw new \RuntimeException('ONEC_SANDBOX_CREATE_HTTP_'.$status);
             }
@@ -318,6 +323,9 @@ final class YakovlevSandbox
         if (!curl_exec($ch) || curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32') {
             throw new \RuntimeException('ONEC_SANDBOX_NETWORK_'.curl_errno($ch));
         }
-        return [curl_getinfo($ch,CURLINFO_RESPONSE_CODE),json_decode($bytes,true)];
+        $status = curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
+        $plain = $method==='POST' && $status>=400 && $status<=599
+            && str_starts_with(strtolower((string)curl_getinfo($ch,CURLINFO_CONTENT_TYPE)),'text/plain');
+        return [$status,json_decode($bytes,true),$plain?$bytes:null];
     }
 }

@@ -128,7 +128,7 @@ $rejectCreate=true;
 $createCount=$postCount=$patchCount=0;
 $saleFlag=true;
 $failRead=$lostPatch=false;
-$retryClient=new YakovlevSandbox([],$ids['item'],1,$ids['sale'],
+$retryClient=new YakovlevSandbox(['username'=>'fixture-login','password'=>'fixture-password'],$ids['item'],1,$ids['sale'],
     static function(string $method,string $url,array $headers,?array $body) use (
         $ids,$retrySale,$issued,&$existing,&$rejectCreate,&$createCount,&$postCount,
         &$saleFlag,&$failRead,&$patchCount,&$lostPatch
@@ -166,7 +166,11 @@ $retryClient=new YakovlevSandbox([],$ids['item'],1,$ids['sale'],
         $request=json_decode(OnecMapping::json($body),true,12,JSON_THROW_ON_ERROR);
         verify($request['КодСпособаВыставления']===1,'OData Edm.Int16 is sent as a JSON number');
         ++$createCount;
-        if ($rejectCreate) return [500,[]];
+        if ($rejectCreate) return [500,['odata.error'=>[
+            'message'=>['value'=>"Ошибка записи счёта-фактуры.\nПользователь fixture-login."],
+            'innererror'=>['message'=>'Закрыт период. token=sample-token Authorization: Basic '
+                .base64_encode('fixture-login:fixture-password'),'stacktrace'=>'private-provider-trace'],
+        ]]];
         $existing=array_replace($issued,['Posted'=>false]);
         return [201,$existing];
     },reference:$data,production:true);
@@ -177,6 +181,14 @@ try {
     $failed=$retryService->apply('upd',true,$retryRun['id'],$retryRun['revision'],retry:true);
     verify($failed['pending']['id']===$ids['upd'] && str_contains($failed['results']['upd']['status'],'ONEC_SANDBOX_CREATE_HTTP_500'),
         'Failed retry preserves UUID and original error after automatic checks');
+    $detail=$retryService->read()['pending']['provider_error'];
+    verify($detail['http']===500 && count($detail['messages'])===2
+        && str_contains($detail['messages'][0],'Ошибка записи счёта-фактуры')
+        && str_contains($detail['messages'][1],'Закрыт период')
+        && !preg_match('/fixture-login|fixture-password|sample-token|private-provider-trace/',Support::json($detail))
+        && !str_contains(Support::json($detail),base64_encode('fixture-login:fixture-password')),
+        'Persist only bounded, redacted provider details across reconciliation');
+    verify(!str_contains($render($failed,'upd'),'Закрыт период'),'Raw provider detail stays in the private journal');
     $rejectCreate=false;
     $complete=$retryService->apply('upd',true,$failed['id'],$failed['revision'],retry:true);
     verify($complete['records']['upd']['id']===$ids['upd'] && !isset($complete['pending'])
@@ -245,6 +257,12 @@ try {
     unlink($retryFile);
     unlink($retryFile.'.lock');
 }
+
+$plainError = new \Modules\Integrations\YakovlevUpdCreateError(500,null,"Ошибка 1С\n".str_repeat('я',650),date(DATE_ATOM),[]);
+verify(mb_strlen($plainError->details['messages'][0])===601
+    && str_starts_with($plainError->details['messages'][0],'Ошибка 1С '),'Bound the UTF-8 plain-text fallback');
+$emptyError = new \Modules\Integrations\YakovlevUpdCreateError(500,null,'<html>Proxy error</html>',date(DATE_ATOM),[]);
+verify($emptyError->details['messages']===[],'No diagnostic text is invented for an HTML response');
 
 $progress = new \Modules\Integrations\YakovlevTestProgress();
 (new ReflectionProperty($progress,'started'))->setValue($progress,hrtime(true));
