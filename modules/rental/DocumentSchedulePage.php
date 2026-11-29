@@ -13,10 +13,10 @@ final class DocumentSchedulePage
     public const ROUTE = '/rental/'.self::MENU_KEY;
     private const TITLE = 'График выставления';
     private const ENTRIES = [
-        'upd' => ['Выставление УПД за аренду', null, 'Доступна сверка УПД'],
-        'variable-1' => ['Переменные расходы · часть 1', 5, 'Данные не настроены'],
-        'variable-2' => ['Переменные расходы · часть 2', 15, 'Данные не настроены'],
-        'rent' => ['Счета за аренду', 20, 'Доступен расчёт счетов'],
+        'upd' => ['Выставление УПД за аренду', null],
+        'variable-1' => ['Переменные расходы · часть 1', 5],
+        'variable-2' => ['Переменные расходы · часть 2', 15],
+        'rent' => ['Счета за аренду', 20],
     ];
 
     public static function page(): string
@@ -40,31 +40,28 @@ final class DocumentSchedulePage
     {
         $rows = [];
         $nextMonth = self::nextMonth($month);
-        foreach (self::ENTRIES as $type => [$title,$day,$status]) {
+        foreach (self::ENTRIES as $type => [$title,$day]) {
             $period = self::documentPeriod($month,$type);
             [$reviewDate,$issueDate] = self::dates($day === null ? $month : $nextMonth,$day);
-            $url = $type === 'upd' ? UpdCard::route($period) : self::route($month,$type);
-            if ($type === 'rent' && !self::canOpenInvoiceBatch()) $status = 'Доступна сверка счетов';
-            $action = $type === 'upd' ? 'Сверить УПД' : 'Подробности';
-            $button = $type === 'upd' ? 'btn-primary' : 'btn-secondary';
             $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
                 .'<div class="registry-ui-reason">За '.View::e(mb_strtolower(MonthlyRentReconciliationPage::monthLabel($period))).'</div>';
-            $link = '<a class="btn '.$button.'" href="'.View::e($url).'" aria-label="'.View::e($action.': '.$title).'">'
-                .View::e($action).'</a>';
-            if ($issueDate === '—') $status = 'Уточнить рабочий календарь';
-            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status), $link];
+            if ($type === 'upd') {
+                $status = $issueDate === '—' ? 'Уточнить рабочий календарь' : 'Доступна сверка УПД';
+                $action = '<a class="btn btn-primary" href="'.View::e(UpdCard::route($period)).'">Сверить УПД</a>';
+            } else {
+                $status = 'Расчёт не выполнен';
+                $action = '<button class="btn btn-secondary" type="button" disabled aria-label="'
+                    .View::e('Подробности: '.$title).'" aria-description="'.View::e($status).'">Подробности</button>';
+            }
+            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status), $action];
         }
 
-        $toolbar = '<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
-            .'<div class="inline-actions"><label for="schedule-month">Месяц УПД</label>'
-            .'<input class="toolbar-select" type="month" name="month" id="schedule-month" value="'.View::e($month).'" required>'
-            .'<button class="btn btn-secondary" type="submit">Показать график</button></div></form>';
         $table = Controller::table(['Документы','Проверка','Плановый выпуск','Состояние','Действия'],$rows,
             ['text','text','text','text','text'],inferRowLinks:false,profile:'rental-issue-schedule');
         $cycle = MonthlyRentReconciliationPage::monthLabel($month).' — '
             .MonthlyRentReconciliationPage::monthLabel($nextMonth);
         $body = View::heading(self::TITLE,$cycle)
-            .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$toolbar.$table.'</section>';
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$table.'</section>';
         return View::page(self::TITLE,$body,self::MENU_KEY);
     }
 
