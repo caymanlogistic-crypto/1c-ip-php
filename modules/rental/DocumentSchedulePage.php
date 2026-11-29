@@ -46,13 +46,14 @@ final class DocumentSchedulePage
             $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
                 .'<div class="registry-ui-reason">За '.View::e(mb_strtolower(MonthlyRentReconciliationPage::monthLabel($period))).'</div>';
             if ($type === 'upd') {
-                $status = $issueDate === '—' ? 'Уточнить рабочий календарь' : 'Доступна сверка УПД';
+                $status = 'Доступна сверка УПД';
                 $action = '<a class="btn btn-primary" href="'.View::e(UpdCard::route($period)).'">Сверить УПД</a>';
             } else {
                 $status = 'Расчёт не выполнен';
                 $action = '<button class="btn btn-secondary" type="button" disabled aria-label="'
                     .View::e('Подробности: '.$title).'" aria-description="'.View::e($status).'">Подробности</button>';
             }
+            if ($reviewDate === '—' || $issueDate === '—') $status = 'Уточнить рабочий календарь';
             $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status), $action];
         }
 
@@ -100,11 +101,10 @@ final class DocumentSchedulePage
 
     private static function dates(string $month,?int $day): array
     {
-        $issueDate = $day === null ? PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null
-            : sprintf('%s-%02d',$month,$day);
-        if ($issueDate === null) return ['—','—'];
-        $date = new DateTimeImmutable($issueDate);
-        return [$date->modify('-1 day')->format('d.m.Y'),$date->format('d.m.Y')];
+        $dates = PaymentDayCalendar::scheduleDates($month,$day);
+        $format = static fn(?string $date): string => $date === null ? '—'
+            : (new DateTimeImmutable($date))->format('d.m.Y');
+        return [$format($dates['review']),$format($dates['issue'])];
     }
 
     private static function canOpenInvoiceBatch(): bool

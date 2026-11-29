@@ -10,6 +10,52 @@ final class PaymentDayCalendar
     public static function lastWorkdayOfMonth(string $month, bool $forSchedule = false): array
     {
         [$first,$last] = InvoicePeriods::bounds($month);
+        $calendar = self::workingCalendar($forSchedule);
+        if (!$calendar) return ['question'=>'Подтвердите рабочий календарь для даты УПД.'];
+        $date = self::findWorkday($calendar,$last,$first);
+        return $date === null
+            ? ['question'=>'В рабочем календаре нет подтверждённой даты выпуска УПД за этот месяц.']
+            : ['date'=>$date,'source'=>$calendar['source']];
+    }
+
+    /** @return array{review: ?string, issue: ?string} */
+    public static function scheduleDates(string $month, ?int $day): array
+    {
+        [$first,$last] = InvoicePeriods::bounds($month);
+        $calendar = self::workingCalendar(forSchedule:true);
+        if (!$calendar) return ['review'=>null,'issue'=>null];
+
+        $nominal = $day === null ? $last : sprintf('%s-%02d',$month,$day);
+        $issue = self::findWorkday($calendar,$nominal,$first);
+        if ($issue === null && $day !== null
+            && $first >= $calendar['valid_from'] && $nominal <= $calendar['valid_to']) {
+            // The month has no workday on or before the nominal date.
+            $issue = self::findWorkday($calendar,$nominal,$last);
+        }
+        $review = $issue === null ? null
+            : self::findWorkday($calendar,self::previousDate($issue),$calendar['valid_from']);
+        return ['review'=>$review,'issue'=>$issue];
+    }
+
+    private static function previousDate(string $date): string
+    {
+        return (new DateTimeImmutable($date))->modify('-1 day')->format('Y-m-d');
+    }
+
+    private static function findWorkday(array $calendar, string $start, string $end): ?string
+    {
+        $forward = $start < $end;
+        $step = $forward ? '+1 day' : '-1 day';
+        for ($cursor = new DateTimeImmutable($start); ; $cursor = $cursor->modify($step)) {
+            $date = $cursor->format('Y-m-d');
+            if ($date < $calendar['valid_from'] || $date > $calendar['valid_to']) return null;
+            if ($forward ? $date > $end : $date < $end) return null;
+            if ($calendar['isWorking']($date)) return $date;
+        }
+    }
+
+    private static function workingCalendar(bool $forSchedule): ?array
+    {
         $source = self::approved('working');
         if ($source) {
             $days = array_fill_keys($source['days'],true);
@@ -25,16 +71,11 @@ final class PaymentDayCalendar
                 $reference = !getenv('APP_STAND') && in_array(PHP_SAPI,['cli','cli-server'],true)
                     ? SourceCalendar::registered() : null;
             }
-            if (!$reference) return ['question'=>'Подтвердите рабочий календарь для даты УПД.'];
+            if (!$reference) return null;
             $source = $reference->metadata();
             $isWorking = $reference->isWorkingDate(...);
         }
-        for ($cursor = new DateTimeImmutable($last); ; $cursor = $cursor->modify('-1 day')) {
-            $date = $cursor->format('Y-m-d');
-            if ($date < $first || $date < $source['valid_from'] || $date > $source['valid_to']) break;
-            if ($isWorking($date)) return ['date'=>$date,'source'=>$source['source']];
-        }
-        return ['question'=>'В рабочем календаре нет подтверждённой даты выпуска УПД за этот месяц.'];
+        return ['isWorking'=>$isWorking] + $source;
     }
 
     public static function after(string $date, int $days, string $unit, bool $operative = false, bool $proof = false): array
