@@ -7,6 +7,7 @@ final class YakovlevSandboxRun
 {
     public const GROUPS = ['party','contract','invoice','sale','upd'];
     public const UNCONFIRMED = '1С пока не подтвердила результат.';
+    private const UPD_NOT_FOUND = 'УПД в 1С не найден. Можно повторить создание или отменить попытку.';
     private const UPD_ISSUED = 'Оформлен в демобазе';
     private string $file;
 
@@ -89,6 +90,11 @@ final class YakovlevSandboxRun
         return ($pending['kind']??null)==='upd' && ($pending['operation']??null)==='upd-create'
             && isset($pending['id'],$run['reference']) && !isset($run['records']['upd'])
             && $saleId!==null && ($run['upd_intent']??null)===$saleId;
+    }
+
+    public static function canCancelUpd(array $run): bool
+    {
+        return self::canRetryUpd($run) && ($run['pending']['absence_confirmed']??false)===true;
     }
 
     public function apply(string $group,bool $add,string $id,int $revision,bool $retry=false): array
@@ -333,7 +339,7 @@ final class YakovlevSandboxRun
             $run['pending'] = ['operation'=>'upd-create','kind'=>'upd','id'=>$key];
             $this->save($run);
             $this->client->create('upd',$body);
-            $linked = $this->rememberIssuedDraft($run,$key);
+            $linked = $this->rememberIssuedDraft($run,$this->client->get('upd',$key));
         }
         if (!YakovlevSandboxUpd::verified($run,$linked)) {
             throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
@@ -350,27 +356,64 @@ final class YakovlevSandboxRun
         return $result;
     }
 
-    private function rememberIssuedDraft(array &$run,string $id): array
+    private function rememberIssuedDraft(array &$run,?array $draft): array
     {
-        $draft = $this->client->get('upd',$id);
         if (!$draft || !YakovlevSandboxUpd::verified($run,$draft)) {
             throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
         }
-        $run['upd_draft'] = $id;
+        $run['upd_draft'] = $draft['Ref_Key'];
         unset($run['pending']);
         $this->save($run);
         return $draft;
     }
 
+    private function findPendingIssued(array $run,string $id,string $saleId): ?array
+    {
+        $issued = $this->client->get('upd',$id);
+        if ($issued===null && ($this->issuedFor($run,$saleId) || $this->client->linkedIssued($saleId))) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_ALREADY_LINKED');
+        }
+        return $issued;
+    }
+
+    private function foundDuringCancellation(array &$run,array $issued): array
+    {
+        $draft = $this->rememberIssuedDraft($run,$issued);
+        return $this->receipt($draft['Ref_Key'],$run['id'],'УПД найден в 1С. Сначала уберите его.');
+    }
+
+    private function finishUpdCancellation(array &$run,string $id,string $saleId): array
+    {
+        if ($issued = $this->findPendingIssued($run,$id,$saleId)) {
+            return $this->foundDuringCancellation($run,$issued);
+        }
+        unset($run['pending'],$run['upd_intent'],$run['upd_draft']);
+        return $this->receipt($id,$run['id'],'Попытка создания УПД отменена. Можно откатить предыдущие шаги.');
+    }
+
     private function deleteUpd(array &$run): array
     {
         $sale = $this->verifiedSale($run);
+        if (self::canCancelUpd($run)) {
+            $id = $run['pending']['id'];
+            if ($issued = $this->findPendingIssued($run,$id,$sale['Ref_Key'])) {
+                return $this->foundDuringCancellation($run,$issued);
+            }
+            $this->changeUpdFlag($run,$sale,false,$id);
+            return $this->finishUpdCancellation($run,$id,$sale['Ref_Key']);
+        }
         $links = $this->issuedFor($run,$sale['Ref_Key']);
         $record = $run['records']['upd']??null;
         if (!$record && ($run['upd_intent']??null)===$sale['Ref_Key']) {
+            if (!$links && isset($run['upd_draft']) && ($draft=$this->client->get('upd',$run['upd_draft']))) {
+                if (!YakovlevSandboxUpd::verified($run,$draft)) {
+                    throw new \RuntimeException('ONEC_SANDBOX_UPD_CHANGED');
+                }
+                $links = [$draft];
+            }
             if (!$links) {
                 $this->changeUpdFlag($run,$sale,false);
-                unset($run['upd_intent']);
+                unset($run['upd_intent'],$run['upd_draft']);
                 return $this->receipt($sale['Ref_Key'],$run['id'],'Режим УПД снят');
             }
             if (isset($run['upd_draft']) && count($links)===1 && $links[0]['Ref_Key']===$run['upd_draft']
@@ -412,17 +455,18 @@ final class YakovlevSandboxRun
         return array_replace($record,['status'=>'Удалён из демобазы']);
     }
 
-    private function changeUpdFlag(array &$run,array $sale,bool $enabled): void
+    private function changeUpdFlag(array &$run,array $sale,bool $enabled,?string $cancelCreateId=null): void
     {
         if (!is_bool($sale['ЭтоУниверсальныйДокумент']??null)) throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_MISSING');
         if ($sale['ЭтоУниверсальныйДокумент']===$enabled) return;
         $run['pending'] = ['operation'=>'upd-flag','kind'=>'upd','id'=>$sale['Ref_Key'],'enabled'=>$enabled];
+        if ($cancelCreateId!==null) $run['pending']['cancel_create_id'] = $cancelCreateId;
         $this->save($run);
         $this->client->setUniversal($sale['Ref_Key'],$sale['DataVersion']??'',$enabled);
         if (($this->verifiedSale($run)['ЭтоУниверсальныйДокумент']??null)!==$enabled) {
             throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_READBACK');
         }
-        if (!$enabled) {
+        if (!$enabled && $cancelCreateId===null) {
             unset($run['pending']);
             $this->save($run);
         }
@@ -476,11 +520,23 @@ final class YakovlevSandboxRun
         ];
     }
 
-    private function reconcileUpd(array &$run,array $pending): array
+    private function reconcileUpd(array &$run,array $pending): ?array
     {
         $sale = $this->verifiedSale($run);
+        if ($pending['operation']==='upd-flag' && isset($pending['cancel_create_id'])) {
+            $id = $pending['cancel_create_id'];
+            $enabled = $sale['ЭтоУниверсальныйДокумент']??null;
+            if ($enabled===false) return $this->finishUpdCancellation($run,$id,$sale['Ref_Key']);
+            if ($enabled!==true) throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_READBACK');
+            $pending = $run['pending'] = ['operation'=>'upd-create','kind'=>'upd','id'=>$id];
+        }
         if ($pending['operation']==='upd-create') {
-            $draft = $this->rememberIssuedDraft($run,$pending['id']);
+            $issued = $this->findPendingIssued($run,$pending['id'],$sale['Ref_Key']);
+            if ($issued===null && self::canRetryUpd($run)) {
+                $run['pending']['absence_confirmed'] = true;
+                return null;
+            }
+            $draft = $this->rememberIssuedDraft($run,$issued);
             return $this->receipt($draft['Ref_Key'],$run['id'],'Счёт-фактура записан. Можно завершить проведение.');
         }
         if ($pending['operation']==='upd-unpost') {
@@ -530,6 +586,8 @@ final class YakovlevSandboxRun
         $group = $pending['kind'];
         $record = $group==='contract' ? self::contractRecord($run) : ($run['records'][$group]??null);
         $status = self::UNCONFIRMED;
+        $code = $pending['failure_code']??null;
+        unset($run['pending']['absence_confirmed']);
         try {
             if ($checkAccess) $this->client->checkAccess();
             $operation = $pending['operation'];
@@ -537,7 +595,8 @@ final class YakovlevSandboxRun
             $row = $isUpd ? null : $this->client->get($group,$pending['id']);
             if ($isUpd) {
                 $result = $this->reconcileUpd($run,$pending);
-                unset($run['pending']);
+                if ($result===null) $status = self::UPD_NOT_FOUND;
+                else unset($run['pending']);
             } elseif ($operation==='create' && $row && ($row['DeletionMark']??null)===false
                 && $this->matchesPending($pending,$row)) {
                 $result = $this->confirmCreated($run,$group,$row);
@@ -556,11 +615,13 @@ final class YakovlevSandboxRun
                 unset($run['pending']);
             }
         } catch (\Throwable $error) {
-            $status = YakovlevSandbox::accessFailure($error->getMessage())
-                ?? ($error->getMessage()===YakovlevSandbox::NETWORK_TIMEOUT ? YakovlevSandbox::TIMEOUT_MESSAGE : self::UNCONFIRMED);
+            $reason = $error->getMessage();
+            $status = YakovlevSandbox::accessFailure($reason)
+                ?? ($reason===YakovlevSandbox::NETWORK_TIMEOUT ? YakovlevSandbox::TIMEOUT_MESSAGE : self::UNCONFIRMED);
+            if (in_array($reason,['ONEC_SANDBOX_UPD_ALREADY_LINKED','ONEC_SANDBOX_FOREIGN_DEPENDENCY'],true)) $code = $reason;
         }
         if (!isset($result)) {
-            if (isset($pending['failure_code'])) $status.=' · '.$pending['failure_code'];
+            if ($code!==null) $status.=' · '.$code;
             $receipt = $this->receipt($pending['id'],$run['id'],$status);
             $result = array_replace($record??[],$receipt);
         }
@@ -582,7 +643,10 @@ final class YakovlevSandboxRun
     public static function problem(array $run,string $group,bool $add): ?string
     {
         if (!in_array($group,self::GROUPS,true)) return 'Действие для демобазы ещё недоступно.';
-        if (isset($run['pending'])) return self::UNCONFIRMED;
+        if (isset($run['pending'])) {
+            return $group==='upd' && !$add && self::canCancelUpd($run) ? null : self::UNCONFIRMED;
+        }
+        if ($group==='upd' && !$add && isset($run['upd_draft'],$run['upd_intent'])) return null;
         $invoiceDraft = isset($run['reference'],$run['records']['invoice']) && empty($run['records']['invoice']['posted']);
         if ($add && $group==='sale' && $invoiceDraft) return 'Сначала проведите счёт покупателю.';
         if ($group==='invoice' && $invoiceDraft && $add) return null;

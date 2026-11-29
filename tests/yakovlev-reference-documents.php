@@ -102,32 +102,54 @@ $retryRun['records']['sale']+=['owned'=>true,'run'=>$run['id'],'posted'=>true];
 $retryRun['upd_intent']=$ids['sale'];
 $retryRun['pending']=['operation'=>'upd-create','kind'=>'upd','id'=>$ids['upd']];
 $retryRun['records']['sale']['number']='АЯИП-001207';
-$retryPanel=\Modules\Integrations\YakovlevTestPage::pendingPanel($retryRun,true);
-verify(str_contains($retryPanel,'type="button" class="btn btn-primary" data-dialog="yakovlev-upd-retry"')
-    && str_contains($retryPanel,'<dialog id="yakovlev-upd-retry"') && substr_count($retryPanel,'value="retry:upd"')===1
-    && str_contains($retryPanel,'АЯИП-001207 в боевой 1С'),'Production retry opens confirmation for the current shipment');
+$testPage = \Modules\Integrations\YakovlevTestPage::class;
+$operation = new ReflectionMethod($testPage,'operation');
+$dialogs = new ReflectionMethod($testPage,'pendingUpdDialogs');
+$render = static fn(array $trial,string $slot,bool $canEdit=true): string => $operation->invoke(null,$trial,$slot,
+    \Modules\Integrations\YakovlevTestRun::GROUPS[$slot],$canEdit,true,true,false,false,true,false);
+$row=$render($retryRun,'upd');
+$retryDialogs=$dialogs->invoke(null,$retryRun,true,false);
+verify(str_contains($row,'<td><div class="demo-row" data-yakovlev-pending=')
+    && str_contains($row,'value="reconcile"') && str_contains($row,'data-dialog="yakovlev-upd-retry"')
+    && !str_contains($render($retryRun,'sale'),'data-yakovlev-pending')
+    && !str_contains($render($retryRun,'upd',false),'data-yakovlev-pending')
+    && !str_contains($row,'yakovlev-upd-cancel')
+    && substr_count($retryDialogs,'value="retry:upd"')===1
+    && str_contains($retryDialogs,'АЯИП-001207 в боевой 1С'),'Only the editable failing row offers retry and status');
 $pendingPost=$retryRun;
 $pendingPost['pending']['operation']='upd-post';
 verify(!YakovlevSandboxRun::canRetryUpd($pendingPost)
-    && !str_contains(\Modules\Integrations\YakovlevTestPage::pendingPanel($pendingPost,true),'retry:upd'),
+    && !str_contains($render($pendingPost,'upd'),'yakovlev-upd-retry'),
     'A pending posting does not expose the create retry');
-$retrySale=$sale+['ЭтоУниверсальныйДокумент'=>true];
+$retrySale=$sale+['ЭтоУниверсальныйДокумент'=>true,'DataVersion'=>'QQ=='];
 $retryFile=tempnam(sys_get_temp_dir(),'yakovlev-upd-retry-');
 $existing=null;
 $rejectCreate=true;
-$createCount=$postCount=0;
+$createCount=$postCount=$patchCount=0;
+$saleFlag=true;
+$failRead=$lostPatch=false;
 $retryClient=new YakovlevSandbox([],$ids['item'],1,$ids['sale'],
     static function(string $method,string $url,array $headers,?array $body) use (
-        $ids,$retrySale,$issued,&$existing,&$rejectCreate,&$createCount,&$postCount
+        $ids,$retrySale,$issued,&$existing,&$rejectCreate,&$createCount,&$postCount,
+        &$saleFlag,&$failRead,&$patchCount,&$lostPatch
     ): array {
         verify(str_starts_with($url,YakovlevSandbox::PRODUCTION_BASE),'Use the fixed production endpoint on retry');
         $path=rawurldecode(parse_url($url,PHP_URL_PATH));
         if (str_contains($path,'Document_РеализацияТоваровУслуг')) {
-            verify($method==='GET' && str_contains($path,$ids['sale']),'Retry checks the sale without rewriting it');
-            return [200,$retrySale];
+            verify(str_contains($path,$ids['sale']),'Check only the realization of this run');
+            if ($method==='PATCH') {
+                verify($body===['ЭтоУниверсальныйДокумент'=>false],'Cancellation only removes the UPD flag');
+                ++$patchCount;
+                $saleFlag=false;
+                if ($lostPatch) throw new RuntimeException('ONEC_SANDBOX_NETWORK_28');
+                return [204,null];
+            }
+            verify($method==='GET','Retry checks the sale without rewriting it');
+            return [200,array_replace($retrySale,['ЭтоУниверсальныйДокумент'=>$saleFlag])];
         }
         verify(str_contains($path,'Document_СчетФактураВыданный'),'Retry only touches the UPD collection');
         if ($method==='GET' && !str_contains($path,'(guid')) {
+            if ($failRead) throw new RuntimeException('ONEC_SANDBOX_NETWORK_28');
             return [200,['value'=>$existing ? [['Ref_Key'=>$existing['Ref_Key']]] : []]];
         }
         if ($method==='GET') {
@@ -171,7 +193,52 @@ try {
     $existing['Ref_Key']=Support::uuid();
     $conflict=$retryService->apply('upd',true,$retryRun['id'],$retryRun['revision'],retry:true);
     verify(isset($conflict['pending']) && str_contains($conflict['results']['upd']['status'],'ONEC_SANDBOX_UPD_ALREADY_LINKED')
-        && $createCount===2 && $postCount===1,'Another linked UPD blocks all further writes');
+        && $createCount===2 && $postCount===1 && !YakovlevSandboxRun::canCancelUpd($conflict),
+        'Another linked UPD blocks cancellation and further writes');
+
+    $existing=null;
+    file_put_contents($retryFile,Support::json($retryRun));
+    try {
+        $retryService->apply('upd',false,$retryRun['id'],$retryRun['revision']);
+        verify(false,'No rollback before checking absence');
+    } catch (RuntimeException $error) {
+        verify($error->getCode()===409 && $patchCount===0,'Unknown result blocks rollback');
+    }
+    $retryService->reconcile($retryRun['id'],$retryRun['revision']);
+    $missing=$retryService->read();
+    verify(YakovlevSandboxRun::canCancelUpd($missing) && str_contains($missing['results']['upd']['status'],'УПД в 1С не найден')
+        && str_contains($render($missing,'upd'),'data-dialog="yakovlev-upd-cancel"')
+        && substr_count($dialogs->invoke(null,$missing,true,false),'value="undo:upd"')===1
+        && YakovlevSandboxRun::problem($missing,'sale',false)!==null && $patchCount===0,
+        'Reading absence reveals cancellation while locking earlier steps');
+    $cancelled=$retryService->apply('upd',false,$missing['id'],$missing['revision']);
+    verify($patchCount===1 && !$saleFlag && $cancelled['records']['sale']['posted']
+        && !isset($cancelled['pending'],$cancelled['upd_intent'])
+        && YakovlevSandboxRun::cleanupOrder($cancelled)[0]==='sale'
+        && YakovlevSandboxRun::problem($cancelled,'sale',false)===null,
+        'Explicit cancellation removes the flag and unlocks rollback without modifying other documents');
+
+    $saleFlag=true;
+    file_put_contents($retryFile,Support::json($missing));
+    $existing=$issued;
+    $found=$retryService->apply('upd',false,$missing['id'],$missing['revision']);
+    verify($saleFlag && $patchCount===1 && ($found['upd_draft']??null)===$ids['upd']
+        && isset($found['upd_intent']) && str_contains($found['results']['upd']['status'],'УПД найден'),
+        'A late document blocks cancellation after the earlier negative read');
+
+    $existing=null;
+    $failRead=true;
+    file_put_contents($retryFile,Support::json($missing));
+    $retryService->reconcile($missing['id'],$missing['revision']);
+    $uncertain=$retryService->read();
+    verify(!YakovlevSandboxRun::canCancelUpd($uncertain) && $patchCount===1,'A failed refresh revokes the prior absence proof');
+
+    $failRead=false;
+    $lostPatch=true;
+    file_put_contents($retryFile,Support::json($missing));
+    $recovered=$retryService->apply('upd',false,$missing['id'],$missing['revision']);
+    verify($patchCount===2 && !$saleFlag && !isset($recovered['pending'],$recovered['upd_intent']),
+        'A lost response to flag removal is confirmed without another PATCH');
 } finally {
     unlink($retryFile);
     unlink($retryFile.'.lock');
