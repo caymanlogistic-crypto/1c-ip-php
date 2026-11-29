@@ -8,7 +8,7 @@
   background:linear-gradient(180deg,var(--p-surface) 0%,var(--tone-ece8de) 100%);
   box-shadow:none; font-family:var(--font);
 }
-.registry-ui-head .page-head-left {display:flex;flex-direction:row;align-items:center;gap:10px;min-width:0}
+.registry-ui-head .page-head-left {display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;min-width:0}
 .registry-ui-head .rp-identity-icon {display:block;flex:none;width:30px;height:30px;color:var(--p-accent)}
 .registry-ui-head .page-head-tabler-icon {display:block;width:30px;height:30px;color:var(--p-accent)}
 .registry-ui-head .rp-head-text {display:flex;flex-direction:column;min-width:0}

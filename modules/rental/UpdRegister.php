@@ -24,8 +24,9 @@ final class UpdRegister
 
     public static function invoices(PDO $db,string $month,int $id=0): array
     {
-        $query=$db->prepare('SELECT i.*,c.party_id,c.number AS contract_number FROM invoices i
-            JOIN contracts c ON c.id=i.contract_id WHERE (?=0 OR i.id=?) AND ('.InvoicePeriods::rentalPredicate().'
+        $query=$db->prepare('SELECT i.*,c.party_id,c.number AS contract_number,p.name AS party_name FROM invoices i
+            JOIN contracts c ON c.id=i.contract_id JOIN parties p ON p.id=c.party_id
+            WHERE (?=0 OR i.id=?) AND ('.InvoicePeriods::rentalPredicate().'
             OR i.period=? OR EXISTS (SELECT 1 FROM rental_facts f WHERE f.operative=1 AND f.namespace IN (?,?)
                 AND f.source_key=CONCAT(i.id,\':\',?))) ORDER BY i.id DESC');
         $query->execute([$id,$id,...InvoicePeriods::rentalParameters($month),$month,UpdEvidence::BASIS,self::DRAFT,$month]);
@@ -41,10 +42,11 @@ final class UpdRegister
         return $rows;
     }
 
-    public static function row(PDO $db,array $invoice,string $month): array
+    public static function row(PDO $db,array $invoice,string $month,array &$reconciliation = []): array
     {
         $key=$invoice['id'].':'.$month;
-        $base=['invoice'=>$invoice,'month'=>$month,'kind'=>null,'amount'=>null];
+        $payments=UpdReconciliation::payments($db,$invoice);
+        $base=['invoice'=>$invoice,'month'=>$month,'kind'=>null,'amount'=>null]+$payments;
         $draft=UpdEvidence::fact($db,self::DRAFT,$key);
         if ($invoice['kind']==='Обеспечительный платёж')
             return array_replace($base,['kind'=>'security','amount'=>$invoice['amount'],'status'=>'Исключён',
@@ -54,7 +56,7 @@ final class UpdRegister
         if (isset($source['original'])) return array_replace($base,$source,[
             'status'=>'Имеется УПД 1С','amount'=>UpdEvidence::money($source['original']['record']['amount']),
             'local_draft_exists'=>(bool)$draft,'reference'=>$basis['reference'] ?? 'Связь с сохранённым счётом 1С']);
-        if ($draft) return array_replace($base,$draft,['status'=>'Проект сохранён','draft'=>true]+$source);
+        if ($draft) return array_replace($base,$draft,$payments,['status'=>'Проект сохранён','draft'=>true]+$source);
         if (isset($source['question'])) return $base+['status'=>'Нужна сверка','question'=>$source['question']];
         if ($invoice['status']!=='active') return $base+['status'=>'Нужна сверка','question'=>'Уточните, действует ли основание по этому счёту.'];
 
@@ -68,6 +70,13 @@ final class UpdRegister
         $considered=array_replace($base,$plan);
         if (isset($basis['reference'])) $considered['reference']=$basis['reference'];
         if (isset($plan['question'])) return $considered+['status'=>'Нужна сверка'];
+        if ($plan['kind']==='rent') {
+            $comparison=UpdReconciliation::amounts($db,$invoice,$plan,$month,$reconciliation);
+            if ($comparison['note']!==null) return $considered+['status'=>'Нужна сверка','question'=>$comparison['note']];
+            $plan['contract_month_amount']=$comparison['charge'];
+        }
+        if (isset($payments['payment_question']))
+            return $considered+['status'=>'Нужна сверка','question'=>$payments['payment_question']];
         if (!isset($source['checked_source_invoice']) && empty($stored['regular_invoice']))
             return $considered+['status'=>'Нужна сверка','question'=>'Подтвердите источник счёта и покрытие существующих УПД 1С.'];
         $payer=Importer::decodeExact($invoice['payer_snapshot'] ?: '{}');
@@ -87,7 +96,7 @@ final class UpdRegister
             'reference'=>$basis['reference'] ?? 'Снимок выпуска счёта и сохранённое покрытие',
             'source_invoice_id'=>$source['checked_source_invoice'] ?? null,'realizations_checked'=>$source['realizations_checked'] ?? null,
             'balance'=>bcsub($plan['amount'],$advance['credit']['amount'] ?? '0',2),
-        ]+$plan+$when+$advance;
+        ]+$plan+$when+$advance+$payments;
         return array_replace($base,$proof,['status'=>'Готов к формированию','token'=>hash('sha256',Importer::canonicalJson($proof))]);
     }
 
