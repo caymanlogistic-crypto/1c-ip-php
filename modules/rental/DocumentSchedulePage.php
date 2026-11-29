@@ -41,25 +41,26 @@ final class DocumentSchedulePage
         $rows = [];
         $nextMonth = self::nextMonth($month);
         foreach (self::ENTRIES as $type => [$title,$day,$status]) {
-            $period = $day === null ? $month : $nextMonth;
-            [$reviewDate,$issueDate] = self::dates($period,$day);
+            $period = self::documentPeriod($month,$type);
+            [$reviewDate,$issueDate] = self::dates($day === null ? $month : $nextMonth,$day);
             $url = $type === 'upd' ? UpdCard::route($period) : self::route($month,$type);
             if ($type === 'rent' && !self::canOpenInvoiceBatch()) $status = 'Доступна сверка счетов';
             $action = $type === 'upd' ? 'Сверить УПД' : 'Подробности';
             $button = $type === 'upd' ? 'btn-primary' : 'btn-secondary';
             $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
-                .'<div class="registry-ui-reason">'.View::e(MonthlyRentReconciliationPage::monthLabel($period)).'</div>'
-                .'<div><a class="btn '.$button.'" href="'.View::e($url).'" aria-label="'.View::e($action.': '.$title).'">'
-                .View::e($action).'</a></div>';
-            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status)];
+                .'<div class="registry-ui-reason">За '.View::e(mb_strtolower(MonthlyRentReconciliationPage::monthLabel($period))).'</div>';
+            $link = '<a class="btn '.$button.'" href="'.View::e($url).'" aria-label="'.View::e($action.': '.$title).'">'
+                .View::e($action).'</a>';
+            if ($issueDate === '—') $status = 'Уточнить рабочий календарь';
+            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status), $link];
         }
 
         $toolbar = '<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
             .'<div class="inline-actions"><label for="schedule-month">Месяц УПД</label>'
             .'<input class="toolbar-select" type="month" name="month" id="schedule-month" value="'.View::e($month).'" required>'
             .'<button class="btn btn-secondary" type="submit">Показать график</button></div></form>';
-        $table = Controller::table(['Документы','Проверка','Плановый выпуск','Состояние'],$rows,
-            ['text','text','text','text'],inferRowLinks:false,profile:'rental-issue-schedule');
+        $table = Controller::table(['Документы','Проверка','Плановый выпуск','Состояние','Действия'],$rows,
+            ['text','text','text','text','text'],inferRowLinks:false,profile:'rental-issue-schedule');
         $cycle = MonthlyRentReconciliationPage::monthLabel($month).' — '
             .MonthlyRentReconciliationPage::monthLabel($nextMonth);
         $body = View::heading(self::TITLE,$cycle)
@@ -70,9 +71,9 @@ final class DocumentSchedulePage
     private static function detail(string $month,string $type): string
     {
         [$title,$day] = self::ENTRIES[$type];
-        $period = self::nextMonth($month);
-        [$reviewDate,$issueDate] = self::dates($period,$day);
-        $body = View::heading($title,MonthlyRentReconciliationPage::monthLabel($period))
+        $period = self::documentPeriod($month,$type);
+        [$reviewDate,$issueDate] = self::dates(self::nextMonth($month),$day);
+        $body = View::heading($title,'За '.mb_strtolower(MonthlyRentReconciliationPage::monthLabel($period)))
             .'<section class="table-card registry-ui-card"><div class="table-toolbar registry-ui-toolbar">'
             .'<div class="inline-actions"><a class="btn btn-secondary" href="'.View::e(self::route($month)).'">К графику</a>';
         if ($type === 'rent') {
@@ -95,9 +96,17 @@ final class DocumentSchedulePage
         return (new DateTimeImmutable($month.'-01'))->modify('+1 month')->format('Y-m');
     }
 
+    private static function documentPeriod(string $month,string $type): string
+    {
+        return $type === 'rent' ? self::nextMonth(self::nextMonth($month)) : $month;
+    }
+
     private static function dates(string $month,?int $day): array
     {
-        $date = new DateTimeImmutable($day === null ? InvoicePeriods::bounds($month)[1] : sprintf('%s-%02d',$month,$day));
+        $issueDate = $day === null ? PaymentDayCalendar::lastWorkdayOfMonth($month)['date'] ?? null
+            : sprintf('%s-%02d',$month,$day);
+        if ($issueDate === null) return ['—','—'];
+        $date = new DateTimeImmutable($issueDate);
         return [$date->modify('-1 day')->format('d.m.Y'),$date->format('d.m.Y')];
     }
 

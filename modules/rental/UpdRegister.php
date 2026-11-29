@@ -142,7 +142,12 @@ final class UpdRegister
     {
         if ($type==='entrepreneur') return ['question'=>'Для ИП подтвердите правило даты УПД по этому договору.'];
         if (!in_array($type,['person','company'],true)) return ['question'=>'Подтвердите тип плательщика по снимку счёта.'];
-        if ($type==='company' && in_array($kind,['rent','regular','extra'],true))
+        if ($type==='company' && $kind==='rent') {
+            $calendar=PaymentDayCalendar::lastWorkdayOfMonth($month);
+            if (!isset($calendar['date'])) return $calendar;
+            return ['date'=>$calendar['date'],'date_rule'=>'Последний рабочий день месяца','calendar'=>$calendar['source']];
+        }
+        if ($type==='company' && in_array($kind,['regular','extra'],true))
             return ['date'=>InvoicePeriods::bounds($month)[1],'date_rule'=>'Последний календарный день месяца'];
         if ($type==='person' && in_array($kind,['regular','extra','pass'],true))
             return ['question'=>'Пересекаются правило оплаты физлица и правило услуги. Согласуйте дату по этому договору.'];

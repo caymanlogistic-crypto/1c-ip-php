@@ -27,11 +27,13 @@
 .registry-ui-data :is(th,td).registry-ui-number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-issue-schedule"]{min-width:620px}
-table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(1){width:42%}
-table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(2){width:16%}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(1){width:auto}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(2){width:14%}
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(3){width:22%}
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(4){width:20%}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(5){width:132px}
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] td{white-space:normal}
+table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-child{text-overflow:clip}
 
 /* Keep adjacent amounts comparable at all widths; reveal document metadata in its own column on wide desktops. */
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:620px}

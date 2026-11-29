@@ -15,7 +15,27 @@ $db=new class extends PDO {
     public function __construct() {}
 };
 $date=new ReflectionMethod(UpdRegister::class,'datePlan');
-foreach (['rent','regular','extra'] as $kind) {
+$calendar=tempnam(sys_get_temp_dir(),'upd-calendar-');
+if ($calendar===false) throw new RuntimeException('Cannot create workday calendar fixture.');
+try {
+    $contents=json_encode(['unit'=>'working','admitted'=>true,'source'=>'UPD rules fixture',
+        'valid_from'=>'2026-10-30','valid_to'=>'2026-12-31',
+        'days'=>['2026-10-30','2026-11-30','2026-12-30']],JSON_THROW_ON_ERROR);
+    if (file_put_contents($calendar,$contents)===false) throw new RuntimeException('Cannot write workday calendar fixture.');
+    putenv('APP_RENTAL_WORKING_CALENDAR_FILE='.$calendar);
+    putenv('APP_RENTAL_WORKING_CALENDAR_SHA256='.hash('sha256',$contents));
+    foreach (['2026-10'=>'2026-10-30','2026-11'=>'2026-11-30','2026-12'=>'2026-12-30'] as $month=>$expected) {
+        $result=$date->invoke(null,$db,[],$month,'rent','company');
+        updExpect($result['date'],$expected,'last working day for rent in '.$month);
+    }
+    $unknown=$date->invoke(null,$db,[],'2027-01','rent','company');
+    updExpect(isset($unknown['date']),false,'month-end date requires calendar coverage');
+} finally {
+    putenv('APP_RENTAL_WORKING_CALENDAR_FILE');
+    putenv('APP_RENTAL_WORKING_CALENDAR_SHA256');
+    unlink($calendar);
+}
+foreach (['regular','extra'] as $kind) {
     $result=$date->invoke(null,$db,[],'2026-10',$kind,'company');
     updExpect($result['date'],'2026-10-31','month end remains Saturday for '.$kind);
 }
