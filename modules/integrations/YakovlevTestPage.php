@@ -98,7 +98,8 @@ final class YakovlevTestPage
             .'<thead><tr><th scope="col">Этап</th><th scope="col">Результат</th><th scope="col">Действия</th></tr></thead><tbody>';
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
             $edo = in_array($slot,['invitation','draft'],true);
-            $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true));
+            $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true)
+                && ($slot!=='sale' || $sandbox->saleSample!==null));
             $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot);
         }
         $body .= '</tbody></table></div></section></form></section>';
@@ -147,7 +148,8 @@ final class YakovlevTestPage
         $undoProblem = $problem($run,$slot,false);
         $html .= '<div class="demo-row">';
         if ($addProblem===null) {
-            $html .= self::button('add:'.$slot,$slot==='sale'?'Создать и провести':$add,'primary');
+            if ($slot==='sale') $add = isset($run['records']['sale'])?'Провести реализацию':'Создать и провести';
+            $html .= self::button('add:'.$slot,$add,'primary');
         }
         if ($undoProblem===null) $html .= self::button('undo:'.$slot,$undo,'secondary');
         if ($addProblem!==null && $undoProblem!==null) {
@@ -171,6 +173,7 @@ final class YakovlevTestPage
         if (isset($result['gross'])) {
             $summary .= ' · '.RegistryView::money($result['gross']).' ₽ · НДС '.RegistryView::money($result['vat']).' ₽';
         }
+        if (isset($result['basis_number'])) $summary .= ' · по счёту № '.$result['basis_number'];
         if (isset($result['recipient'])) $summary .= ' · '.$result['recipient'];
         $html = '<p class="registry-ui-secondary">'.$e($summary).'</p>';
         if ($slot==='upd' && $canEdit && isset($run['records']['upd'])) {
