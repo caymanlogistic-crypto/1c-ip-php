@@ -329,13 +329,17 @@
 <div class="registry-ui-modal-form">
 <div class="modal-head"><h2 class="modal-title" id="upd-draft-title">Выставить УПД и сохранить в черновики</h2><button form="upd-draft-demo" value="close" class="modal-close" aria-label="Закрыть">×</button></div>
 <div class="modal-body"><div class="registry-ui-modal-grid">
+<section class="registry-ui-form-section registry-ui-review-section"><div class="registry-ui-form-section-heading"><h3 class="modal-title">Очередь на отправку</h3></div>
 <form id="upd-draft-demo" method="dialog" data-upd-draft-limit="100">
-<p class="registry-ui-modal-help">Снимите отметку со счетов, которые хотите отложить. Документы сохранятся в черновики ERP.</p>
+<p class="registry-ui-modal-help">Снимите отметку со счетов, которые хотите отложить.</p>
 <div class="registry-ui-review-terms"><div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-upd-drafts">
-<colgroup><col class="registry-column-text"><col class="registry-column-flex"><col class="registry-column-money"></colgroup>
-<thead><tr><th scope="col">Счёт</th><th scope="col">Арендатор</th><th scope="col" class="registry-ui-number">Сумма УПД</th></tr></thead>
-<tbody><tr><td class="registry-column-text"><label class="registry-ui-checkbox"><input type="checkbox" checked> УЧ-0001</label></td><td class="registry-column-text">ООО «Учебная компания»</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td></tr></tbody>
-</table></div></div></form>
+<colgroup><col class="registry-column-text"><col class="registry-column-flex"><col class="registry-column-money"><col class="registry-column-text"></colgroup>
+<thead><tr><th scope="col">Счёт</th><th scope="col">Арендатор</th><th scope="col" class="registry-ui-number">Сумма УПД</th><th scope="col">Статус</th></tr></thead>
+<tbody>
+<tr><td class="registry-column-text"><label class="registry-ui-checkbox"><input type="checkbox" checked> УЧ-0001</label></td><td class="registry-column-text">ООО «Учебная компания»</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-column-text">Готов к сохранению</td></tr>
+<tr><td class="registry-column-text">УЧ-0002</td><td class="registry-column-text">ООО «Учебная компания»</td><td class="registry-ui-number">18&nbsp;500,00&nbsp;₽</td><td class="registry-column-text">Черновик ERP</td></tr>
+</tbody></table></div></div></form></section>
+<section class="registry-ui-form-section registry-ui-review-section"><div class="registry-ui-form-section-heading"><h3 class="modal-title">Отправлено</h3></div><p class="registry-ui-modal-help">Здесь появятся отправленные УПД.</p></section>
 </div></div>
 <div class="modal-foot"><div class="modal-foot-actions"><button form="upd-draft-demo" class="btn btn-secondary">Отмена</button><button form="upd-draft-demo" class="btn btn-success-solid" data-upd-draft-save>Сохранить в черновики</button></div></div>
 </div></dialog>

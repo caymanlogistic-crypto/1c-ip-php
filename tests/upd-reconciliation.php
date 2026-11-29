@@ -93,8 +93,8 @@ try {
     $expect(UpdAmountDecision::basisDecision($db,$row()['invoice'],$month,$token)['actor_role']==='admin',
         'An administrator can save a missing-basis decision under their own role.');
     $_SESSION=$accountant;
-    $_GET=['month'=>$month,'flag'=>'resolved'];
-    $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip a missing basis moves it to resolved.');
+    $_GET=['month'=>$month];
+    $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip a missing basis is visible in the main list.');
     $db->prepare('UPDATE invoices SET version=version+1 WHERE id=?')->execute([$invoice]);
     try {
         $resolveBasis('issue',$token,bin2hex(random_bytes(16)));
@@ -176,7 +176,7 @@ try {
         && $paymentDecision['actor_role']==='admin',
         'An administrator can close a no-payment issue, with the author recorded.');
     $_SESSION=$accountant;
-    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $_GET=['month'=>$month];
     $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip closes the question.');
     $_GET=[];
     $db->prepare('UPDATE contract_terms SET amount=10500 WHERE contract_id=?')->execute([$contract]);
@@ -257,11 +257,14 @@ try {
         str_contains($row,'/rental/upd?month='.$month.'&amp;id='.$invoice.'&amp;flag=figures'));
     $expect(count($listed)===1 && preg_match('/<tr data-upd-group="resolved"[^>]* hidden>/',reset($listed))===1,
         'The closed amount discrepancy must leave the open discrepancies list.');
-    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $_GET=['month'=>$month];
     $resolved=UpdCard::page();
     $expect(str_contains($resolved,'Сумма принята')
-        && str_contains($resolved,'&amp;id='.$invoice.'&amp;flag=resolved&amp;view=amount'),
-        'The closed amount discrepancy is visible in the resolved list.');
+        && str_contains($resolved,'&amp;id='.$invoice.'&amp;view=amount')
+        && !str_contains($resolved,'name="flag" value="resolved"')
+        && !str_contains($resolved,'name="flag" value="ready"')
+        && !str_contains($resolved,'name="flag" value="prepared"'),
+        'The main list keeps access to resolved decisions without the former tabs.');
     $_GET=[];
     try {
         $decide('erp',$token,bin2hex(random_bytes(16)));
