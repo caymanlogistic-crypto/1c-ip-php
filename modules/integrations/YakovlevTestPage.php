@@ -43,15 +43,29 @@ final class YakovlevTestPage
             $command(null);
             Http::redirect($url);
         }
-        if (isset($_GET['xml'])) {
-            $upd = $run['records']['upd'] ?? null;
-            if (!$canEditOnec || !isset($upd['xml']) || $_GET['xml'] !== $upd['id']) {
-                throw new \RuntimeException('Учебный УПД не найден.',404);
+        if (isset($_GET['pdf']) || isset($_GET['xml'])) {
+            $pdf = isset($_GET['pdf']);
+            $slot = $pdf?'invoice':'upd';
+            $record = $run['records'][$slot]??null;
+            $reference = $live && isset($run['reference']) && !isset($run['pending']);
+            if (!$canEditOnec || !$record || $_GET[$pdf?'pdf':'xml']!==$record['id']
+                || ($pdf ? !$reference : (!$reference && !isset($record['xml'])))) {
+                throw new \RuntimeException('Учебный документ не найден.',404);
             }
-            header('Content-Type: application/xml; charset=windows-1251');
-            header('Content-Disposition: attachment; filename="'.$upd['filename'].'"');
+            if ($pdf) {
+                $bytes = YakovlevReferenceDocuments::pdf($run);
+                header('Content-Type: application/pdf');
+                header('Content-Disposition: attachment; filename="sandbox-invoice.pdf"');
+            } else {
+                $render = $reference
+                    ? YakovlevReferenceDocuments::upd($run)
+                    : ['name'=>$record['filename'],'xml'=>$record['xml']];
+                $bytes = $render['xml'];
+                header('Content-Type: application/xml; charset=windows-1251');
+                header('Content-Disposition: attachment; filename="'.$render['name'].'"');
+            }
             header('Cache-Control: private, no-store');
-            echo $upd['xml'];
+            echo $bytes;
             exit;
         }
 
@@ -60,7 +74,7 @@ final class YakovlevTestPage
         $cleanupNotice = $run ? ($_SESSION['yakovlev_cleanup_notice'][$actor]??null) : null;
         if ($run) unset($_SESSION['yakovlev_cleanup_notice'][$actor]);
         $feedback = $cleanupNotice ?? ($notice!==null && !isset(YakovlevTestRun::GROUPS[$notice]) ? $notice : null);
-        $canClean = $run && $canEditOnec && !isset($run['pending']) && ($run['records'] || isset($run['contract']));
+        $canClean = $run && $canEditOnec && !isset($run['pending']) && $run['records'];
         if ($local && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
             $canClean = false;
         }
@@ -82,6 +96,7 @@ final class YakovlevTestPage
             .'<p class="registry-ui-secondary">'.match (true) {
                 $environment==='production' => 'Запись в боевую базу заблокирована.',
                 $local => 'Локальная проверка в ERP.',
+                $live && isset($run['reference']) => 'Запись в демобазу 1С /yakovlev_odata. Сценарий аренды по архивному образцу.',
                 $live => 'Запись в демобазу 1С /yakovlev_odata.',
                 $sandbox!==null => 'Прогон доступен назначенному администратору.',
                 default => 'Подключение к демобазе недоступно.',
@@ -161,7 +176,7 @@ final class YakovlevTestPage
             $_SESSION['yakovlev_cleanup_notice'][$actor] = $message;
             return [$message,str_starts_with($message,'Очистка приостановлена')];
         }
-        if (!preg_match('/\A(add|undo):(party|invoice|sale|upd|invitation|draft)\z/D',$action,$parts)) {
+        if (!preg_match('/\A(add|undo):([a-z]+)\z/D',$action,$parts) || !isset(YakovlevTestRun::GROUPS[$parts[2]])) {
             throw new \RuntimeException('Неизвестная операция.',400);
         }
         [, $direction, $slot] = $parts;
@@ -237,9 +252,14 @@ final class YakovlevTestPage
         $html .= '<div class="demo-row">';
         if ($addProblem===null) {
             if ($slot==='sale') $add = isset($run['records']['sale'])?'Провести реализацию':'Создать и провести';
+            if ($slot==='invoice' && isset($run['reference'])) {
+                $add = isset($run['records']['invoice'])?'Провести счёт':'Создать и провести счёт';
+            }
             $html .= self::button('add:'.$slot,$add,'primary');
         }
-        if ($undoProblem===null) $html .= self::button('undo:'.$slot,$undo,'secondary');
+        if ($undoProblem===null && !($slot==='invoice' && $addProblem===null)) {
+            $html .= self::button('undo:'.$slot,$undo,'secondary');
+        }
         if ($saleCanDelete) {
             $html .= '<button type="button" class="btn btn-secondary" data-dialog="yakovlev-delete-sale">Удалить реализацию</button>';
         }
@@ -287,8 +307,16 @@ final class YakovlevTestPage
     {
         $e = Support::e(...);
         $html = '';
-        if ($slot==='upd' && $canEdit && isset($run['records']['upd']['xml'])) {
-            $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($result['id']).'" download>Скачать учебный XML</a></p>';
+        $record = $run['records'][$slot]??null;
+        $reference = isset($run['reference']) && !isset($run['pending']);
+        if ($slot==='upd' && $canEdit && $record && ($reference || isset($record['xml']))) {
+            $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($record['id']).'" download>Скачать учебный XML</a></p>';
+        }
+        if ($slot==='invoice' && $canEdit && $reference && $record) {
+            $html .= '<p><a href="'.self::URL.'&amp;pdf='.$e($record['id']).'" download>Скачать PDF для сверки</a></p>';
+        }
+        if ($slot==='contract' && !empty($result['description'])) {
+            $html .= '<p class="registry-ui-secondary">'.$e($result['description']).'</p>';
         }
         $wrap = static fn(string $value): string=>str_replace('-','-<wbr>',Support::e($value));
         $html .= '<p class="registry-ui-secondary registry-ui-reason">ID '.$wrap($result['id']).'</p>';

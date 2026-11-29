@@ -29,7 +29,8 @@ final class YakovlevSandbox
         public readonly string $item,
         public readonly int $actor,
         public readonly ?string $saleSample=null,
-        private ?\Closure $exchange=null
+        private ?\Closure $exchange=null,
+        public readonly ?array $reference=null
     ) {}
 
     public function reportProgress(YakovlevTestProgress $progress): void
@@ -88,7 +89,10 @@ final class YakovlevSandbox
         $profile = Config::profile('onec',$data['profile']);
         if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
         $sale = isset($data['sale_sample']) ? OnecMapping::guid($data['sale_sample']) : null;
-        return new self($profile,OnecMapping::guid($data['item']??null),$data['actor'],$sale);
+        $reference = ($data['rental_reference']??false)===true
+            ? YakovlevRentalExample::load(APP_ROOT.'/.local/onec-yakovlev-reference.json') : null;
+        if ($reference!==null && $sale===null) throw new \RuntimeException('ONEC_SANDBOX_CONFIG');
+        return new self($profile,OnecMapping::guid($data['item']??null),$data['actor'],$sale,reference:$reference);
     }
 
     public function lookup(string $group,string $filter,array $fields): array
@@ -132,6 +136,13 @@ final class YakovlevSandbox
         if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_POSTING_HTTP_'.$status);
     }
 
+    public function setReferenceInvoicePosted(string $id,bool $posted): void
+    {
+        if ($this->reference===null) throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_DATA');
+        [$status] = $this->request('POST','invoice',$id,posting:$posted);
+        if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_POSTING_HTTP_'.$status);
+    }
+
     public function linkedIssued(string $saleId): array
     {
         $id = OnecMapping::guid($saleId);
@@ -161,6 +172,12 @@ final class YakovlevSandbox
         if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_UPD_UNPOST_HTTP_'.$status);
     }
 
+    public function postReferenceIssued(string $id): void
+    {
+        [$status] = $this->request('POST','upd',$id,posting:true);
+        if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_UPD_POST_HTTP_'.$status);
+    }
+
     private function request(
         string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null,bool $trace=true
     ): array {
@@ -171,13 +188,21 @@ final class YakovlevSandbox
             && array_keys($body??[])===['ЭтоУниверсальныйДокумент'] && is_bool($body['ЭтоУниверсальныйДокумент']);
         $issuedUndo = $group==='upd' && $id!==null && $this->saleSample!==null
             && (($method==='POST' && $posting===false) || ($method==='DELETE' && $version!==null));
-        if ($method!=='GET' && !$saleWrite && !$saleDelete && !$salePatch && !$issuedUndo
+        $referenceIssue = $group==='upd' && $method==='POST' && $this->saleSample!==null && $this->reference!==null
+            && (($id===null && $posting===null && ($body['ВидСчетаФактуры']??null)==='НаРеализацию'
+                && ($body['Организация_Key']??null)===OnecMapping::ORGANIZATION
+                && ($body['ДокументОснование_Type']??null)==='StandardODATA.Document_РеализацияТоваровУслуг')
+                || ($id!==null && $posting===true && $body===null));
+        $referenceInvoicePosting = $group==='invoice' && $method==='POST' && $this->reference!==null && $body===null;
+        if ($method!=='GET' && !$saleWrite && !$saleDelete && !$salePatch && !$issuedUndo && !$referenceIssue
             && !in_array($group,['party','invoice','contract'],true)) {
             throw new \InvalidArgumentException('ONEC_SANDBOX_READ_ONLY_COLLECTION');
         }
         $resource = rawurlencode($collection).($id!==null?"(guid'".OnecMapping::guid($id)."')":'');
         if ($posting!==null) {
-            if ((!$saleWrite && !$issuedUndo) || $id===null) throw new \InvalidArgumentException('ONEC_SANDBOX_POSTING_SCOPE');
+            if ((!$saleWrite && !$issuedUndo && !$referenceIssue && !$referenceInvoicePosting) || $id===null) {
+                throw new \InvalidArgumentException('ONEC_SANDBOX_POSTING_SCOPE');
+            }
             $resource .= $posting ? '/Post' : '/Unpost';
             if ($posting) $query['PostingModeOperational'] = 'false';
         }

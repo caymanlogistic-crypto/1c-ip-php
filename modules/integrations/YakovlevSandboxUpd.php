@@ -7,10 +7,32 @@ final class YakovlevSandboxUpd
 {
     private const SALE_TYPE = 'StandardODATA.Document_РеализацияТоваровУслуг';
 
+    public static function body(array $sale,array $totals,string $key): array
+    {
+        $id = OnecMapping::guid($sale['Ref_Key']);
+        $date = substr($sale['Date'],0,10).'T00:00:00';
+        $number = \Modules\Rental\InvoiceDocument::number($sale['Number']);
+        $basis = ['ДокументОснование'=>$id,'ДокументОснование_Type'=>self::SALE_TYPE];
+        $result = [
+            'Ref_Key'=>$key,'Date'=>$sale['Date'],'ВидСчетаФактуры'=>'НаРеализацию',
+            'КодВидаОперации'=>'01','Выставлен'=>true,'ДатаВыставления'=>$date,'КодСпособаВыставления'=>'1',
+            'СуммаДокумента'=>new OnecNumber($totals['gross']),'СуммаНДСДокумента'=>new OnecNumber($totals['vat']),
+            'СтавкаНДС'=>'БезНДС',
+            'ДокументыОснования'=>[['LineNumber'=>'1']+$basis],
+            'ДокументыОбОтгрузке'=>[['LineNumber'=>'1','НаименованиеДокумента'=>'Акт',
+                'НомерДокумента'=>$number,'ДатаДокумента'=>$date,'НомераСтрок'=>'']],
+        ] + $basis;
+        foreach (['Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','ВалютаДокумента_Key'] as $field) {
+            $result[$field] = OnecMapping::guid($sale[$field]??null);
+        }
+        return $result;
+    }
+
     public static function verified(array $run,array $issued): bool
     {
         $sale = $run['records']['sale']??null;
         if (!$sale || ($issued['Организация_Key']??null)!==OnecMapping::ORGANIZATION
+            || ($issued['DeletionMark']??false)!==false
             || ($issued['Контрагент_Key']??null)!==($run['records']['party']['id']??null)
             || ($issued['ДоговорКонтрагента_Key']??null)!==($run['contract']['id']??null)
             || ($issued['ВидСчетаФактуры']??null)!=='НаРеализацию'

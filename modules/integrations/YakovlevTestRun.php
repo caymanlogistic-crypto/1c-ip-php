@@ -11,6 +11,7 @@ final class YakovlevTestRun
     public const TOTALS = ['net'=>'1220.00','vat'=>'268.40','gross'=>'1488.40'];
     public const GROUPS = [
         'party'=>['Контрагент 1С','Создать контрагента ПЛАНЭКС','Удалить контрагента ПЛАНЭКС','Удалён'],
+        'contract'=>['Договор с контрагентом','Создать договор ПЛАНЭКС','Удалить договор ПЛАНЭКС','Удалён'],
         'invoice'=>['Счёт покупателю','Создать счёт ПЛАНЭКС','Удалить счёт ПЛАНЭКС','Удалён'],
         'sale'=>['Реализация','Создать и провести реализацию на основании счёта','Снять проведение реализации','Проведение снято'],
         'upd'=>['УПД','Выставить УПД','Убрать УПД','Удалён'],
@@ -18,7 +19,7 @@ final class YakovlevTestRun
         'draft'=>['Черновик Диадока','Сохранить комплект в черновиках','Удалить комплект из черновиков','Удалён'],
     ];
     private const PARENTS = [
-        'party'=>[], 'invoice'=>['party'], 'sale'=>['invoice'], 'upd'=>['sale'],
+        'party'=>[], 'contract'=>['party'], 'invoice'=>['party','contract'], 'sale'=>['invoice'], 'upd'=>['sale'],
         'invitation'=>[], 'draft'=>['invoice','upd'],
     ];
 
@@ -33,7 +34,7 @@ final class YakovlevTestRun
         $record = $run['records'][$slot] ?? null;
         $name = self::GROUPS[$slot][0];
         if ($add) {
-            if ($slot === 'invoice' && isset($run['records']['party'])
+            if (in_array($slot,['contract','invoice'],true) && isset($run['records']['party'])
                 && array_diff_assoc(self::PARTY,$run['records']['party'])) {
                 return 'Сверьте ИНН, КПП и наименование контрагента.';
             }
@@ -96,7 +97,7 @@ final class YakovlevTestRun
         if ($saleOnly && (!isset($run['records']['sale']) || isset($run['records']['upd']))) {
             throw new \RuntimeException('Реализация недоступна для удаления.',409);
         }
-        $groups = $saleOnly ? ['sale'] : ['draft','invitation','upd','sale','invoice','party'];
+        $groups = $saleOnly ? ['sale'] : ['draft','invitation','upd','sale','invoice','contract','party'];
         foreach ($groups as $group) {
             if (!isset($run['records'][$group])) continue;
             $undo = static function () use (&$run,$group): void {
@@ -125,7 +126,8 @@ final class YakovlevTestRun
         $document = $base + self::TOTALS;
         return match ($slot) {
             'party' => self::PARTY + $base,
-            'invoice' => $document + ['number'=>'Т-СЧ-'.$number, 'basis'=>$records['party']['id']],
+            'contract' => $base + ['basis'=>$records['party']['id']],
+            'invoice' => $document + ['number'=>'Т-СЧ-'.$number, 'basis'=>$records['contract']['id']],
             'sale' => array_replace(
                 $records['sale'] ?? ($document + ['number'=>'Т-РЛ-'.$number, 'basis'=>$records['invoice']['id']]),
                 ['posted'=>true, 'status'=>'Проведена']
