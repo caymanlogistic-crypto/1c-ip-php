@@ -6,6 +6,8 @@ namespace Modules\Integrations;
 final class YakovlevSandbox
 {
     public const BASE = 'https://1c.dltkmsk.ru/yakovlev_odata/odata/standard.odata/';
+    public const NETWORK_TIMEOUT = 'ONEC_SANDBOX_NETWORK_28';
+    public const TIMEOUT_MESSAGE = 'Демобаза 1С не ответила за отведённое время.';
     private const COLLECTIONS = [
         'party'=>'Catalog_Контрагенты',
         'contract'=>'Catalog_ДоговорыКонтрагентов',
@@ -17,6 +19,7 @@ final class YakovlevSandbox
         'upd'=>'Document_СчетФактураВыданный',
         'upd_basis'=>'Document_СчетФактураВыданный_ДокументыОснования',
     ];
+    private ?YakovlevTestProgress $progress = null;
 
     public function __construct(
         private array $profile,
@@ -25,6 +28,11 @@ final class YakovlevSandbox
         public readonly ?string $saleSample=null,
         private ?\Closure $exchange=null
     ) {}
+
+    public function reportProgress(YakovlevTestProgress $progress): void
+    {
+        $this->progress = $progress;
+    }
 
     public static function configured(): ?self
     {
@@ -141,6 +149,30 @@ final class YakovlevSandbox
             if (!preg_match('/\A[A-Za-z0-9+\/=]{1,100}\z/D',$version)) throw new \RuntimeException('ONEC_SANDBOX_VERSION');
             $headers[] = 'If-Match: '.$version;
         }
+        $label = self::stepLabel($method,$group,$id,$posting);
+        $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting);
+        return $this->progress ? $this->progress->measure($label,$send) : $send();
+    }
+
+    private static function stepLabel(string $method,string $group,?string $id,?bool $posting): string
+    {
+        $name = match ($group) {
+            'party'=>'контрагента', 'contract'=>'договора', 'invoice'=>'счёта', 'sale'=>'реализации',
+            'upd'=>'счёта-фактуры', 'upd_basis'=>'оснований счёта-фактуры',
+            'currency'=>'валюты', 'item'=>'номенклатуры', 'organization'=>'организации',
+        };
+        return match (true) {
+            $posting===true=>'Проведение '.$name,
+            $posting===false=>'Снятие проведения '.$name,
+            $method==='GET'=>$id===null ? 'Поиск '.$name.' в 1С' : 'Чтение '.$name.' в 1С',
+            $method==='DELETE'=>'Удаление '.$name.' из 1С',
+            $method==='PATCH'=>'Запись признака УПД в 1С',
+            default=>'Создание '.$name.' в 1С',
+        };
+    }
+
+    private function send(string $method,string $url,array $headers,?array $body,?bool $posting): array
+    {
         if ($this->exchange!==null) return ($this->exchange)($method,$url,$headers,$body);
         $ch = curl_init($url);
         $bytes = '';
@@ -149,13 +181,17 @@ final class YakovlevSandbox
             CURLOPT_USERNAME=>$this->profile['username'],CURLOPT_PASSWORD=>$this->profile['password'],
             CURLOPT_HTTPHEADER=>$headers,CURLOPT_RESOLVE=>['1c.dltkmsk.ru:443:89.208.213.32'],
             CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_FOLLOWLOCATION=>false,
-            CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,CURLOPT_TIMEOUT=>$method==='GET'?14:24,
+            CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,CURLOPT_TIMEOUT=>$method==='GET'?90:24,
             CURLOPT_WRITEFUNCTION=>static function($ch,string $data)use(&$bytes):int {
                 if (strlen($bytes)+strlen($data)>1048576) return 0;
                 $bytes .= $data;
                 return strlen($data);
             },
         ];
+        if ($this->progress) {
+            $opts[CURLOPT_NOPROGRESS] = false;
+            $opts[CURLOPT_XFERINFOFUNCTION] = fn(): int=>$this->progress->heartbeat();
+        }
         if ($body!==null) $opts[CURLOPT_POSTFIELDS] = OnecMapping::json($body);
         if ($posting!==null) $opts[CURLOPT_POSTFIELDS] = '';
         if ($ca=Support::caFile()) $opts[CURLOPT_CAINFO] = $ca;

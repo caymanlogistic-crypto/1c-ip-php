@@ -32,36 +32,15 @@ final class YakovlevTestPage
             $action = $_POST['test_action'] ?? null;
             $runId = $_POST['run'] ?? null;
             $revision = filter_var($_POST['revision'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
-            if (!is_string($runId) || $revision === false) throw new \RuntimeException('Недействительная форма прогона.',400);
-            if ($liveRun && $action==='reconcile') {
-                $_SESSION['yakovlev_test_notice'][$actor] = $liveRun->reconcile($runId,$revision);
-                Http::redirect($url);
+            if (!is_string($runId) || !is_int($revision) || !is_string($action)) {
+                throw new \RuntimeException('Недействительная форма прогона.',400);
             }
-            if ($action==='cleanup' || $action==='delete:sale') {
-                $saleOnly = $action==='delete:sale';
-                if ($liveRun) {
-                    $_SESSION['yakovlev_cleanup_notice'][$actor] = $liveRun->clean($runId,$revision,$saleOnly);
-                } else {
-                    if (!$saleOnly && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
-                        throw new \RuntimeException('Недостаточно прав для очистки этапов Диадока.',403);
-                    }
-                    $_SESSION['yakovlev_testing'][$actor] = YakovlevTestRun::clean($run,$runId,$revision,$saleOnly);
-                    $_SESSION['yakovlev_cleanup_notice'][$actor] = $saleOnly?'Реализация удалена.':'Прогон очищен. Можно начать заново.';
-                }
-                Http::redirect($url);
-            }
-            if (!is_string($action) || !preg_match('/\A(add|undo):(party|invoice|sale|upd|invitation|draft)\z/D',$action,$parts)) {
-                throw new \RuntimeException('Неизвестная операция.',400);
-            }
-            if (in_array($parts[2],['invitation','draft'],true) && !$canEditEdo) {
-                throw new \RuntimeException('Недостаточно прав для действий с Диадоком.',403);
-            }
-            if ($liveRun) {
-                $liveRun->apply($parts[2],$parts[1]==='add',$runId,$revision);
-            } else {
-                $_SESSION['yakovlev_testing'][$actor] = YakovlevTestRun::apply($run,$parts[2],$parts[1]==='add',$runId,$revision);
-            }
-            $_SESSION['yakovlev_test_notice'][$actor] = $parts[2];
+            $command = static function (?YakovlevTestProgress $progress) use ($liveRun,$sandbox,$actor,$run,$canEditEdo,$action,$runId,$revision): array {
+                if ($progress && $liveRun) $sandbox->reportProgress($progress);
+                return self::command($liveRun,$actor,$run,$canEditEdo,$action,$runId,$revision,$progress);
+            };
+            if (($_SERVER['HTTP_ACCEPT']??'')===YakovlevTestProgress::CONTENT_TYPE) YakovlevTestProgress::stream($command);
+            $command(null);
             Http::redirect($url);
         }
         if (isset($_GET['xml'])) {
@@ -144,7 +123,7 @@ final class YakovlevTestPage
             $body .= self::confirm('yakovlev-delete-sale','Удалить реализацию','delete:sale',
                 'Проведение будет снято, затем учебная реализация будет удалена.');
         }
-        $body .= '</form></div></section>';
+        $body .= '</form></div>'.self::progressDialog().'</section>';
         header('Vary: X-Requested-With',false);
         if (($_SERVER['HTTP_X_REQUESTED_WITH']??'')==='ERP-Fetch') {
             header('Cache-Control: no-store');
@@ -152,7 +131,63 @@ final class YakovlevTestPage
         }
         return View::page(YakovlevImport::TITLE,
             PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing').$body,
-            'connection-onec-yakovlev',['yakovlev-testing.js']);
+            'connection-onec-yakovlev',['yakovlev-testing-progress.js']);
+    }
+
+    private static function command(
+        ?YakovlevSandboxRun $liveRun,int $actor,?array $run,bool $canEditEdo,string $action,
+        string $runId,int $revision,?YakovlevTestProgress $progress
+    ): array {
+        if ($liveRun && $action==='reconcile') {
+            $slot = $liveRun->reconcile($runId,$revision);
+            $_SESSION['yakovlev_test_notice'][$actor] = $slot;
+            if (!$progress) return ['',false];
+            $current = $liveRun->read();
+            return [$current['results'][$slot]['status'],isset($current['pending'])];
+        }
+        if ($action==='cleanup' || $action==='delete:sale') {
+            $saleOnly = $action==='delete:sale';
+            if ($liveRun) {
+                $message = $liveRun->clean($runId,$revision,$saleOnly);
+            } else {
+                if (!$saleOnly && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
+                    throw new \RuntimeException('Недостаточно прав для очистки этапов Диадока.',403);
+                }
+                $_SESSION['yakovlev_testing'][$actor] = YakovlevTestRun::clean($run,$runId,$revision,$saleOnly,$progress);
+                $message = $saleOnly?'Реализация удалена.':'Прогон очищен. Можно начать заново.';
+            }
+            $_SESSION['yakovlev_cleanup_notice'][$actor] = $message;
+            return [$message,str_starts_with($message,'Очистка приостановлена')];
+        }
+        if (!preg_match('/\A(add|undo):(party|invoice|sale|upd|invitation|draft)\z/D',$action,$parts)) {
+            throw new \RuntimeException('Неизвестная операция.',400);
+        }
+        [, $direction, $slot] = $parts;
+        if (in_array($slot,['invitation','draft'],true) && !$canEditEdo) {
+            throw new \RuntimeException('Недостаточно прав для действий с Диадоком.',403);
+        }
+        if ($liveRun) {
+            $current = $liveRun->apply($slot,$direction==='add',$runId,$revision);
+        } else {
+            $apply = static fn(): array=>YakovlevTestRun::apply($run,$slot,$direction==='add',$runId,$revision);
+            $label = YakovlevTestRun::GROUPS[$slot][$direction==='add'?1:2];
+            $current = $progress ? $progress->measure($label,$apply) : $apply();
+            $_SESSION['yakovlev_testing'][$actor] = $current;
+        }
+        $_SESSION['yakovlev_test_notice'][$actor] = $slot;
+        $status = $current['results'][$slot]['status'];
+        return [self::explain($status),str_contains($status,' · ONEC_')];
+    }
+
+    private static function progressDialog(): string
+    {
+        return '<dialog id="yakovlev-progress" class="modal registry-ui-modal registry-ui-modal--reading" aria-labelledby="yakovlev-progress-title">'
+            .'<div class="modal-head"><h2 id="yakovlev-progress-title" class="modal-title">Ход операции</h2></div>'
+            .'<div class="modal-body demo-stack"><p data-progress-state role="status"></p>'
+            .'<p>Общее время <strong data-progress-total>0,0 с</strong></p>'
+            .'<div class="table-scroll"><table class="table registry-ui-table" aria-label="Шаги операции">'
+            .'<thead><tr><th scope="col">Шаг</th><th scope="col">Состояние</th><th scope="col">Время</th></tr></thead><tbody></tbody></table></div></div>'
+            .'<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-primary" type="button" data-dialog-close disabled>Закрыть</button></div></div></dialog>';
     }
 
     private static function isLocal(): bool
@@ -257,7 +292,7 @@ final class YakovlevTestPage
         $html .= '<p class="registry-ui-secondary registry-ui-reason">ID '.$wrap($result['id']).'</p>';
         if (isset($result['basis'])) $html .= '<p class="registry-ui-secondary registry-ui-reason">Основание '.$wrap($result['basis']).'</p>';
         if (str_contains($result['status'],' · ONEC_')) {
-            $html .= '<p class="registry-ui-secondary">'.$e($result['status']).'</p>';
+            $html .= '<p class="registry-ui-secondary">'.$e(self::explain($result['status'])).'</p>';
         }
         if ($slot==='draft') {
             foreach (array_keys($result['files']) as $name) {
@@ -265,5 +300,14 @@ final class YakovlevTestPage
             }
         }
         return $html;
+    }
+
+    private static function explain(string $status): string
+    {
+        [$summary,$code] = array_pad(explode(' · ',$status,2),2,null);
+        if ($code===YakovlevSandbox::NETWORK_TIMEOUT) {
+            return $summary.'. '.YakovlevSandbox::TIMEOUT_MESSAGE.' ('.$code.')';
+        }
+        return $status;
     }
 }

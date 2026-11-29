@@ -89,12 +89,17 @@ final class YakovlevSandboxRun
                     $this->save($run);
                 } catch (\Throwable $error) {
                     $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_CLEANUP_FAILED';
-                    $run['results'][$group] = $this->receipt(
+                    $failure = $this->receipt(
                         $run['pending']['id']??$run['records'][$group]['id']??'—',
                         $run['id'],
                         (isset($run['pending'])?'Исход требует сверки':'Ошибка очистки').' · '.$code
                     );
+                    $run['results'][$group] = array_replace($run['records'][$group]??[],$failure);
                     $this->save($run);
+                    if ($code===YakovlevSandbox::NETWORK_TIMEOUT) {
+                        return 'Очистка приостановлена на шаге «'.YakovlevTestRun::GROUPS[$group][0].'». '.YakovlevSandbox::TIMEOUT_MESSAGE
+                            .(isset($run['pending'])?' Сверьте результат в 1С.':' Подробности указаны в таблице.');
+                    }
                     return 'Очистка приостановлена. Проверьте результат в таблице.';
                 }
             }
