@@ -353,11 +353,26 @@
 </div></div>
 <div class="modal-foot"><div class="modal-foot-actions"><button form="upd-draft-demo" class="btn btn-secondary">Отмена</button><button form="upd-draft-demo" class="btn btn-success-solid" data-upd-draft-save>Сохранить в черновики</button></div></div>
 </div></dialog>
-<section id="onec-upd-retry-example" class="table-card registry-ui-card panel-section demo-stack">
-<h2 class="section-title">Подтверждение от 1С</h2>
-<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С.</p>
-<div class="demo-row"><button type="button" class="btn btn-primary" data-dialog="onec-upd-retry-demo-dialog">Повторить создание УПД</button></div>
-</section>
+<section id="onec-upd-retry-example" class="table-card registry-ui-card">
+<div class="table-toolbar registry-ui-toolbar"><h2 class="section-title" id="onec-upd-retry-demo">Результаты тестирования 1С</h2></div>
+<div class="table-scroll" role="region" tabindex="0" aria-labelledby="onec-upd-retry-demo">
+<table class="table registry-ui-table registry-ui-data" aria-labelledby="onec-upd-retry-demo">
+<thead><tr><th scope="col">Этап</th><th scope="col">Результат</th><th scope="col">Детали результата</th><th scope="col">Действия</th></tr></thead>
+<tbody><tr><th scope="row">УПД</th><td>УПД в 1С не найден. Можно повторить создание или отменить попытку.</td><td>Реализация № 123</td>
+<td><div class="demo-row"><button type="button" class="btn btn-secondary" data-dialog="onec-upd-status-demo-dialog">Проверить статус</button><button type="button" class="btn btn-primary" data-dialog="onec-upd-retry-demo-dialog">Повторить создание УПД</button><button type="button" class="btn btn-secondary" data-dialog="onec-upd-cancel-demo-dialog">Отменить попытку</button></div></td></tr></tbody>
+</table></div></section>
+<dialog id="onec-upd-status-demo-dialog" class="modal registry-ui-modal registry-ui-modal--probe" aria-labelledby="onec-upd-status-demo-title">
+<div class="modal-head"><h2 id="onec-upd-status-demo-title" class="modal-title">Проверить статус</h2></div>
+<div class="modal-body demo-stack"><p class="registry-ui-modal-text">УПД в 1С не найден.</p><p>Общее время <strong>269 мс</strong></p>
+<div class="table-scroll registry-ui-compact-table-scroll"><table class="table registry-ui-compact-table" data-column-profile="connection-steps" aria-label="Шаги операции"><thead><tr><th scope="col">Шаг</th><th scope="col">Состояние</th><th scope="col">Время</th></tr></thead>
+<tbody><tr><th scope="row">Чтение счёта-фактуры в 1С</th><td>Завершён</td><td>269 мс</td></tr></tbody></table></div></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button type="button" class="btn btn-primary" data-dialog-close>Закрыть</button></div></div>
+</dialog>
+<dialog id="onec-upd-cancel-demo-dialog" class="modal registry-ui-modal registry-ui-modal--confirmation" aria-labelledby="onec-upd-cancel-demo-title">
+<div class="modal-head"><h2 id="onec-upd-cancel-demo-title" class="modal-title">Отменить попытку создания УПД</h2></div>
+<div class="modal-body"><p class="registry-ui-modal-text">ERP проверит УПД ещё раз. Если его нет, ERP снимет признак УПД с реализации в боевой 1С. После этого можно будет откатить предыдущие шаги.</p></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button type="button" class="btn btn-secondary" data-dialog-close>Отмена</button><button type="button" class="btn btn-primary" data-dialog-close>Отменить попытку создания УПД</button></div></div>
+</dialog>
 <dialog id="onec-upd-retry-demo-dialog" class="modal registry-ui-modal registry-ui-modal--confirmation" aria-labelledby="onec-upd-retry-demo-title">
 <div class="modal-head"><h2 id="onec-upd-retry-demo-title" class="modal-title">Повторить создание УПД</h2></div>
 <div class="modal-body"><p class="registry-ui-modal-text">ERP проверит УПД для ООО «Пример» по реализации № 123 в боевой 1С. Если документа нет, ERP создаст его с тем же ID. Если УПД ещё не проведён, ERP попробует его провести.</p></div>
