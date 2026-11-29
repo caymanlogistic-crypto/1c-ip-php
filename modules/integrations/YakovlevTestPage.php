@@ -80,6 +80,7 @@ final class YakovlevTestPage
         if ($run) unset($_SESSION['yakovlev_test_notice'][$actor]);
         $cleanupNotice = $run ? ($_SESSION['yakovlev_cleanup_notice'][$actor]??null) : null;
         if ($run) unset($_SESSION['yakovlev_cleanup_notice'][$actor]);
+        $feedback = $cleanupNotice ?? ($notice!==null && !isset(YakovlevTestRun::GROUPS[$notice]) ? $notice : null);
         $canClean = $run && $canEditOnec && !isset($run['pending']) && ($run['records'] || isset($run['contract']));
         if ($local && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
             $canClean = false;
@@ -90,8 +91,11 @@ final class YakovlevTestPage
             $saleCanDelete = $canEditOnec;
         }
         $party = YakovlevTestRun::PARTY;
-        $body = PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing');
-        $body .= '<section class="demo-stack" role="tabpanel" aria-label="Тестирование">'
+        $body = '<section class="demo-stack" role="tabpanel" aria-label="Тестирование" data-yakovlev-testing>'
+            .'<div data-yakovlev-feedback hidden><div class="form-alert alert-info">'
+            .'<span class="alert-mark" aria-hidden="true">i</span><div class="alert-body"><div class="alert-body-title" role="status"></div>'
+            .'<span hidden><button class="btn btn-secondary" type="button" data-yakovlev-refresh>Обновить данные</button></span></div></div></div>'
+            .'<div class="demo-stack" data-yakovlev-content>'
             .'<section class="table-card registry-ui-card panel-section demo-stack">'
             .self::environmentPicker($environment)
             .'<div><p class="registry-ui-primary">'.Support::e($party['name']).'</p>'
@@ -103,11 +107,11 @@ final class YakovlevTestPage
                 $sandbox!==null => 'Прогон доступен назначенному администратору.',
                 default => 'Подключение к демобазе недоступно.',
             }.'</p></section>';
-        if ($cleanupNotice!==null) {
+        if ($feedback!==null) {
             $body .= '<div class="form-alert alert-info" role="status"><span class="alert-mark" aria-hidden="true">i</span>'
-                .'<div class="alert-body"><div class="alert-body-title">'.Support::e($cleanupNotice).'</div></div></div>';
+                .'<div class="alert-body"><div class="alert-body-title">'.Support::e($feedback).'</div></div></div>';
         }
-        $body .= '<form method="post" action="'.Support::e($url).'" class="demo-stack">'
+        $body .= '<form method="post" action="'.Support::e($url).'" class="demo-stack" data-yakovlev-actions>'
             .'<input type="hidden" name="_csrf" value="'.Support::e(Http::csrf()).'">'
             .'<input type="hidden" name="environment" value="'.$environment.'">'
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
@@ -120,7 +124,7 @@ final class YakovlevTestPage
                 .'</section>';
         }
         $body .= '<section class="table-card registry-ui-card">'
-            .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title">Результаты тестирования</h2>'
+            .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title" tabindex="-1">Результаты тестирования</h2>'
             .($canClean?'<div class="toolbar-right"><button type="button" class="btn btn-secondary" data-dialog="yakovlev-cleanup">Очистить прогон</button></div>':'').'</div>'
             .'<div class="table-scroll" role="region" tabindex="0" aria-labelledby="yakovlev-test-results">'
             .'<table class="table registry-ui-table registry-ui-data" aria-labelledby="yakovlev-test-results">'
@@ -140,8 +144,15 @@ final class YakovlevTestPage
             $body .= self::confirm('yakovlev-delete-sale','Удалить реализацию','delete:sale',
                 'Проведение будет снято, затем учебная реализация будет удалена.');
         }
-        $body .= '</form></section>';
-        return View::page(YakovlevImport::TITLE,$body,'connection-onec-yakovlev');
+        $body .= '</form></div></section>';
+        header('Vary: X-Requested-With',false);
+        if (($_SERVER['HTTP_X_REQUESTED_WITH']??'')==='ERP-Fetch') {
+            header('Cache-Control: no-store');
+            return $body;
+        }
+        return View::page(YakovlevImport::TITLE,
+            PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing').$body,
+            'connection-onec-yakovlev',['yakovlev-testing.js']);
     }
 
     private static function isLocal(): bool
@@ -152,7 +163,7 @@ final class YakovlevTestPage
 
     private static function environmentPicker(string $environment): string
     {
-        $html = '<form method="get"><input type="hidden" name="tab" value="testing"><div class="field">'
+        $html = '<form method="get" data-yakovlev-environment><input type="hidden" name="tab" value="testing"><div class="field">'
             .'<label class="field-label" for="yakovlev-test-environment">База для тестирования</label>'
             .'<div class="demo-row"><div><select id="yakovlev-test-environment" name="environment" class="field-select">';
         foreach (self::ENVIRONMENTS as $key=>$label) {
@@ -240,7 +251,7 @@ final class YakovlevTestPage
         $e = Support::e(...);
         $html = '';
         if ($slot==='upd' && $canEdit && isset($run['records']['upd']['xml'])) {
-            $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($result['id']).'">Скачать учебный XML</a></p>';
+            $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($result['id']).'" download>Скачать учебный XML</a></p>';
         }
         $wrap = static fn(string $value): string=>str_replace('-','-<wbr>',Support::e($value));
         $html .= '<p class="registry-ui-secondary registry-ui-reason">ID '.$wrap($result['id']).'</p>';
