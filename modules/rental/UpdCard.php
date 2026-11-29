@@ -93,7 +93,9 @@ final class UpdCard
             $amountDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check) : [];
             $paymentIssue=$moneyMismatch ? UpdAmountDecision::paymentIssue($check) : null;
             $paymentDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check,payment:true) : [];
-            if (($amountDecision && $paymentIssue===null) || $paymentDecision) $group='resolved';
+            $issueDecision=$group==='figures' && !$moneyMismatch
+                ? UpdAmountDecision::basisDecision($db,$invoice,$month,UpdAmountDecision::basisToken($invoice,$row,$check)) : $paymentDecision;
+            if (($amountDecision && $paymentIssue===null) || $issueDecision) $group='resolved';
             $counts['all']++;
             $counts[$group]++;
             if ($filter!=='all' && $filter!==$group) continue;
@@ -121,7 +123,7 @@ final class UpdCard
             $decision='<span class="registry-ui-status'.($group==='figures' ? ' registry-ui-error'
                 : ($group==='prepared' ? ' registry-ui-success' : '')).'">'
                 .View::e(match ($group) {
-                    'resolved'=>$paymentDecision ? UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']] : 'Сумма принята',
+                    'resolved'=>$issueDecision ? UpdAmountDecision::PAYMENT_CHOICES[$issueDecision['source']] : 'Сумма принята',
                     'review'=>'На сверке · суммы совпали',
                     'figures'=>$moneyMismatch
                         ? (!$amountDecision && UpdAmountDecision::token($check)!==null ? 'Расхождение сумм' : ($paymentIssue ?? 'Расхождение'))
@@ -207,7 +209,6 @@ final class UpdCard
         if ($amount) return self::amountDetail($db,$invoice,$row,$check,$month,$filter);
         $source=$row['original']['record'] ?? [];
         $body='<div class="registry-ui-form-sections registry-ui-form-sections--compact">';
-        if (isset($row['question'])) $body.=RentalUI::alert('Требуется решение бухгалтера',$row['question'],'warning');
         $contract=RentalUI::pairs([['Арендатор',$invoice['party_name']],['Месяц начислений',MonthlyRentReconciliationPage::monthLabel($month)]])
             .'<div class="demo-row">'.self::contract($invoice).self::service($row,$month).'</div>';
         $body.=RentalUI::reviewSection('Договор',$contract);
@@ -217,6 +218,9 @@ final class UpdCard
             ['Всего по счёту ERP',Controller::money($invoice['amount'])],['Учтено по счёту ERP',Controller::money($invoice['paid'])]];
         $fields=[['Сумма УПД',$row['amount']===null ? '—' : Controller::money($row['amount'])],
             ['Основание',$row['reference'] ?? '—'],['Дата УПД',Documents::dateText($row['date'] ?? substr($source['record_date'] ?? '',0,10))]];
+        if (isset($row['question']) && $row['question']!=='Нужны оригинал счёта и подтверждённые строки начислений.') {
+            $fields[]=['Что проверить',$row['question']];
+        }
         if ($check['matched'] && empty($check['bank_confirmed'])) {
             $sums[]=['Поступления','Итоги совпали. Полную оплату нужно подтвердить по банковским документам 1С.'];
         }
@@ -264,8 +268,26 @@ final class UpdCard
         ];
         if ($lines) $body.=RentalUI::reviewSection('Строки УПД','<div class="registry-ui-review-terms">'
             .Controller::table(['Строка','Без НДС','НДС','Сумма'],$lines,['flex','money','money','money']).'</div>');
-        return RentalUI::modal('Основание УПД',$body.'</div>',active:DocumentSchedulePage::MENU_KEY,
-            wide:true,closeLabel:'К списку за месяц',returnUrl:self::route($month,filter:$filter));
+        $token=UpdAmountDecision::basisToken($invoice,$row,$check);
+        $decision=UpdAmountDecision::basisDecision($db,$invoice,$month,$token);
+        $actions='';
+        $user=Auth::user();
+        if ($decision) {
+            $body.=RentalUI::reviewSection('Решение бухгалтера',RentalUI::pairs([
+                ['По УПД',UpdAmountDecision::PAYMENT_CHOICES[$decision['source']]],['Сохранено',self::timestamp($decision['created_at'])]]));
+        } elseif ($token!==null && $user['role']==='accountant' && PagePolicy::level('rental.invoice-list',$user)>=2) {
+            $body.='<form id="upd-basis-decision" method="post" action="'.self::ROUTE.'" hidden>';
+            foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,'id'=>$id,
+                'context'=>'basis','token'=>$token,'command_key'=>bin2hex(random_bytes(16))] as $name=>$value)
+                $body.=PremisesActsCard::hidden($name,(string)$value);
+            $body.='</form>';
+            foreach (['skip'=>'btn-danger','issue'=>'btn-success-solid'] as $value=>$style) {
+                $actions.='<button class="btn '.$style.'" type="submit" form="upd-basis-decision" name="source" value="'.$value.'">'
+                    .View::e(UpdAmountDecision::PAYMENT_CHOICES[$value]).'</button>';
+            }
+        }
+        return RentalUI::modal('Основание УПД',$body.'</div>',$actions,DocumentSchedulePage::MENU_KEY,
+            wide:true,closeLabel:$actions==='' ? 'К списку за месяц' : '',returnUrl:self::route($month,filter:$filter));
     }
 
     private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string

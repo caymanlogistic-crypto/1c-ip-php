@@ -72,6 +72,8 @@ final class RentalUI
             },$body);
         $fetch=($_SERVER['HTTP_X_REQUESTED_WITH']??'')==='ERP-Fetch';
         $titleId='rental-modal-title-'.bin2hex(random_bytes(6));
+        $close=$closeLabel==='' ? '' : '<button class="btn btn-secondary" type="button" data-rental-close data-rental-dismiss'
+            .($design!==''?' data-design-key="close"':'').'>'.View::e($closeLabel).'</button>';
         $h='<dialog data-rental-dialog aria-labelledby="'.$titleId.'" data-rental-return="'.View::e($returnUrl ?? '/rental/'.$active).'"'
             .(!$fetch?' data-rental-autopen':'').($design!==''?\App\InterfaceDesign::attributes($design):'').' class="modal registry-ui-modal '
             .($confirmation?'registry-ui-modal--confirmation registry-ui-modal--compact-confirmation':($wide?'registry-ui-modal--probe':'registry-ui-modal--reading')).($canvas?' registry-ui-modal--form-canvas':'').($tableOnly?' registry-ui-modal--table':'')
@@ -80,8 +82,7 @@ final class RentalUI
             .View::e($title)
             .'</h2><button class="modal-close" type="button" data-rental-close aria-label="Закрыть">×</button></div><div class="modal-body"><div class="registry-ui-modal-grid"><div id="form-error" hidden></div>'
             .$body.'</div></div><div class="modal-foot">'.$leadingActions
-            .'<div class="modal-foot-actions"><button class="btn btn-secondary" type="button" data-rental-close data-rental-dismiss'.($design!==''?' data-design-key="close"':'').'>'
-            .View::e($closeLabel).'</button>'.$actions.'</div></div></div></dialog>';
+            .'<div class="modal-foot-actions">'.$close.$actions.'</div></div></div></dialog>';
         return $fetch?$h:View::page($title,$h,$active);
     }
 }

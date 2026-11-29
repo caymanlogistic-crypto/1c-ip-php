@@ -14,6 +14,7 @@ final class UpdAmountDecision
     public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД'];
     private const NS='rental_upd_amount_decision';
     private const PAYMENT_NS='rental_upd_payment_decision';
+    private const BASIS_NS='rental_upd_basis_decision';
 
     public static function requireAccess(): void
     {
@@ -58,33 +59,59 @@ final class UpdAmountDecision
         return bccomp($check['received'],'0',2)===0 ? 'Нет оплаты' : 'Оплата расходится';
     }
 
+    public static function basisToken(array $invoice,array $row,array $check): ?string
+    {
+        $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
+        if (!$rent || $check['matched'] || $check['mismatch'] || $invoice['status']!=='active'
+            || !empty($row['draft']) || isset($row['original'])) return null;
+        return hash('sha256',Importer::canonicalJson([
+            'invoice'=>array_intersect_key($invoice,array_flip(['id','version','contract_id','amount','paid','issued'])),
+            'comparison'=>$check,'question'=>$row['question'] ?? null,
+        ]));
+    }
+
+    public static function basisDecision(PDO $db,array $invoice,string $month,?string $token): array
+    {
+        if ($token===null) return [];
+        $decision=UpdEvidence::fact($db,self::BASIS_NS,$invoice['id'].':'.$month);
+        return ($decision['token'] ?? null)===$token ? $decision : [];
+    }
+
     public static function save(PDO $db,array $actor,array $input): array
     {
         $month=UpdRegister::month($input['month'] ?? null);
         $id=filter_var($input['id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         $source=$input['source'] ?? null;
         $submitted=$input['token'] ?? null;
+        $context=$input['context'] ?? null;
         if (!$id || !is_string($source) || !isset((self::SOURCES+self::PAYMENT_CHOICES)[$source]) || !is_string($submitted))
             throw new RuntimeException('Выберите решение.',422);
         $payment=isset(self::PAYMENT_CHOICES[$source]);
-        $namespace=$payment ? self::PAYMENT_NS : self::NS;
+        if ($context!==null && ($context!=='basis' || !$payment)) throw new RuntimeException('Выберите решение.',422);
+        $basis=$context==='basis';
+        $namespace=$basis ? self::BASIS_NS : ($payment ? self::PAYMENT_NS : self::NS);
         $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
-        $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare(null,null,null);
-        $token=$payment ? self::paymentToken($check) : self::token($check);
+        $amounts=[];
+        $row=UpdRegister::row($db,$invoice,$month,$amounts);
+        $review=$basis ? UpdReconciliation::amounts($db,$invoice,$row,$month,$amounts) : null;
+        $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare($review['charge'] ?? null,null,null);
+        $token=$basis ? self::basisToken($invoice,$row,$check) : ($payment ? self::paymentToken($check) : self::token($check));
         if ($token===null || !hash_equals($token,$submitted))
-            throw new RuntimeException($payment ? 'Данные об оплате изменились. Откройте расхождение заново.'
-                : 'Суммы или счета изменились. Откройте расхождение заново.',409);
-        if ($payment && self::token($check)!==null && !self::current($db,$invoice,$month,$check))
+            throw new RuntimeException(match (true) {
+                $basis=>'Основание изменилось. Откройте его заново.',
+                $payment=>'Данные об оплате изменились. Откройте расхождение заново.',
+                default=>'Суммы или счета изменились. Откройте расхождение заново.',
+            },409);
+        if ($payment && !$basis && self::token($check)!==null && !self::current($db,$invoice,$month,$check))
             throw new RuntimeException('Сначала примите решение по разнице в суммах.',409);
         $message=$payment ? 'Решение сохранено. '.self::PAYMENT_CHOICES[$source].'.'
             : 'Решение сохранено. Принята сумма из '.self::SOURCES[$source].'.';
-        $key=self::key($invoice,$month);
+        $key=$basis ? $id.':'.$month : self::key($invoice,$month);
         $previous=UpdEvidence::fact($db,$namespace,$key);
         if (($previous['token'] ?? null)===$token) {
             if ($previous['source']===$source) return compact('message');
             throw new RuntimeException('По этому вопросу уже принято решение. Обновите список.',409);
         }
-        $row=UpdRegister::row($db,$invoice,$month);
         if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']))
             throw new RuntimeException('Решение недоступно для этого счёта.',409);
         $record=['token'=>$token,'source'=>$source,'amount'=>$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'],

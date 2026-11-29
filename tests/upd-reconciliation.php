@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdRegister};
+use Modules\Rental\{InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -57,6 +57,32 @@ try {
     $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
         && str_contains($withoutArchive,'Нет данных о счёте 1С'),
         'The common discrepancies filter also includes a row without data from 1C.');
+    $basisToken=static function() use ($db,$month,$row): ?string {
+        $current=$row();
+        $bill=$current['invoice'];
+        $amounts=[];
+        $charge=UpdReconciliation::amounts($db,$bill,$current,$month,$amounts)['charge'];
+        return UpdAmountDecision::basisToken($bill,$current,UpdOnecCheck::compare($charge,null,null));
+    };
+    $resolveBasis=static fn(string $source,string $token,string $key): array=>Service::command(UpdAmountDecision::SAVE,[
+        'month'=>$month,'id'=>$invoice,'context'=>'basis','source'=>$source,'token'=>$token,'command_key'=>$key,
+    ]);
+    $token=$basisToken();
+    $resolveBasis('skip',$token,bin2hex(random_bytes(16)));
+    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip a missing basis moves it to resolved.');
+    $db->prepare('UPDATE invoices SET version=version+1 WHERE id=?')->execute([$invoice]);
+    try {
+        $resolveBasis('issue',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('The old basis form was accepted after the invoice changed.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A stale basis decision must be rejected.');
+    }
+    $key=bin2hex(random_bytes(16));
+    $resolveBasis('issue',$basisToken(),$key);
+    $resolveBasis('issue',$basisToken(),$key);
+    $expect(str_contains(UpdCard::page(),'Выставить УПД') && !UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month),
+        'The basis decision to issue resolves the issue without creating a draft.');
     $_GET=[];
 
     $db->prepare("INSERT INTO payments(id,party_id,amount,payment_date,source_json) VALUES(?,?,4000,'2026-11-21','{}')")
@@ -163,7 +189,7 @@ try {
     $decide('onec',$token,bin2hex(random_bytes(16)));
     $audit=$db->prepare('SELECT COUNT(*) FROM audit_log WHERE action=? AND entity_type=\'contract\' AND entity_id=?');
     $audit->execute([UpdAmountDecision::SAVE,$contract]);
-    $expect((int)$audit->fetchColumn()===4,'Repeated decisions must not duplicate the audit entry.');
+    $expect((int)$audit->fetchColumn()===6,'Repeated decisions must not duplicate the audit entry.');
     $current=static fn(array $check): array=>UpdAmountDecision::current($db,['contract_id'=>$contract],$month,$check);
     $expect($current($compare())['amount']==='10000.00' && $compare()===$comparison,
         'Choose the 1C amount without editing the original ledger or receipts.');
