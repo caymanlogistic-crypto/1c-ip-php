@@ -163,6 +163,8 @@ $retryClient=new YakovlevSandbox([],$ids['item'],1,$ids['sale'],
             return [204,null];
         }
         verify($body['Ref_Key']===$ids['upd'] && !$existing,'Create only with the originally assigned UUID');
+        $request=json_decode(OnecMapping::json($body),true,12,JSON_THROW_ON_ERROR);
+        verify($request['КодСпособаВыставления']===1,'OData Edm.Int16 is sent as a JSON number');
         ++$createCount;
         if ($rejectCreate) return [500,[]];
         $existing=array_replace($issued,['Posted'=>false]);
@@ -243,6 +245,30 @@ try {
     unlink($retryFile);
     unlink($retryFile.'.lock');
 }
+
+$progress = new \Modules\Integrations\YakovlevTestProgress();
+(new ReflectionProperty($progress,'started'))->setValue($progress,hrtime(true));
+$existing=null;
+$rejectCreate=true;
+$retryClient->reportProgress($progress);
+ob_start();
+try {
+    try {
+        $retryClient->create('upd',$body);
+        verify(false,'Expected HTTP 500 to reject UPD creation');
+    } catch (RuntimeException $error) {
+        verify($error->getMessage()==='ONEC_SANDBOX_CREATE_HTTP_500','Report the original HTTP code');
+    }
+} finally {
+    $trace=ob_get_clean();
+}
+$events=array_map(
+    static fn(string $line): array=>json_decode(substr($line,6),true,8,JSON_THROW_ON_ERROR),
+    array_values(array_filter(explode("\n",$trace),static fn(string $line): bool=>str_starts_with($line,'data: ')))
+);
+verify(count($events)===2 && $events[0]['label']==='Создание счёта-фактуры в 1С'
+    && $events[1]['type']==='step-end' && $events[1]['failed']===true,
+    'A rejected POST marks the creation step as failed');
 
 $run['records']['upd'] = ['id'=>$ids['upd'],'number'=>$issued['Number'],'date'=>'2026-11-29','basis_number'=>$sale['Number']] + $totals;
 $file = YakovlevReferenceDocuments::upd($run);
