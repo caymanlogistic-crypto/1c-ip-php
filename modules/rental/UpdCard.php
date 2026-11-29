@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Auth,DB,Http,PagePolicy,View};
+use App\{DB,Http,View};
 use RuntimeException;
 
 final class UpdCard
@@ -282,11 +282,10 @@ final class UpdCard
         $token=UpdAmountDecision::basisToken($invoice,$row,$check);
         $decision=UpdAmountDecision::basisDecision($db,$invoice,$month,$token);
         $actions='';
-        $user=Auth::user();
         if ($decision) {
-            $body.=RentalUI::reviewSection('Решение бухгалтера',RentalUI::pairs([
+            $body.=RentalUI::reviewSection(self::decisionTitle($decision),RentalUI::pairs([
                 ['По УПД',UpdAmountDecision::PAYMENT_CHOICES[$decision['source']]],['Сохранено',self::timestamp($decision['created_at'])]]));
-        } elseif ($token!==null && $user['role']==='accountant' && PagePolicy::level('rental.invoice-list',$user)>=2) {
+        } elseif ($token!==null && UpdAmountDecision::canDecide()) {
             $body.='<form id="upd-basis-decision" method="post" action="'.self::ROUTE.'" hidden>';
             foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,'id'=>$id,
                 'context'=>'basis','token'=>$token,'command_key'=>bin2hex(random_bytes(16))] as $name=>$value)
@@ -322,14 +321,13 @@ final class UpdCard
                 ['Источник',UpdAmountDecision::SOURCES[$amountDecision['source']]],['Сумма',self::moneyText($amountDecision['amount'])]]));
         }
         if ($paymentDecision) {
-            $body.=RentalUI::reviewSection('Решение бухгалтера',RentalUI::pairs([
+            $body.=RentalUI::reviewSection(self::decisionTitle($paymentDecision),RentalUI::pairs([
                 ['По УПД',UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']]],
                 ['Сохранено',self::timestamp($paymentDecision['created_at'])]]));
         }
         $actions='';
-        $user=Auth::user();
         if (($chooseAmount || $choosePayment) && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original']) && $row['status']!=='Исключён'
-            && $user['role']==='accountant' && PagePolicy::level('rental.invoice-list',$user)>=2) {
+            && UpdAmountDecision::canDecide()) {
             $form='<form method="post" action="'.self::ROUTE.'" id="upd-amount-decision">';
             foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,
                 'id'=>$invoice['id'],'token'=>$chooseAmount ? $amountToken : $paymentToken,'command_key'=>bin2hex(random_bytes(16))] as $name=>$value)
@@ -355,6 +353,11 @@ final class UpdCard
         }
         return RentalUI::modal($title,$body.'</div>',$actions,DocumentSchedulePage::MENU_KEY,
             wide:true,closeLabel:$actions==='' ? 'Закрыть' : 'Отмена',returnUrl:self::route($month,filter:$filter));
+    }
+
+    private static function decisionTitle(array $decision): string
+    {
+        return ($decision['actor_role'] ?? null)==='admin' ? 'Решение администратора' : 'Решение бухгалтера';
     }
 
     private static function timestamp(string $value): string
