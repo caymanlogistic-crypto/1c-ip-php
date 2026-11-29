@@ -88,6 +88,30 @@ final class YakovlevTestRun
         return $run;
     }
 
+    public static function clean(array $run,string $id,int $revision,bool $saleOnly=false): array
+    {
+        if ($run['id']!==$id || $run['revision']!==$revision || !$run['records']) {
+            throw new \RuntimeException('Состояние прогона изменилось. Обновите страницу.',409);
+        }
+        if ($saleOnly && (!isset($run['records']['sale']) || isset($run['records']['upd']))) {
+            throw new \RuntimeException('Реализация недоступна для удаления.',409);
+        }
+        $groups = $saleOnly ? ['sale'] : ['draft','invitation','upd','sale','invoice','party'];
+        foreach ($groups as $group) {
+            if (!isset($run['records'][$group])) continue;
+            if ($group!=='sale' || $run['records']['sale']['posted']) {
+                $run = self::apply($run,$group,false,$run['id'],$run['revision']);
+            }
+            if ($group==='sale') {
+                $run['results']['sale'] = array_replace($run['results']['sale'],['status'=>'Удалена']);
+                unset($run['records']['sale']);
+                $run['revision']++;
+            }
+        }
+        if (!$saleOnly) $run['id'] = Support::uuid();
+        return $run;
+    }
+
     private static function create(array $run, string $slot): array
     {
         $records = $run['records'];
