@@ -52,6 +52,12 @@ try {
     $initial=$row();
     $expect(isset($initial['token']) && $initial['date']==='2026-11-30',
         'Matching unpaid company invoice must be eligible. '.($initial['question'] ?? $initial['status']));
+    $_GET=['month'=>$month,'flag'=>'figures'];
+    $withoutArchive=UpdCard::page();
+    $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
+        && str_contains($withoutArchive,'Нет данных о счёте 1С'),
+        'The common discrepancies filter also includes a row without data from 1C.');
+    $_GET=[];
 
     $db->prepare("INSERT INTO payments(id,party_id,amount,payment_date,source_json) VALUES(?,?,4000,'2026-11-21','{}')")
         ->execute([$payment,$party]);
