@@ -8,7 +8,8 @@ use RuntimeException;
 
 final class UpdCard
 {
-    public const ROUTE='/rental/upd';
+    public const MENU_KEY='upd';
+    public const ROUTE='/rental/'.self::MENU_KEY;
     private const FORM='upd-confirm';
 
     public static function page(): string
@@ -46,12 +47,9 @@ final class UpdCard
     private static function listing(string $month): string
     {
         $db=DB::pdo();
-        $body=RentalUI::notice().'<form method="get" action="'.self::ROUTE.'" class="registry-ui-modal-grid">'
-            .Controller::input('month','Месяц начислений',$month,'month',true)
-            .'<button class="btn btn-secondary" type="submit">Показать УПД</button></form>'
-            .'<form method="post" action="'.self::ROUTE.'" id="'.self::FORM.'">'
+        $form='<form method="post" action="'.self::ROUTE.'" id="'.self::FORM.'">'
             .PremisesActsCard::hidden('_csrf',Http::csrf()).PremisesActsCard::hidden('month',$month)
-            .PremisesActsCard::hidden('command_key',bin2hex(random_bytes(16)));
+            .PremisesActsCard::hidden('command_key',bin2hex(random_bytes(16))).'</form>';
         $ready=false;
         $rows=[];
         $matched=[];
@@ -63,7 +61,7 @@ final class UpdCard
             $choice='—';
             if (isset($row['token']) && empty($row['draft'])) {
                 $ready=true;
-                $choice='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$invoice['id'].']" value="'
+                $choice='<label class="registry-ui-checkbox"><input type="checkbox" form="'.self::FORM.'" name="choices['.$invoice['id'].']" value="'
                     .View::e($row['token']).'" aria-label="'.View::e('Выбрать счёт '.$invoice['number']).'"></label>';
             }
             $decision='<strong>'.View::e($row['status']).'</strong>';
@@ -100,19 +98,29 @@ final class UpdCard
                     : View::e($service['kind']),
                 '—','<strong>Нужна сверка</strong>'.self::note('Свяжите сохранённое начисление с подтверждённым счётом. '.$service['basis'])];
         }
-        $body.=Controller::table(['Выбрать','Арендатор / договор','Расчёт за месяц','Выставленный счёт',
+        $table=Controller::table(['Выбрать','Арендатор / договор','Расчёт за месяц','Выставленный счёт',
             'Учтено по счёту','Услуга','Дата УПД','Решение по УПД'],$rows,
             ['id','flex','money','flex','money','short','short','flex'],inferRowLinks:false);
-        if ($ready) $body.='<label class="registry-ui-checkbox"><input type="checkbox" name="confirmed" value="1" required>'
-            .'<span>Подтверждаю сохранение выбранных проектов</span></label>';
-        $body.='</form>';
-        $action=$ready ? '<button class="btn btn-primary" type="submit" form="'.self::FORM.'">Сформировать проекты</button>' : '';
         $reconciliation=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query([
             'first'=>$month,'last'=>$month,
         ]);
         $reconciliation='<a class="btn btn-secondary" href="'.View::e($reconciliation).'">Помесячная сверка</a>';
-        return RentalUI::modal('УПД · '.MonthlyRentReconciliationPage::monthLabel($month),$body,$action,'invoice-list',
-            leadingActions:$reconciliation,extractForms:false,canvas:true);
+        $toolbar='<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
+            .'<div class="inline-actions"><label for="upd-month">Месяц начислений</label>'
+            .'<input class="toolbar-select" type="month" name="month" id="upd-month" value="'.View::e($month).'" required>'
+            .'<button class="btn btn-secondary" type="submit">Показать УПД</button>'.$reconciliation.'</div>'
+            .'<div class="found-label">Строки <b>'.count($rows).'</b></div></form>';
+        $actions='';
+        if ($ready) {
+            $actions='<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
+                .'<label class="registry-ui-checkbox"><input type="checkbox" form="'.self::FORM.'" name="confirmed" value="1" required>'
+                .'<span>Подтверждаю сохранение выбранных проектов</span></label>'
+                .'<button class="btn btn-primary" type="submit" form="'.self::FORM.'">Сформировать проекты</button></div></div>';
+        }
+        $title='УПД · '.MonthlyRentReconciliationPage::monthLabel($month);
+        $body=View::heading($title).RentalUI::notice().$form
+            .'<section class="table-card registry-ui-card">'.$toolbar.$actions.$table.'</section>';
+        return View::page($title,$body,self::MENU_KEY);
     }
 
     private static function detail(string $month,int $id): string
@@ -162,7 +170,8 @@ final class UpdCard
             self::money($line['gross'] ?? $line['amount'] ?? null),
         ];
         if ($lines) $body.=Controller::table(['Строка','Без НДС','НДС','Сумма'],$lines);
-        return RentalUI::modal('Основание УПД',$body,RentalUI::button('К списку за месяц',self::route($month)),'invoice-list');
+        $back='<a class="btn btn-secondary" href="'.View::e(self::route($month)).'">К списку за месяц</a>';
+        return RentalUI::modal('Основание УПД',$body,$back,self::MENU_KEY);
     }
 
     private static function timestamp(string $value): string
