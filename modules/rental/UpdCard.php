@@ -92,7 +92,8 @@ final class UpdCard
             $moneyMismatch=$group==='figures' && $check['mismatch'];
             $amountDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check) : [];
             $paymentIssue=$moneyMismatch ? UpdAmountDecision::paymentIssue($check) : null;
-            if ($amountDecision && $paymentIssue===null) $group='resolved';
+            $paymentDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check,payment:true) : [];
+            if (($amountDecision && $paymentIssue===null) || $paymentDecision) $group='resolved';
             $counts['all']++;
             $counts[$group]++;
             if ($filter!=='all' && $filter!==$group) continue;
@@ -120,7 +121,7 @@ final class UpdCard
             $decision='<span class="registry-ui-status'.($group==='figures' ? ' registry-ui-error'
                 : ($group==='prepared' ? ' registry-ui-success' : '')).'">'
                 .View::e(match ($group) {
-                    'resolved'=>'Сумма принята',
+                    'resolved'=>$paymentDecision ? UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']] : 'Сумма принята',
                     'review'=>'На сверке · суммы совпали',
                     'figures'=>$moneyMismatch
                         ? (!$amountDecision && UpdAmountDecision::token($check)!==null ? 'Расхождение сумм' : ($paymentIssue ?? 'Расхождение'))
@@ -271,37 +272,58 @@ final class UpdCard
 
     private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string
     {
-        $token=UpdAmountDecision::token($check);
-        $decision=UpdAmountDecision::current($db,$invoice,$month,$check);
-        $body='<div><strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
-            .self::note('Дог. № '.$invoice['contract_number'].' · '.MonthlyRentReconciliationPage::monthLabel($month)).'</div>';
-        $body.=RentalUI::pairs([['Расчёт ERP',self::moneyText($check['calculated'])],
-            ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]]);
+        $amountToken=UpdAmountDecision::token($check);
+        $amountDecision=UpdAmountDecision::current($db,$invoice,$month,$check);
+        $paymentToken=UpdAmountDecision::paymentToken($check);
+        $paymentDecision=UpdAmountDecision::current($db,$invoice,$month,$check,payment:true);
         $paymentIssue=UpdAmountDecision::paymentIssue($check);
-        if ($paymentIssue!==null) $body.=RentalUI::alert($paymentIssue,'Проверьте поступления в 1С.','warning');
+        $chooseAmount=$amountToken!==null && !$amountDecision;
+        $choosePayment=!$chooseAmount && $paymentToken!==null && !$paymentDecision;
+        $title=$chooseAmount || $paymentIssue===null ? 'Расхождение по УПД' : 'Решение по оплате';
+        if (!$chooseAmount && !$choosePayment && ($amountDecision || $paymentDecision)) $title='Решение по УПД';
+        $body='<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
+            .RentalUI::reviewSection('Договор',RentalUI::pairs([['Арендатор',$invoice['party_name']],
+                ['№ договора',$invoice['contract_number']],['Период',MonthlyRentReconciliationPage::monthLabel($month)]]))
+            .RentalUI::reviewSection('Сверка сумм',RentalUI::pairs([['Расчёт ERP',self::moneyText($check['calculated'])],
+                ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]]),$paymentIssue ?? '');
+        if ($amountDecision) {
+            $body.=RentalUI::reviewSection('Принятая сумма',RentalUI::pairs([
+                ['Источник',UpdAmountDecision::SOURCES[$amountDecision['source']]],['Сумма',self::moneyText($amountDecision['amount'])]]));
+        }
+        if ($paymentDecision) {
+            $body.=RentalUI::reviewSection('Решение бухгалтера',RentalUI::pairs([
+                ['По УПД',UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']]],
+                ['Сохранено',self::timestamp($paymentDecision['created_at'])]]));
+        }
         $actions='';
         $user=Auth::user();
-        if ($decision) {
-            $body.=RentalUI::pairs([['Принята сумма из '.UpdAmountDecision::SOURCES[$decision['source']],self::moneyText($decision['amount'])],
-                ['Решение сохранено',self::timestamp($decision['created_at'])]]);
-        } elseif ($token!==null && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original'])
+        if (($chooseAmount || $choosePayment) && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original'])
             && $user['role']==='accountant' && PagePolicy::level('rental.invoice-list',$user)>=2) {
-            $body.='<form method="post" action="'.self::ROUTE.'" id="upd-amount-decision">';
+            $form='<form method="post" action="'.self::ROUTE.'" id="upd-amount-decision">';
             foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,
-                'id'=>$invoice['id'],'token'=>$token,'command_key'=>bin2hex(random_bytes(16))] as $name=>$value)
-                $body.=PremisesActsCard::hidden($name,(string)$value);
-            $body.='<fieldset><legend class="field-label">Какую сумму принять</legend><div class="radio-group">';
-            foreach (['erp'=>$check['calculated'],'onec'=>$check['billed']] as $source=>$value) {
-                $body.='<label class="radio-item"><input type="radio" name="source" value="'.$source.'" required>'
-                    .'<span class="radio-mark"></span><span class="radio-label">'.View::e(UpdAmountDecision::SOURCES[$source])
-                    .' · '.self::money($value).'</span></label>';
+                'id'=>$invoice['id'],'token'=>$chooseAmount ? $amountToken : $paymentToken,'command_key'=>bin2hex(random_bytes(16))] as $name=>$value)
+                $form.=PremisesActsCard::hidden($name,(string)$value);
+            $choiceTitle=$chooseAmount ? 'Какую сумму принять' : 'Что делать с УПД';
+            $options=$chooseAmount ? [
+                'erp'=>'ERP · '.self::moneyText($check['calculated']),
+                'onec'=>'1С · '.self::moneyText($check['billed']),
+            ] : UpdAmountDecision::PAYMENT_CHOICES;
+            $form.='<fieldset aria-label="'.View::e($choiceTitle).'"><div class="radio-group">';
+            foreach ($options as $source=>$label) {
+                $form.='<label class="radio-item"><input type="radio" name="source" value="'.$source.'" required>'
+                    .'<span class="radio-mark"></span><span class="radio-label">'.View::e($label).'</span></label>';
             }
-            $body.='</div></fieldset></form><p class="registry-ui-modal-help">Решение сохранится в ERP и закроет расхождение по сумме. Счёт и оплата в 1С останутся прежними.</p>';
-            $actions='<button type="submit" class="btn btn-primary" form="upd-amount-decision">Принять сумму</button>';
+            $help=$chooseAmount ? 'Выбранная сумма закроет расхождение в ERP. Счёт и оплата в 1С останутся прежними.'
+                : 'Решение закроет вопрос об отсутствии оплаты. УПД из этого окна не отправляется.';
+            $body.=RentalUI::reviewSection($choiceTitle,$form.'</div></fieldset></form><p class="registry-ui-modal-help">'.View::e($help).'</p>');
+            $label=$chooseAmount ? 'Принять сумму' : 'Сохранить решение';
+            $actions='<button type="submit" class="btn btn-primary" form="upd-amount-decision" data-submit-requires-choice disabled>'
+                .View::e($label).'</button>';
+        } elseif (!$paymentDecision && $paymentIssue!==null) {
+            $body.=RentalUI::alert($paymentIssue,'Проверьте поступления в 1С.','warning');
         }
-        return RentalUI::modal($decision ? 'Решение по сумме' : 'Расхождение по УПД',$body,$actions,
-            DocumentSchedulePage::MENU_KEY,closeLabel:$actions==='' ? 'Закрыть' : 'Отмена',confirmation:true,
-            returnUrl:self::route($month,filter:$filter));
+        return RentalUI::modal($title,$body.'</div>',$actions,DocumentSchedulePage::MENU_KEY,
+            wide:true,closeLabel:$actions==='' ? 'Закрыть' : 'Отмена',returnUrl:self::route($month,filter:$filter));
     }
 
     private static function timestamp(string $value): string

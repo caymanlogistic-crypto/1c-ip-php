@@ -110,16 +110,37 @@ try {
         'Контрагент_Key'=>$partyRef,'ДоговорКонтрагента_Key'=>$contractRef,'ВалютаДокумента_Key'=>$currency,
         'СуммаВключаетНДС'=>true,'Услуги'=>[['Содержание'=>'Аренда офиса за ноябрь 2026 г.','Сумма'=>'10000.00']],
     ]);
+    $compare=static fn(): array=>UpdOnecCheck::load($db,$month)[$invoice];
+    $decide=static fn(string $source,string $token,string $commandKey): array=>Service::command(UpdAmountDecision::SAVE,[
+        'month'=>$month,'id'=>$invoice,'source'=>$source,'token'=>$token,'command_key'=>$commandKey,
+    ]);
+    $invoiceRow=['contract_id'=>$contract];
+    $paymentToken=UpdAmountDecision::paymentToken($compare());
+    $expect($paymentToken!==null,'A linked invoice with confirmed zero bank receipts needs a decision.');
+    $noIssueKey=bin2hex(random_bytes(16));
+    $decide('skip',$paymentToken,$noIssueKey);
+    $decide('skip',$paymentToken,$noIssueKey);
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)['source']==='skip',
+        'The decision to skip is saved for the contract and month.');
+    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip closes the question.');
+    $_GET=[];
+    $db->prepare('UPDATE contract_terms SET amount=10500 WHERE contract_id=?')->execute([$contract]);
+    $decide('onec',UpdAmountDecision::token($compare()),bin2hex(random_bytes(16)));
+    $decide('issue',UpdAmountDecision::paymentToken($compare()),bin2hex(random_bytes(16)));
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)['source']==='issue'
+        && !UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month),
+        'Decision to issue closes the question without creating or sending a UPD.');
+    $db->prepare('UPDATE contract_terms SET amount=10000 WHERE contract_id=?')->execute([$contract]);
     $archive('bank_in',$bankRef,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
         'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,
         'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'10000.00',
             'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'10000.00']],
     ]);
-    $compare=static fn(): array=>UpdOnecCheck::load($db,$month)[$invoice];
-    $decide=static fn(string $source,string $token,string $commandKey): array=>Service::command(UpdAmountDecision::SAVE,[
-        'month'=>$month,'id'=>$invoice,'source'=>$source,'token'=>$token,'command_key'=>$commandKey,
-    ]);
+    $expect(UpdAmountDecision::paymentToken($compare())===null
+        && !UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true),
+        'A new payment invalidates the no-payment decision.');
     $db->prepare('UPDATE contract_terms SET amount=11000 WHERE contract_id=?')->execute([$contract]);
     $comparison=$compare();
     $token=UpdAmountDecision::token($comparison);
@@ -142,7 +163,7 @@ try {
     $decide('onec',$token,bin2hex(random_bytes(16)));
     $audit=$db->prepare('SELECT COUNT(*) FROM audit_log WHERE action=? AND entity_type=\'contract\' AND entity_id=?');
     $audit->execute([UpdAmountDecision::SAVE,$contract]);
-    $expect((int)$audit->fetchColumn()===1,'Repeated decisions must not duplicate the audit entry.');
+    $expect((int)$audit->fetchColumn()===4,'Repeated decisions must not duplicate the audit entry.');
     $current=static fn(array $check): array=>UpdAmountDecision::current($db,['contract_id'=>$contract],$month,$check);
     $expect($current($compare())['amount']==='10000.00' && $compare()===$comparison,
         'Choose the 1C amount without editing the original ledger or receipts.');

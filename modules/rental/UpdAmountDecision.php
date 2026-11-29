@@ -11,7 +11,9 @@ final class UpdAmountDecision
 {
     public const SAVE='upd.resolve-amount';
     public const SOURCES=['erp'=>'ERP','onec'=>'1С'];
+    public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД'];
     private const NS='rental_upd_amount_decision';
+    private const PAYMENT_NS='rental_upd_payment_decision';
 
     public static function requireAccess(): void
     {
@@ -33,11 +35,18 @@ final class UpdAmountDecision
         return hash('sha256',Importer::canonicalJson(['erp'=>$erp,'onec'=>$onec,'bills'=>$bills]));
     }
 
-    public static function current(PDO $db,array $invoice,string $month,array $check): array
+    public static function paymentToken(array $check): ?string
     {
-        $token=self::token($check);
+        if ($check['calculated']===null || bccomp($check['calculated'],'0',2)<=0
+            || empty($check['bills']) || self::paymentIssue($check)!=='Нет оплаты') return null;
+        return hash('sha256',Importer::canonicalJson(['no_payment'=>true,'check'=>$check]));
+    }
+
+    public static function current(PDO $db,array $invoice,string $month,array $check,bool $payment=false): array
+    {
+        $token=$payment ? self::paymentToken($check) : self::token($check);
         if ($token===null) return [];
-        $decision=UpdEvidence::fact($db,self::NS,self::key($invoice,$month));
+        $decision=UpdEvidence::fact($db,$payment ? self::PAYMENT_NS : self::NS,self::key($invoice,$month));
         return ($decision['token'] ?? null)===$token ? $decision : [];
     }
 
@@ -55,30 +64,36 @@ final class UpdAmountDecision
         $id=filter_var($input['id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         $source=$input['source'] ?? null;
         $submitted=$input['token'] ?? null;
-        if (!$id || !is_string($source) || !isset(self::SOURCES[$source]) || !is_string($submitted))
-            throw new RuntimeException('Выберите, какую сумму принять.',422);
+        if (!$id || !is_string($source) || !isset((self::SOURCES+self::PAYMENT_CHOICES)[$source]) || !is_string($submitted))
+            throw new RuntimeException('Выберите решение.',422);
+        $payment=isset(self::PAYMENT_CHOICES[$source]);
+        $namespace=$payment ? self::PAYMENT_NS : self::NS;
         $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
         $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare(null,null,null);
-        $token=self::token($check);
+        $token=$payment ? self::paymentToken($check) : self::token($check);
         if ($token===null || !hash_equals($token,$submitted))
-            throw new RuntimeException('Суммы или счета изменились. Откройте расхождение заново.',409);
-        $message='Решение сохранено. Принята сумма из '.self::SOURCES[$source].'.';
+            throw new RuntimeException($payment ? 'Данные об оплате изменились. Откройте расхождение заново.'
+                : 'Суммы или счета изменились. Откройте расхождение заново.',409);
+        if ($payment && self::token($check)!==null && !self::current($db,$invoice,$month,$check))
+            throw new RuntimeException('Сначала примите решение по разнице в суммах.',409);
+        $message=$payment ? 'Решение сохранено. '.self::PAYMENT_CHOICES[$source].'.'
+            : 'Решение сохранено. Принята сумма из '.self::SOURCES[$source].'.';
         $key=self::key($invoice,$month);
-        $previous=UpdEvidence::fact($db,self::NS,$key);
+        $previous=UpdEvidence::fact($db,$namespace,$key);
         if (($previous['token'] ?? null)===$token) {
             if ($previous['source']===$source) return compact('message');
-            throw new RuntimeException('По этим суммам уже принято решение. Обновите список.',409);
+            throw new RuntimeException('По этому вопросу уже принято решение. Обновите список.',409);
         }
         $row=UpdRegister::row($db,$invoice,$month);
         if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']))
             throw new RuntimeException('Решение недоступно для этого счёта.',409);
-        $record=['token'=>$token,'source'=>$source,'amount'=>$check[$source==='erp' ? 'calculated' : 'billed'],
+        $record=['token'=>$token,'source'=>$source,'amount'=>$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'],
             'erp'=>$check['calculated'],'onec'=>$check['billed'],'received'=>$check['received'],
             'invoice_id'=>$id,'contract_id'=>(int)$invoice['contract_id'],'month'=>$month,'actor_id'=>(int)$actor['id'],
             'created_at'=>(new \DateTimeImmutable())->format(DATE_ATOM)];
         $json=Importer::json($record);
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
-            ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([self::NS,$key,$json,$json]);
+            ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([$namespace,$key,$json,$json]);
         Audit::record(self::SAVE,'contract',$record['contract_id'],$previous ?: null,$record);
         return compact('message');
     }
