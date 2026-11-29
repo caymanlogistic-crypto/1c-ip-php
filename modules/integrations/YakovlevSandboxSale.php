@@ -10,14 +10,15 @@ final class YakovlevSandboxSale
         'СчетНаОплатуПокупателю_Key','Комментарий',
     ];
 
-    public static function build(array $invoice,array $sample,string $item,string $id,string $today): array
+    public static function build(array $invoice,array $sample,string $item,string $id,string $today,bool $rental=false): array
     {
-        $line = $invoice['Товары'][0]??[];
-        $samples = array_values(array_filter($sample['Услуги']??[],
+        $lines = $invoice['Товары']??[];
+        $samples = $rental ? ($sample['Услуги']??[]) : array_values(array_filter($sample['Услуги']??[],
             static fn(array $row): bool=>($row['Номенклатура_Key']??null)===$item));
-        if (count($invoice['Товары']??[])!==1 || ($line['Номенклатура']??null)!==$item
+        if (!$lines || (!$rental && (count($lines)!==1 || ($lines[0]['Номенклатура']??null)!==$item))
             || ($invoice['Организация_Key']??null)!==OnecMapping::ORGANIZATION
-            || ($invoice['СуммаВключаетНДС']??null)!==true || ($line['СтавкаНДС']??null)!=='НДС22'
+            || ($invoice['СуммаВключаетНДС']??null)=== $rental
+            || !is_bool($invoice['СуммаВключаетНДС']??null)
             || ($sample['Организация_Key']??null)!==$invoice['Организация_Key']
             || ($sample['ВалютаДокумента_Key']??null)!==($invoice['ВалютаДокумента_Key']??null)
             || ($sample['ВидОперации']??null)!=='Услуги' || ($sample['Posted']??null)!==true
@@ -31,7 +32,7 @@ final class YakovlevSandboxSale
             'ВидОперации'=>'Услуги',
             'СчетНаОплатуПокупателю_Key'=>OnecMapping::guid($invoice['Ref_Key']),
             'Комментарий'=>$invoice['Комментарий'],
-            'СуммаВключаетНДС'=>true,
+            'СуммаВключаетНДС'=>!$rental,
             'СуммаДокумента'=>new OnecNumber((string)$invoice['СуммаДокумента']),
             'КурсВзаиморасчетов'=>new OnecNumber('1'),
             'КратностьВзаиморасчетов'=>new OnecNumber('1'),
@@ -43,18 +44,24 @@ final class YakovlevSandboxSale
         foreach (['СчетУчетаРасчетовСКонтрагентом_Key','СчетУчетаРасчетовПоАвансам_Key'] as $field) {
             $body[$field] = OnecMapping::guid($sample[$field]??null);
         }
-        $service = [
-            'LineNumber'=>'1','Номенклатура_Key'=>$item,'Содержание'=>$line['Содержание'],
-            'СтавкаНДС'=>$line['СтавкаНДС'],'СчетНаОплатуПокупателю_Key'=>$invoice['Ref_Key'],
-            'Субконто_Type'=>$samples[0]['Субконто_Type'],
-        ];
-        foreach (['СчетДоходов_Key','СчетРасходов_Key','Субконто','СчетУчетаНДСПоРеализации_Key'] as $field) {
-            $service[$field] = OnecMapping::guid($samples[0][$field]??null);
+        $body['Услуги'] = [];
+        foreach ($lines as $index=>$line) {
+            if (($line['СтавкаНДС']??null)!==($rental?'НДС5':'НДС22')) {
+                throw new \RuntimeException('ONEC_SANDBOX_SALE_ACCOUNTING_TEMPLATE');
+            }
+            $service = [
+                'LineNumber'=>(string)($index+1),'Номенклатура_Key'=>OnecMapping::guid($line['Номенклатура']),
+                'Содержание'=>$line['Содержание'],'СтавкаНДС'=>$line['СтавкаНДС'],
+                'СчетНаОплатуПокупателю_Key'=>$invoice['Ref_Key'],'Субконто_Type'=>$samples[0]['Субконто_Type'],
+            ];
+            foreach (['СчетДоходов_Key','СчетРасходов_Key','Субконто','СчетУчетаНДСПоРеализации_Key'] as $field) {
+                $service[$field] = OnecMapping::guid($samples[0][$field]??null);
+            }
+            foreach (['Количество','Цена','Сумма','СуммаНДС'] as $field) {
+                $service[$field] = new OnecNumber((string)$line[$field]);
+            }
+            $body['Услуги'][] = $service;
         }
-        foreach (['Количество','Цена','Сумма','СуммаНДС'] as $field) {
-            $service[$field] = new OnecNumber((string)$line[$field]);
-        }
-        $body['Услуги'] = [$service];
         return $body;
     }
 
@@ -62,6 +69,13 @@ final class YakovlevSandboxSale
     {
         $line = $row['Услуги'][0]??[];
         $invoice = $run['records']['invoice']??[];
+        $matchesLines = isset($run['reference'])
+            ? ($row['СуммаВключаетНДС']??null)===false && YakovlevRentalExample::lines($row['Услуги']??[])
+                ===array_map(static fn(array $line): array=>array_diff_key($line,['unit'=>true]),$invoice['lines']??[])
+            : count($row['Услуги']??[])===1 && ($line['Номенклатура_Key']??null)===$item
+                && ($line['СтавкаНДС']??null)==='НДС22'
+                && bccomp((string)($line['Сумма']??'0'),$invoice['gross']??'0',2)===0
+                && bccomp((string)($line['СуммаНДС']??'0'),$invoice['vat']??'0',2)===0;
         return trim($row['Number']??'')!=='' && is_bool($row['Posted']??null)
             && ($row['DeletionMark']??null)===false && ($row['ВидОперации']??null)==='Услуги'
             && ($row['Организация_Key']??null)===OnecMapping::ORGANIZATION
@@ -69,10 +83,7 @@ final class YakovlevSandboxSale
             && ($row['Контрагент_Key']??null)===($run['records']['party']['id']??null)
             && ($row['ДоговорКонтрагента_Key']??null)===($run['contract']['id']??null)
             && ($row['Комментарий']??null)==='Тест ERP '.$run['id']
-            && count($row['Услуги']??[])===1 && ($line['Номенклатура_Key']??null)===$item
-            && ($line['СтавкаНДС']??null)==='НДС22'
-            && bccomp((string)($row['СуммаДокумента']??'0'),$invoice['gross']??'0',2)===0
-            && bccomp((string)($line['Сумма']??'0'),$invoice['gross']??'0',2)===0
-            && bccomp((string)($line['СуммаНДС']??'0'),$invoice['vat']??'0',2)===0;
+            && $matchesLines
+            && bccomp((string)($row['СуммаДокумента']??'0'),$invoice['gross']??'0',2)===0;
     }
 }
