@@ -10,7 +10,7 @@ final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
-    private const FILTERS=['all'=>'Все','figures'=>'Расхождения','review'=>'На сверке','resolved'=>'Решены',
+    private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','resolved'=>'Решены',
         'ready'=>'К подготовке','prepared'=>'Подготовлены','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -168,16 +168,9 @@ final class UpdCard
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
             profile:'rental-amount-comparison',horizontalScroll:true);
-        $reconciliation=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query([
-            'first'=>$month,'last'=>$month,
-        ]);
-        $reconciliation='<a class="btn btn-secondary" href="'.View::e($reconciliation).'">Помесячная сверка</a>';
-        $toolbar='<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
-            .PremisesActsCard::hidden('flag',$filter)
-            .'<div class="inline-actions"><a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">К графику</a>'
-            .'<label for="upd-month">Месяц начислений</label>'
-            .'<input class="toolbar-select" type="month" name="month" id="upd-month" value="'.View::e($month).'" required>'
-            .'<button class="btn btn-secondary" type="submit">Показать УПД</button>'.$reconciliation.'</div></form>';
+        $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="toolbar-right">'
+            .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
+            .'Вернуться к графику</a></div></div>';
         $actions='';
         if ($ready) {
             $actions='<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
@@ -213,29 +206,31 @@ final class UpdCard
         $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare($review['charge'],null,null);
         if ($amount) return self::amountDetail($db,$invoice,$row,$check,$month,$filter);
         $source=$row['original']['record'] ?? [];
-        $body='<div class="demo-row">'.RentalUI::button('Счёт № '.$invoice['number'],'/rental/invoice?id='.$id)
-            .self::contract($invoice).self::service($row,$month).'</div>';
-        $fields=[['Арендатор',$invoice['party_name']],['Месяц начислений',$month],['Состояние',$row['status']],
-            ['Расчёт ERP',self::moneyText($check['calculated'])],
+        $body='<div class="registry-ui-form-sections registry-ui-form-sections--compact">';
+        if (isset($row['question'])) $body.=RentalUI::alert('Требуется решение бухгалтера',$row['question'],'warning');
+        $contract=RentalUI::pairs([['Арендатор',$invoice['party_name']],['Месяц начислений',MonthlyRentReconciliationPage::monthLabel($month)]])
+            .'<div class="demo-row">'.self::contract($invoice).self::service($row,$month).'</div>';
+        $body.=RentalUI::reviewSection('Договор',$contract);
+        $sums=[['Расчёт ERP',self::moneyText($check['calculated'])],
             ['Выставлено в 1С',self::moneyText($check['billed'])],
             ['Получено в 1С',self::moneyText($check['received'])],
-            ['Всего по счёту ERP',Controller::money($invoice['amount'])],['Учтено по счёту ERP',Controller::money($invoice['paid'])],
-            ['Сумма УПД',$row['amount']===null ? '—' : Controller::money($row['amount'])],
+            ['Всего по счёту ERP',Controller::money($invoice['amount'])],['Учтено по счёту ERP',Controller::money($invoice['paid'])]];
+        $fields=[['Сумма УПД',$row['amount']===null ? '—' : Controller::money($row['amount'])],
             ['Основание',$row['reference'] ?? '—'],['Дата УПД',Documents::dateText($row['date'] ?? substr($source['record_date'] ?? '',0,10))]];
         if ($check['matched'] && empty($check['bank_confirmed'])) {
-            $fields[]=['Поступления','Итоги совпали. Полную оплату нужно подтвердить по банковским документам 1С.'];
+            $sums[]=['Поступления','Итоги совпали. Полную оплату нужно подтвердить по банковским документам 1С.'];
         }
-        if ($review['invoice_month'] !== null) $fields[]=['Строки счёта за месяц',Controller::money($review['invoice_month'])];
-        if ($review['note'] !== null && $review['note']!==($row['question'] ?? null)) $fields[]=['Сверка расчёта',$review['note']];
+        if ($review['invoice_month'] !== null) $sums[]=['Строки счёта за месяц',Controller::money($review['invoice_month'])];
+        if ($review['note'] !== null && $review['note']!==($row['question'] ?? null)) $sums[]=['Сверка расчёта',$review['note']];
         if (isset($row['payment_question'])) {
-            $fields[]=['По распределениям',Controller::money($row['allocated_paid'])];
-            if ($row['payment_question']!==($row['question'] ?? null)) $fields[]=['Сверка оплаты',$row['payment_question']];
+            $sums[]=['По распределениям',Controller::money($row['allocated_paid'])];
+            if ($row['payment_question']!==($row['question'] ?? null)) $sums[]=['Сверка оплаты',$row['payment_question']];
         }
         if (isset($row['date_rule'])) $fields[]=['Правило даты',$row['date_rule']];
         if (isset($row['calendar'])) $fields[]=['Рабочий календарь',$row['calendar']];
         if (isset($row['payment'])) {
-            $fields[]=['Поступление № '.$row['payment']['payment_id'],$row['payment']['reference']];
-            $fields[]=['Проведение по выписке',self::timestamp($row['payment']['posted_at'])];
+            $sums[]=['Поступление № '.$row['payment']['payment_id'],$row['payment']['reference']];
+            $sums[]=['Проведение по выписке',self::timestamp($row['payment']['posted_at'])];
         }
         if (isset($row['before'])) $fields[]=['Учётное время УПД','Ранее '.self::timestamp($row['before']).'. Точное время не назначено.'];
         if (isset($row['balance'])) {
@@ -253,21 +248,24 @@ final class UpdCard
             if ($row['local_draft_exists']) $fields[]=['История','По тому же основанию ранее сохранён локальный проект.'];
         }
         if (isset($row['created_at'])) $fields[]=['Проект сохранён',self::timestamp($row['created_at'])];
-        $body.=RentalUI::pairs($fields);
+        $body.=RentalUI::reviewSection('Сверка сумм',RentalUI::pairs($sums)
+            .'<div class="demo-row">'.RentalUI::button('Счёт № '.$invoice['number'],'/rental/invoice?id='.$id).'</div>');
         if (($check['count'] ?? 0)>1) {
             $bills=[];
             foreach ($check['bills'] as $bill) $bills[]=[View::e($bill['number']),self::money($bill['amount']),self::money($bill['paid_from_1c'])];
-            $body.=Controller::table(['Счета по договору','Выставлено за месяц','Получено за месяц'],$bills);
+            $body.=RentalUI::reviewSection('Счета по договору','<div class="registry-ui-review-terms">'
+                .Controller::table(['Счёт','Выставлено за месяц','Получено за месяц'],$bills,['flex','money','money']).'</div>');
         }
-        if (isset($row['question'])) $body.=RentalUI::alert('Требуется решение бухгалтера',$row['question'],'warning');
+        $body.=RentalUI::reviewSection('Данные УПД',RentalUI::pairs($fields),$row['status']);
         $lines=[];
         foreach ($row['lines'] ?? $row['original']['lines'] ?? [] as $line) $lines[]=[
             View::e($line['description']),self::money($line['net'] ?? null),self::money($line['tax'] ?? null),
             self::money($line['gross'] ?? $line['amount'] ?? null),
         ];
-        if ($lines) $body.=Controller::table(['Строка','Без НДС','НДС','Сумма'],$lines);
-        $back='<a class="btn btn-secondary" href="'.View::e(self::route($month,filter:$filter)).'">К списку за месяц</a>';
-        return RentalUI::modal('Основание УПД',$body,$back,DocumentSchedulePage::MENU_KEY);
+        if ($lines) $body.=RentalUI::reviewSection('Строки УПД','<div class="registry-ui-review-terms">'
+            .Controller::table(['Строка','Без НДС','НДС','Сумма'],$lines,['flex','money','money','money']).'</div>');
+        return RentalUI::modal('Основание УПД',$body.'</div>',active:DocumentSchedulePage::MENU_KEY,
+            wide:true,closeLabel:'К списку за месяц',returnUrl:self::route($month,filter:$filter));
     }
 
     private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string
@@ -348,7 +346,7 @@ final class UpdCard
 
     private static function contract(array $invoice): string
     {
-        return RentalUI::button($invoice['contract_number'],'/rental/contract?id='.$invoice['contract_id']);
+        return RentalUI::button('Договор № '.$invoice['contract_number'],'/rental/contract?id='.$invoice['contract_id']);
     }
 
     private static function service(array $row,string $month): string

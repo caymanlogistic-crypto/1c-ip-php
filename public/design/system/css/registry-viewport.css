@@ -24,6 +24,7 @@
 .registry-ui-horizontal-range::-moz-range-thumb{width:40px;height:10px;border:1px solid var(--p-stroke);border-radius:2px;background:linear-gradient(180deg,var(--p-surface),var(--p-canvas));box-shadow:inset 0 1px 0 var(--p-surface)}
 .registry-ui-horizontal-range:hover::-webkit-slider-thumb{border-color:var(--p-text)}
 .registry-ui-horizontal-range:hover::-moz-range-thumb{border-color:var(--p-text)}
+.registry-ui-toolbar .registry-ui-return-link{text-decoration:none}
 .registry-ui-data :is(th,td).registry-ui-number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-issue-schedule"]{min-width:620px}

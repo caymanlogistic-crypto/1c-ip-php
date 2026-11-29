@@ -206,6 +206,12 @@ try {
         && $fact['onec_comparison']['received']==='10000.00'
         && (int)$fact['actor_id']===(int)Auth::user()['id'],'Saved project must retain both amounts exactly.');
     $expect($row()['status']==='Проект сохранён','Saved project must be visible without a second preparation option.');
+    $_GET=['month'=>$month,'id'=>$invoice,'flag'=>'prepared'];
+    $basis=UpdCard::page();
+    $expect(str_contains($basis,'Строки УПД') && str_contains($basis,'Без НДС')
+        && str_contains($basis,'<th class="registry-ui-number">Сумма</th>'),
+        'The system basis dialog preserves the saved draft lines and their monetary columns.');
+    $_GET=[];
     $db->prepare('UPDATE payments SET amount=5000,version=version+1 WHERE id=?')->execute([$payment]);
     $db->prepare('UPDATE payment_allocations SET amount=5000 WHERE payment_id=? AND invoice_id=?')->execute([$payment,$invoice]);
     $db->prepare('UPDATE invoices SET paid=5000,version=version+1 WHERE id=?')->execute([$invoice]);
