@@ -11,8 +11,7 @@ final class UpdCard
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
     private const DRAFT_ACTION='Выставить УПД и сохранить в черновики';
-    private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','resolved'=>'Решены',
-        'ready'=>'К подготовке','prepared'=>'Подготовлены','excluded'=>'Исключены'];
+    private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
     {
@@ -28,7 +27,6 @@ final class UpdCard
             unset($input['flag'],$input['action']);
             try {
                 $result=Service::command($action,$input);
-                if ($action===UpdRegister::SAVE) $filter='prepared';
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                 if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
@@ -68,9 +66,10 @@ final class UpdCard
     {
         $db=DB::pdo();
         $ready=[];
+        $drafts=[];
         $rows=[];
         $priorityIssues=[];
-        $counts=array_fill_keys(array_keys(self::FILTERS),0);
+        $counts=array_fill_keys([...array_keys(self::FILTERS),'resolved','ready','prepared'],0);
         $matched=[];
         $rentAmounts=[];
         $onec=UpdOnecCheck::load($db,$month);
@@ -103,6 +102,8 @@ final class UpdCard
             $visible=$filter==='all' || $filter===$group;
             if ($canPrepare) {
                 $ready[]=['invoice'=>$invoice,'token'=>$row['token'],'amount'=>$row['amount']];
+            } elseif (!empty($row['draft'])) {
+                $drafts[]=['invoice'=>$invoice,'amount'=>$row['amount']];
             }
             $statusLabel=match ($status) {
                 'Нужна сверка'=>'На сверке',
@@ -170,7 +171,7 @@ final class UpdCard
                 '_attrs'=>'data-upd-group="figures" data-upd-position="'.$counts['all'].'"'
                     .(in_array($filter,['all','figures'],true)?'':' hidden')];
         }
-        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready);
+        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready,$drafts);
         $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
@@ -178,12 +179,8 @@ final class UpdCard
         $draftAction='';
         if ($counts['all']>0 && $counts['figures']===0 && UpdAmountDecision::canDecide()) {
             $preview=self::route($month,filter:$filter).'&view=prepare';
-            $draftAction=$ready
-                ? '<a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
-                    .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a>'
-                : '<button class="btn btn-success-solid" type="button" disabled aria-describedby="upd-draft-unavailable">'
-                    .self::DRAFT_ACTION.'</button><span id="upd-draft-unavailable" class="registry-ui-reason">Нет УПД, готовых к сохранению</span>';
-            $draftAction='<div class="inline-actions">'.$draftAction.'</div>';
+            $draftAction='<div class="inline-actions"><a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
+                .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a></div>';
         }
         $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary">'.$draftAction.'<div class="toolbar-right">'
             .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
@@ -200,33 +197,40 @@ final class UpdCard
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
 
-    private static function draftPreview(string $month,string $filter,int $issues,array $ready): string
+    private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts): string
     {
-        $body='';
         $actions='';
-        if ($issues>0 || !$ready) {
-            $message=$issues>0 ? 'В списке снова есть открытые расхождения.' : 'Нет УПД, готовых к сохранению.';
-            $body=RentalUI::alert($message,'','warning');
+        if ($issues>0) {
+            $body=RentalUI::alert('В списке снова есть открытые расхождения.','','warning');
         } else {
             $limit=UpdRegister::MAX_DRAFTS;
-            $form='<form id="'.self::FORM.'" method="post" action="'.self::ROUTE.'" data-upd-draft-limit="'.$limit.'">';
-            foreach (['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'confirmed'=>'1',
-                'command_key'=>bin2hex(random_bytes(16))] as $name=>$value) {
-                $form.=PremisesActsCard::hidden($name,$value);
-            }
             $rows=[];
             $checked=count($ready)<=$limit;
             foreach ($ready as ['invoice'=>$invoice,'token'=>$token,'amount'=>$amount]) {
                 $choice='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$invoice['id'].']" value="'
                     .View::e($token).'"'.($checked?' checked':'').'> '.View::e($invoice['number']).'</label>';
-                $rows[]=[$choice,View::e($invoice['party_name']),self::money($amount)];
+                $rows[]=[$choice,View::e($invoice['party_name']),self::money($amount),'Готов к сохранению'];
             }
-            $help=$checked ? 'Снимите отметку со счетов, которые хотите отложить.' : 'Выберите до '.$limit.' счетов.';
-            $body=$form.'<p class="registry-ui-modal-help">'.$help.' Документы сохранятся в черновики ERP.</p>'
-                .'<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД'],$rows,
-                    ['text','flex','money'],inferRowLinks:false,profile:'rental-upd-drafts').'</div></form>';
-            $actions='<button class="btn btn-success-solid" type="submit" form="'.self::FORM.'" data-upd-draft-save'
-                .($checked?'':' disabled').'>Сохранить в черновики</button>';
+            foreach ($drafts as ['invoice'=>$invoice,'amount'=>$amount]) {
+                $rows[]=[View::e($invoice['number']),View::e($invoice['party_name']),self::money($amount),'Черновик ERP'];
+            }
+            $queue=$rows
+                ? '<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД','Статус'],$rows,
+                    ['text','flex','money','text'],inferRowLinks:false,profile:'rental-upd-drafts').'</div>'
+                : '<p class="registry-ui-modal-help">Очередь пуста.</p>';
+            if ($ready) {
+                $form='<form id="'.self::FORM.'" method="post" action="'.self::ROUTE.'" data-upd-draft-limit="'.$limit.'">';
+                foreach (['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'confirmed'=>'1',
+                    'command_key'=>bin2hex(random_bytes(16))] as $name=>$value) {
+                    $form.=PremisesActsCard::hidden($name,$value);
+                }
+                $help=$checked ? 'Снимите отметку со счетов, которые хотите отложить.' : 'Выберите до '.$limit.' счетов.';
+                $queue=$form.'<p class="registry-ui-modal-help">'.$help.'</p>'.$queue.'</form>';
+                $actions='<button class="btn btn-success-solid" type="submit" form="'.self::FORM.'" data-upd-draft-save'
+                    .($checked?'':' disabled').'>Сохранить в черновики</button>';
+            }
+            $body=RentalUI::reviewSection('Очередь на отправку',$queue)
+                .RentalUI::reviewSection('Отправлено','<p class="registry-ui-modal-help">Здесь появятся отправленные УПД.</p>');
         }
         return RentalUI::modal(self::DRAFT_ACTION,$body,$actions,DocumentSchedulePage::MENU_KEY,extractForms:false,
             closeLabel:$actions ? 'Отмена' : 'Закрыть',returnUrl:self::route($month,filter:$filter));
