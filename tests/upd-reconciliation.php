@@ -13,7 +13,12 @@ if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$d
 $profile=$db->query("SELECT u.id,u.auth_version FROM users u JOIN role_profiles p ON p.role_id=u.role
     WHERE p.kind='accountant' AND u.active=1 ORDER BY u.id LIMIT 1")->fetch();
 if (!$profile) throw new RuntimeException('Accountant test role is required.');
-$_SESSION=['user_id'=>$profile['id'],'auth_version'=>$profile['auth_version']];
+$admin=$db->query("SELECT id AS user_id,auth_version FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1")->fetch();
+$manager=$db->query("SELECT u.id AS user_id,u.auth_version FROM users u JOIN role_profiles p ON p.role_id=u.role
+    WHERE p.kind='manager' AND u.active=1 ORDER BY u.id LIMIT 1")->fetch();
+if (!$admin || !$manager) throw new RuntimeException('Administrator and manager test roles are required.');
+$accountant=['user_id'=>$profile['id'],'auth_version'=>$profile['auth_version']];
+$_SESSION=$accountant;
 $expect=static function(bool $valid,string $reason): void {
     if (!$valid) throw new RuntimeException($reason);
 };
@@ -77,7 +82,11 @@ try {
         'month'=>$month,'id'=>$invoice,'context'=>'basis','source'=>$source,'token'=>$token,'command_key'=>$key,
     ]);
     $token=$basisToken();
+    $_SESSION=$admin;
     $resolveBasis('skip',$token,bin2hex(random_bytes(16)));
+    $expect(UpdAmountDecision::basisDecision($db,$row()['invoice'],$month,$token)['actor_role']==='admin',
+        'An administrator can save a missing-basis decision under their own role.');
+    $_SESSION=$accountant;
     $_GET=['month'=>$month,'flag'=>'resolved'];
     $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip a missing basis moves it to resolved.');
     $db->prepare('UPDATE invoices SET version=version+1 WHERE id=?')->execute([$invoice]);
@@ -153,10 +162,14 @@ try {
     $paymentToken=UpdAmountDecision::paymentToken($compare());
     $expect($paymentToken!==null,'A linked invoice with confirmed zero bank receipts needs a decision.');
     $noIssueKey=bin2hex(random_bytes(16));
+    $_SESSION=$admin;
     $decide('skip',$paymentToken,$noIssueKey);
     $decide('skip',$paymentToken,$noIssueKey);
-    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)['source']==='skip',
-        'The decision to skip is saved for the contract and month.');
+    $paymentDecision=UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true);
+    $expect($paymentDecision['source']==='skip' && $paymentDecision['actor_id']===(int)$admin['user_id']
+        && $paymentDecision['actor_role']==='admin',
+        'An administrator can close a no-payment issue, with the author recorded.');
+    $_SESSION=$accountant;
     $_GET=['month'=>$month,'flag'=>'resolved'];
     $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip closes the question.');
     $_GET=[];
@@ -210,27 +223,29 @@ try {
     $token=UpdAmountDecision::token($comparison);
     $expect($comparison['calculated']==='11000.00' && $comparison['billed']==='10000.00' && $token!==null,
         'Linked 1C invoice differs from the ERP charge.');
-    $admin=$db->query("SELECT id,auth_version FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1")->fetch();
-    $expect((bool)$admin,'Admin test role is required.');
     try {
-        $_SESSION=['user_id'=>$admin['id'],'auth_version'=>$admin['auth_version']];
+        $_SESSION=$manager;
         $decide('onec',$token,bin2hex(random_bytes(16)));
-        throw new LogicException('Administrator saved a decision reserved for an accountant.');
+        throw new LogicException('Manager saved a decision reserved for financial operators.');
     } catch (RuntimeException $error) {
-        $expect($error->getCode()===403,'Only the accountant can choose an amount.');
+        $expect($error->getCode()===403,'Managers must not choose an amount.');
     } finally {
-        $_SESSION=['user_id'=>$profile['id'],'auth_version'=>$profile['auth_version']];
+        $_SESSION=$accountant;
     }
     $decisionKey=bin2hex(random_bytes(16));
+    $_SESSION=$admin;
     $decide('onec',$token,$decisionKey);
     $decide('onec',$token,$decisionKey);
+    $_SESSION=$accountant;
     $decide('onec',$token,bin2hex(random_bytes(16)));
     $audit=$db->prepare('SELECT COUNT(*) FROM audit_log WHERE action=? AND entity_type=\'contract\' AND entity_id=?');
     $audit->execute([UpdAmountDecision::SAVE,$contract]);
     $expect((int)$audit->fetchColumn()===6,'Repeated decisions must not duplicate the audit entry.');
     $current=static fn(array $check): array=>UpdAmountDecision::current($db,['contract_id'=>$contract],$month,$check);
-    $expect($current($compare())['amount']==='10000.00' && $compare()===$comparison,
-        'Choose the 1C amount without editing the original ledger or receipts.');
+    $amountDecision=$current($compare());
+    $expect($amountDecision['amount']==='10000.00' && $amountDecision['actor_id']===(int)$admin['user_id']
+        && $amountDecision['actor_role']==='admin' && $compare()===$comparison,
+        'The administrator can choose the 1C amount without editing the ledger or receipts.');
     $_GET=['month'=>$month,'flag'=>'figures'];
     $listed=array_filter(explode('</tr>',UpdCard::page()),static fn(string $row): bool=>
         str_contains($row,'/rental/upd?month='.$month.'&amp;id='.$invoice.'&amp;flag=figures'));

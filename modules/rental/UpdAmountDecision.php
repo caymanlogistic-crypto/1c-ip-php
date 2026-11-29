@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Audit,Auth};
+use App\{Audit,Auth,PagePolicy};
 use PDO;
 use RuntimeException;
 
@@ -19,7 +19,13 @@ final class UpdAmountDecision
     public static function requireAccess(): void
     {
         RegularInvoice::requireAccess(2);
-        if (Auth::user()['role']!=='accountant') throw new RuntimeException('Решение принимает бухгалтер.',403);
+    }
+
+    public static function canDecide(): bool
+    {
+        $user=Auth::user();
+        return $user!==null && in_array($user['role'],['accountant','admin'],true)
+            && PagePolicy::level(PagePolicy::commandPage(self::SAVE),$user)>=2;
     }
 
     public static function token(array $check): ?string
@@ -120,6 +126,7 @@ final class UpdAmountDecision
         $record=['token'=>$token,'source'=>$source,'amount'=>$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'],
             'erp'=>$check['calculated'],'onec'=>$check['billed'],'received'=>$check['received'],
             'invoice_id'=>$id,'contract_id'=>(int)$invoice['contract_id'],'month'=>$month,'actor_id'=>(int)$actor['id'],
+            'actor_role'=>$actor['role'],
             'created_at'=>(new \DateTimeImmutable())->format(DATE_ATOM)];
         $json=Importer::json($record);
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
