@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Integrations;
 
-/** CLI cabinet traffic stays on the host-resolved, scoped HTTPS routes. */
+/** Cabinet traffic stays on the host-resolved, scoped HTTPS routes. */
 final class CabinetNetwork
 {
     private const HOSTS = [
@@ -18,6 +18,19 @@ final class CabinetNetwork
         $host = strtolower($host);
         $provider = self::HOSTS[$host]??null;
         if ($provider===null || !isset(CabinetSyncAdmission::configured()[$provider])) return [];
+        return self::pinnedOptions($host);
+    }
+
+    public static function yakovlevDiadocOptions(string $host): array
+    {
+        if (!in_array($host,['identity.kontur.ru','diadoc-api.kontur.ru'],true)) {
+            throw new \RuntimeException('CABINET_NETWORK_UNAVAILABLE');
+        }
+        return self::pinnedOptions($host);
+    }
+
+    private static function pinnedOptions(string $host): array
+    {
         $path = Config::root().'/.local/cabinet-network.json';
         if (is_link($path)||!is_file($path)||filesize($path)>4096) throw new \RuntimeException('CABINET_NETWORK_UNAVAILABLE');
         $map = json_decode(file_get_contents($path),true,16,JSON_THROW_ON_ERROR);

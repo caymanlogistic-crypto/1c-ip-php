@@ -38,6 +38,29 @@ final class YakovlevSandboxRun
         }
     }
 
+    public static function hasRentalUpd(?array $run): bool
+    {
+        return isset($run['reference']['rent'],$run['records']['upd']) && !isset($run['pending']);
+    }
+
+    public function draftUpd(string $id,int $revision): array
+    {
+        $handle = fopen($this->file.'.lock','c');
+        if (!$handle || !flock($handle,LOCK_EX)) throw new \RuntimeException('ONEC_SANDBOX_LOCK');
+        try {
+            $run = $this->load();
+            if ($id!==$run['id'] || $revision!==$run['revision']) {
+                throw new \RuntimeException('Прогон изменился. Проверьте текущий УПД и подтвердите сохранение снова.',409);
+            }
+            if (!self::hasRentalUpd($run)) {
+                throw new \RuntimeException('Сначала оформите УПД аренды в демобазе 1С.',409);
+            }
+            return YakovlevReferenceDocuments::upd($run);
+        } finally {
+            fclose($handle);
+        }
+    }
+
     public function apply(string $group,bool $add,string $id,int $revision): array
     {
         if (!in_array($group,self::GROUPS,true) || (in_array($group,['sale','upd'],true) && $this->client->saleSample===null)) {

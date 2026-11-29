@@ -85,10 +85,10 @@ final class YakovlevDiadocApi
     public static function describe(RuntimeException $error): string
     {
         return match ($error->getMessage()) {
-            'DIADOC_LOCAL_AUTH','DIADOC_LOCAL_HTTP_401' => 'Контур не подтвердил вход по локальному профилю API.',
+            'DIADOC_LOCAL_AUTH','DIADOC_LOCAL_HTTP_401' => 'Контур не подтвердил вход по профилю API.',
             'DIADOC_LOCAL_SELLER' => 'В API не найден рабочий ящик ИП Яковлева для этой учётной записи.',
             'DIADOC_LOCAL_BUYER' => 'Диадок не подтвердил один ящик ООО «ПЛАНЭКС» с заданным ИНН, КПП и ID ЭДО.',
-            'DIADOC_LOCAL_XML','DIADOC_LOCAL_XML_BOXES' => 'Выберите XML титула продавца УПД 5.03 от ИП Яковлева для ООО «ПЛАНЭКС».',
+            'DIADOC_LOCAL_XML','DIADOC_LOCAL_XML_BOXES' => 'XML УПД из прогона не соответствует формату или ящикам ИП Яковлева и ООО «ПЛАНЭКС».',
             'DIADOC_LOCAL_DRAFT_CHANGED' => 'Для этого номера и даты уже использован другой XML. Сверьте черновик в Диадоке.',
             'DIADOC_LOCAL_DRAFT_STALE' => 'Указанный черновик изменился или не принадлежит этому прогону.',
             'DIADOC_LOCAL_INVITE_STALE' => 'Диадок не подтвердил, что исходящее приглашение этого прогона ещё ожидает ответа.',
@@ -97,6 +97,7 @@ final class YakovlevDiadocApi
             'DIADOC_LOCAL_HTTP_403' => 'Учётной записи не хватает прав в ящике Диадока.',
             'DIADOC_LOCAL_HTTP_409' => 'Диадок сообщил о конфликте. Сверьте состояние обмена.',
             'DIADOC_LOCAL_HTTP_429' => 'Диадок ограничил частоту запросов. Проверьте статус позже.',
+            'DIADOC_LOCAL_ROUTE' => 'Сервер ERP не смог подключиться к API Диадока.',
             'DIADOC_LOCAL_NETWORK','DIADOC_LOCAL_RECEIPT' => 'Диадок не подтвердил результат. Проверьте сохранённый статус операции.',
             'DIADOC_LOCAL_BUSY' => 'Другая операция Диадока ещё выполняется.',
             default => 'Проверка Диадока завершилась ошибкой.',
@@ -268,7 +269,7 @@ final class YakovlevDiadocApi
         if ($receipt['sha256']!==$digest) throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
         if (isset($receipt['message'])) return $receipt;
         $externalOperation = isset($receipt['generation']) ? hash('sha256',$operation.':'.$receipt['generation']) : $operation;
-        $receipt['status'] = 'Сохранение пока не подтверждено. Для сверки выберите тот же XML';
+        $receipt['status'] = 'Сохранение пока не подтверждено. Повторите сохранение для того же УПД';
         $state['drafts'][$operation] = $receipt;
         $state['last_draft'] = $operation;
         $this->save($state);
@@ -421,13 +422,20 @@ final class YakovlevDiadocApi
         $handle = curl_init($url);
         $bytes = '';
         $options = [CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPHEADER=>$headers,CURLOPT_CONNECTTIMEOUT=>8,
-            CURLOPT_TIMEOUT=>30,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,
+            CURLOPT_TIMEOUT=>30,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_PROXY=>'',
             CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
             CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes): int {
                 if (strlen($bytes)+strlen($data)>4194304) return 0;
                 $bytes .= $data;
                 return strlen($data);
             }];
+        if (getenv('APP_STAND')==='ui') {
+            try {
+                $options += CabinetNetwork::yakovlevDiadocOptions((string)parse_url($url,PHP_URL_HOST));
+            } catch (\RuntimeException | \JsonException) {
+                throw new RuntimeException('DIADOC_LOCAL_ROUTE');
+            }
+        }
         if ($body!==null) $options[CURLOPT_POSTFIELDS] = $body;
         if ($ca = Support::caFile()) $options[CURLOPT_CAINFO] = $ca;
         curl_setopt_array($handle,$options);
