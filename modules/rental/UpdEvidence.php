@@ -38,7 +38,8 @@ final class UpdEvidence
             WHERE $identity AND kind='invoice' AND present=1 AND deleted=0 AND folder=0");
         $q->execute($sourceId ? [$sourceId] : [$key,\Modules\Integrations\OnecMapping::COLLECTIONS['invoice']]);
         $source=$q->fetch();
-        if (!$source || $source['number']!==$invoice['number'] || substr((string)$source['record_date'],0,10)!==$invoice['issued']
+        if (!$source) return ['question'=>'Нужна сохранённая проверка уже выставленных УПД в 1С по этому счёту.'];
+        if ($source['number']!==$invoice['number'] || substr((string)$source['record_date'],0,10)!==$invoice['issued']
             || self::money($source['amount'])!==self::money($invoice['amount']))
             return ['question'=>'Сверьте закреплённый счёт 1С с номером, датой и суммой счёта.'];
         $q=$db->prepare("SELECT r.id,r.number,r.record_date,r.amount,r.source_key,r.collection,l.position,l.description,

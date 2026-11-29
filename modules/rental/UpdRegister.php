@@ -174,6 +174,7 @@ final class UpdRegister
         if (($input['confirmed'] ?? '')!=='1' || !is_array($choices) || !$choices || count($choices)>100)
             throw new RuntimeException('Выберите до 100 счетов и подтвердите сохранение проектов.',422);
         $saved=0;
+        $onec=null;
         foreach ($choices as $id=>$token) {
             if (!ctype_digit((string)$id) || (int)$id<1 || !is_string($token) || !preg_match('/^[0-9a-f]{64}$/D',$token))
                 throw new RuntimeException('Обновите предпросмотр УПД.',422);
@@ -183,6 +184,13 @@ final class UpdRegister
             if (!empty($row['draft']) && hash_equals($row['token'],$token)) continue;
             if (!isset($row['token']) || !hash_equals($row['token'],$token))
                 throw new RuntimeException('Основание, версия или покрытие изменились. Обновите список УПД.',409);
+            if ($row['kind']==='rent') {
+                $onec ??= UpdOnecCheck::load($db,$month);
+                $check=$onec[(int)$id] ?? [];
+                if (empty($check['matched']) || empty($check['all_linked']) || empty($check['bank_confirmed']))
+                    throw new RuntimeException('Проверьте расчёт, выставленные счета и поступления за один месяц в 1С.',409);
+                $row['onec_comparison']=array_intersect_key($check,array_flip(['calculated','billed','received','bills']));
+            }
             $key=$id.':'.$month;
             unset($row['invoice'],$row['status']);
             $row['created_at']=(new DateTimeImmutable())->format(DATE_ATOM);

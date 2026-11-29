@@ -35,6 +35,7 @@ final class MonthlyRentReconciliation
     public function capture(array $months, bool $reviewOnly = false): array
     {
         $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Moscow'));
+        if ($this->db->inTransaction()) return $this->collect($months, $now, $reviewOnly);
         $this->db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         $this->db->beginTransaction();
         try {
@@ -208,10 +209,9 @@ final class MonthlyRentReconciliation
     private function settledBills(array &$report,array $invoiceFacts,array $originals,string $today): void
     {
         $targets=[];
-        foreach ($report as $month=>$clients) {
+        foreach ($report as $clients) {
             foreach ($clients as $client) foreach ($client['billed'] as $bill) {
-                $balance=$invoiceFacts[$bill['invoice_id']][$month]['balance'] ?? null;
-                if ($balance!==self::ZERO) $targets[$bill['reference']]=$originals[$bill['reference']];
+                $targets[$bill['reference']]=$originals[$bill['reference']];
             }
         }
         $paid=(new MonthlyBankEvidence($this->db,$this->store))->fullyPaid($targets,$originals,$today);
@@ -222,6 +222,7 @@ final class MonthlyRentReconciliation
                 $bill['paid_from_1c']=$facts['paid_from_1c'] ?? null;
                 $bill['balance']=$facts['balance'] ?? null;
                 $bill['not_allocated']=self::ZERO;
+                $bill['bank_confirmed']=isset($paid[$bill['reference']]);
                 if (!isset($paid[$bill['reference']])) continue;
                 $allocated=$bill['invoice_id'] === null ? self::ZERO : ($facts['allocated'] ?? null);
                 $bill['paid_from_1c']=$bill['amount'];
