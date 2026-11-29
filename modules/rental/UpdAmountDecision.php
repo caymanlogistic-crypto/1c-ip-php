@@ -40,6 +40,7 @@ final class UpdAmountDecision
     {
         if ($check['calculated']===null || bccomp($check['calculated'],'0',2)<=0
             || empty($check['bills']) || self::paymentIssue($check)!=='Нет оплаты') return null;
+        unset($check['party_type']);
         return hash('sha256',Importer::canonicalJson(['no_payment'=>true,'check'=>$check]));
     }
 
@@ -63,7 +64,8 @@ final class UpdAmountDecision
     {
         $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
         if (!$rent || $check['matched'] || $check['mismatch'] || $invoice['status']!=='active'
-            || !empty($row['draft']) || isset($row['original'])) return null;
+            || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён') return null;
+        unset($check['party_type']);
         return hash('sha256',Importer::canonicalJson([
             'invoice'=>array_intersect_key($invoice,array_flip(['id','version','contract_id','amount','paid','issued'])),
             'comparison'=>$check,'question'=>$row['question'] ?? null,
@@ -92,9 +94,10 @@ final class UpdAmountDecision
         $namespace=$basis ? self::BASIS_NS : ($payment ? self::PAYMENT_NS : self::NS);
         $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
         $amounts=[];
-        $row=UpdRegister::row($db,$invoice,$month,$amounts);
+        $archived=UpdOnecCheck::load($db,$month)[$id] ?? null;
+        $row=UpdRegister::row($db,$invoice,$month,$amounts,$archived['party_type'] ?? null);
         $review=$basis ? UpdReconciliation::amounts($db,$invoice,$row,$month,$amounts) : null;
-        $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare($review['charge'] ?? null,null,null);
+        $check=$archived ?? UpdOnecCheck::compare($review['charge'] ?? null,null,null);
         $token=$basis ? self::basisToken($invoice,$row,$check) : ($payment ? self::paymentToken($check) : self::token($check));
         if ($token===null || !hash_equals($token,$submitted))
             throw new RuntimeException(match (true) {
@@ -112,7 +115,7 @@ final class UpdAmountDecision
             if ($previous['source']===$source) return compact('message');
             throw new RuntimeException('По этому вопросу уже принято решение. Обновите список.',409);
         }
-        if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']))
+        if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён')
             throw new RuntimeException('Решение недоступно для этого счёта.',409);
         $record=['token'=>$token,'source'=>$source,'amount'=>$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'],
             'erp'=>$check['calculated'],'onec'=>$check['billed'],'received'=>$check['received'],

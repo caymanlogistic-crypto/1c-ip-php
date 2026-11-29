@@ -167,6 +167,35 @@ try {
     $expect(UpdAmountDecision::paymentToken($compare())===null
         && !UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true),
         'A new payment invalidates the no-payment decision.');
+    $db->exec('SAVEPOINT upd_physical_person');
+    $db->prepare("UPDATE invoices SET payer_snapshot='{}' WHERE id=?")->execute([$invoice]);
+    $archive('parties',$partyRef,'1000-01-01',[
+        'ЮридическоеФизическоеЛицо'=>'ФизическоеЛицо','ИндивидуальныйПредприниматель'=>false,
+    ]);
+    $check=$compare();
+    $typed=UpdRegister::row($db,$row()['invoice'],$month,archivePartyType:$check['party_type']);
+    $expect($check['party_type']==='person' && $check['matched'] && !empty($typed['person_no_upd']) && !isset($typed['token']),
+        'A matched invoice for a verified physical person is excluded even without an ERP payer type.');
+    $_GET=['month'=>$month,'flag'=>'review'];
+    $page=UpdCard::page();
+    $expect(str_contains($page,'Суммы совпали</span><div class="registry-ui-reason">'.UpdRegister::PERSON_NOTICE),
+        'The payer restriction follows the amount status on a separate line.');
+    $_GET=[];
+    try {
+        $save($partial['token'],bin2hex(random_bytes(16)));
+        throw new LogicException('An older preview prepared UPD for a physical person.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'Project saving must also reject excluded payers.');
+    }
+    $db->exec('ROLLBACK TO SAVEPOINT upd_physical_person');
+    $db->exec('SAVEPOINT upd_entrepreneur');
+    $archive('parties',$partyRef,'1000-01-01',[
+        'ЮридическоеФизическоеЛицо'=>'ФизическоеЛицо','ИндивидуальныйПредприниматель'=>true,
+    ]);
+    $check=$compare();
+    $typed=UpdRegister::row($db,$row()['invoice'],$month,archivePartyType:$check['party_type']);
+    $expect($check['party_type']==='entrepreneur' && empty($typed['person_no_upd']), 'An entrepreneur is not an excluded physical person.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_entrepreneur');
     $db->prepare('UPDATE contract_terms SET amount=11000 WHERE contract_id=?')->execute([$contract]);
     $comparison=$compare();
     $token=UpdAmountDecision::token($comparison);

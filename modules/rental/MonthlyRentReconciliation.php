@@ -151,7 +151,7 @@ final class MonthlyRentReconciliation
                     $entry = &$this->entry($report[$month], $contract);
                     $entry['billed'][$archived['source_id']] = ['number'=>$archived['number'],
                         'contract'=>$contract['number'],'amount'=>$amount,'invoice_id'=>$invoiceId,'name'=>$archived['name'],
-                        'reference'=>$archived['reference']];
+                        'reference'=>$archived['reference'],'party_ref'=>$sourceParty];
                     unset($entry);
                 }
             }

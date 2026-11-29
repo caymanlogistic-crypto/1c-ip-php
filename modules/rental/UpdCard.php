@@ -75,9 +75,10 @@ final class UpdCard
         $rentAmounts=[];
         $onec=UpdOnecCheck::load($db,$month);
         foreach (UpdRegister::invoices($db,$month) as $invoice) {
-            $row=UpdRegister::row($db,$invoice,$month,$rentAmounts);
+            $archived=$onec[(int)$invoice['id']] ?? null;
+            $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$archived['party_type'] ?? null);
             $review=UpdReconciliation::amounts($db,$invoice,$row,$month,$rentAmounts);
-            $check=$onec[(int)$invoice['id']] ?? UpdOnecCheck::compare($review['charge'],null,null);
+            $check=$archived ?? UpdOnecCheck::compare($review['charge'],null,null);
             $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
             $canPrepare=isset($row['token']) && empty($row['draft'])
                 && (!$rent || ($check['matched'] && !empty($check['all_linked']) && !empty($check['bank_confirmed'])));
@@ -86,7 +87,7 @@ final class UpdCard
             $group=match ($status) {
                 'Готов к формированию'=>'ready',
                 'Проект сохранён','Имеется УПД 1С'=>'prepared',
-                'Исключён'=>'excluded',
+                'Исключён'=>!empty($row['person_no_upd']) && $check['matched'] ? 'review' : 'excluded',
                 default=>$check['matched'] ? 'review' : 'figures',
             };
             $moneyMismatch=$group==='figures' && $check['mismatch'];
@@ -124,12 +125,13 @@ final class UpdCard
                 : ($group==='prepared' ? ' registry-ui-success' : '')).'">'
                 .View::e(match ($group) {
                     'resolved'=>$issueDecision ? UpdAmountDecision::PAYMENT_CHOICES[$issueDecision['source']] : 'Сумма принята',
-                    'review'=>'На сверке · суммы совпали',
+                    'review'=>!empty($row['person_no_upd']) ? 'Суммы совпали' : 'На сверке · суммы совпали',
                     'figures'=>$moneyMismatch
                         ? (!$amountDecision && UpdAmountDecision::token($check)!==null ? 'Расхождение сумм' : ($paymentIssue ?? 'Расхождение'))
                         : $statusLabel,
                     default=>$statusLabel,
                 }).'</span>';
+            if (!empty($row['person_no_upd'])) $decision.=self::note(UpdRegister::PERSON_NOTICE);
             $action=in_array($group,['figures','resolved'],true)
                 ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch),
                     $group==='resolved' ? 'Решение' : 'Разобрать') : '';
@@ -203,9 +205,10 @@ final class UpdCard
         $db=DB::pdo();
         $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
         $rentAmounts=[];
-        $row=UpdRegister::row($db,$invoice,$month,$rentAmounts);
+        $archived=UpdOnecCheck::load($db,$month)[$id] ?? null;
+        $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$archived['party_type'] ?? null);
         $review=UpdReconciliation::amounts($db,$invoice,$row,$month,$rentAmounts);
-        $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare($review['charge'],null,null);
+        $check=$archived ?? UpdOnecCheck::compare($review['charge'],null,null);
         if ($amount) return self::amountDetail($db,$invoice,$row,$check,$month,$filter);
         $source=$row['original']['record'] ?? [];
         $body='<div class="registry-ui-form-sections registry-ui-form-sections--compact">';
@@ -218,7 +221,7 @@ final class UpdCard
             ['Всего по счёту ERP',Controller::money($invoice['amount'])],['Учтено по счёту ERP',Controller::money($invoice['paid'])]];
         $fields=[['Сумма УПД',$row['amount']===null ? '—' : Controller::money($row['amount'])],
             ['Основание',$row['reference'] ?? '—'],['Дата УПД',Documents::dateText($row['date'] ?? substr($source['record_date'] ?? '',0,10))]];
-        if (isset($row['question']) && $row['question']!=='Нужны оригинал счёта и подтверждённые строки начислений.') {
+        if (isset($row['question']) && empty($row['person_no_upd']) && $row['question']!=='Нужны оригинал счёта и подтверждённые строки начислений.') {
             $fields[]=['Что проверить',$row['question']];
         }
         if ($check['matched'] && empty($check['bank_confirmed'])) {
@@ -260,7 +263,8 @@ final class UpdCard
             $body.=RentalUI::reviewSection('Счета по договору','<div class="registry-ui-review-terms">'
                 .Controller::table(['Счёт','Выставлено за месяц','Получено за месяц'],$bills,['flex','money','money']).'</div>');
         }
-        $body.=RentalUI::reviewSection('Данные УПД',RentalUI::pairs($fields),$row['status']);
+        $body.=RentalUI::reviewSection('Данные УПД',RentalUI::pairs($fields),!empty($row['person_no_upd'])
+            ? UpdRegister::PERSON_NOTICE : $row['status']);
         $lines=[];
         foreach ($row['lines'] ?? $row['original']['lines'] ?? [] as $line) $lines[]=[
             View::e($line['description']),self::money($line['net'] ?? null),self::money($line['tax'] ?? null),
@@ -317,7 +321,7 @@ final class UpdCard
         }
         $actions='';
         $user=Auth::user();
-        if (($chooseAmount || $choosePayment) && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original'])
+        if (($chooseAmount || $choosePayment) && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original']) && $row['status']!=='Исключён'
             && $user['role']==='accountant' && PagePolicy::level('rental.invoice-list',$user)>=2) {
             $form='<form method="post" action="'.self::ROUTE.'" id="upd-amount-decision">';
             foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,

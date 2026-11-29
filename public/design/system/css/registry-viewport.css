@@ -38,13 +38,14 @@ table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-chil
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-child>.btn{box-sizing:border-box;width:100%;text-decoration:none}
 
 /* Keep the status intact and scroll the registry when the columns cannot fit. */
-.registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:800px}
+.registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:852px}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(1){width:auto}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(2){width:90px}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:is(:nth-child(3),:nth-child(4),:nth-child(5)){width:clamp(108px,12%,200px)}
-table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(7){width:184px}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(7){width:236px}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(8){width:110px}
-table.registry-ui-data[data-column-profile="rental-amount-comparison"] td:nth-child(7).registry-column-text{white-space:nowrap}
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] td:nth-child(7).registry-column-text,
+table.registry-ui-data[data-column-profile="rental-amount-comparison"] td:nth-child(7)>.registry-ui-reason{white-space:nowrap}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] td:last-child .btn{text-decoration:none}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] td.registry-ui-number .registry-ui-reason{white-space:normal}
 @media(max-width:1539px){
