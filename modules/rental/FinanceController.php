@@ -179,7 +179,8 @@ final class FinanceController {
         if ($coverage) {
             $rows=[];
             foreach ($coverage as $item) $rows[]=[View::e($item['object_name'] ?? $item['object_id']),Documents::dateText($item['start_date']),Documents::dateText($item['end_date'])];
-            $body.=Controller::table(['Помещение','Период с','По'],$rows);
+            $body.=Controller::table(['Помещение','Период с','По'],$rows,
+                ['flex','date','date'],profile:'rental-invoice-coverage');
         }
         $body.='<span class="registry-ui-modal-help">Для контроля долга нужна полная выписка к 11:00 МСК и подтверждённый первый рабочий день после срока оплаты.</span>';
         $payments = [
@@ -200,7 +201,7 @@ final class FinanceController {
             'Сумма',
             'Источник',
             'Платёжный документ'
-        ], $payments);
+        ], $payments,['date','money','text','flex'],profile:'rental-invoice-payments');
         elseif($r['paid'] !== null && bccomp($r['paid'], '0', 2)>0)$body.='<span class="registry-ui-modal-help">Ранее учтено '
         . View::e(Controller::money($r['paid']))
         . '. Исходный источник не подтверждает отдельные банковские события.</span>';

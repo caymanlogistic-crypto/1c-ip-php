@@ -293,4 +293,32 @@
 <tr><td><strong class="registry-ui-primary">Переменные расходы · часть 2</strong><div class="registry-ui-reason">За ноябрь 2026</div></td><td>14.12.2026</td><td>15.12.2026</td><td>Расчёт не выполнен</td><td><button class="btn btn-secondary" type="button" disabled aria-description="Расчёт не выполнен">Подробности</button></td></tr>
 <tr><td><strong class="registry-ui-primary">Счета за аренду</strong><div class="registry-ui-reason">За январь 2027</div></td><td>17.12.2026</td><td>18.12.2026</td><td>Расчёт не выполнен</td><td><button class="btn btn-secondary" type="button" disabled aria-description="Расчёт не выполнен">Подробности</button></td></tr>
 </tbody></table></div></section>
+<section id="invoice-reading-example" class="panel-section">
+<h2 class="section-title">Таблицы в окне счёта</h2>
+<button type="button" class="btn btn-secondary" data-open-invoice-reading>Показать счёт</button>
+</section>
+<dialog class="modal demo-dialog registry-ui-modal registry-ui-modal--reading" id="invoice-reading-dialog" aria-labelledby="invoice-reading-title">
+<form method="dialog" class="registry-ui-modal-form">
+<div class="modal-head"><h2 class="modal-title" id="invoice-reading-title">Счёт № 65</h2><button class="modal-close" aria-label="Закрыть">×</button></div>
+<div class="modal-body"><div class="registry-ui-modal-grid">
+<h3 class="registry-ui-modal-summary">Подтверждённые строки счёта</h3>
+<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-invoice-evidence">
+<colgroup><col class="registry-column-flex"><col class="registry-column-code"><col class="registry-column-text"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-money"></colgroup>
+<thead><tr><th scope="col">Начисление</th><th scope="col">Период аренды</th><th scope="col">Предмет аренды</th><th scope="col" class="registry-ui-number">Без НДС</th><th scope="col" class="registry-ui-number">НДС</th><th scope="col" class="registry-ui-number">С НДС</th></tr></thead>
+<tbody><tr><td class="registry-column-text">Арендная плата за парковочные места по договору № 65 за период с 16 по 30 ноября 2026 года</td><td>2026-11</td><td class="registry-column-text">Машино-места</td><td class="registry-ui-number">23&nbsp;000,00&nbsp;₽</td><td class="registry-ui-number">1&nbsp;150,00&nbsp;₽<div class="registry-ui-reason">5%</div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td></tr></tbody>
+</table></div>
+<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-invoice-coverage">
+<colgroup><col class="registry-column-flex"><col class="registry-column-date"><col class="registry-column-date"></colgroup>
+<thead><tr><th scope="col">Помещение</th><th scope="col">Период с</th><th scope="col">По</th></tr></thead>
+<tbody><tr><td class="registry-column-text">2.12</td><td>16.11.2026</td><td>30.11.2026</td></tr></tbody>
+</table></div>
+<h3 class="registry-ui-modal-summary">Оплаты по счёту</h3>
+<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-invoice-payments">
+<colgroup><col class="registry-column-date"><col class="registry-column-money"><col class="registry-column-text"><col class="registry-column-flex"></colgroup>
+<thead><tr><th scope="col">Дата</th><th scope="col" class="registry-ui-number">Сумма</th><th scope="col">Источник</th><th scope="col">Платёжный документ</th></tr></thead>
+<tbody><tr><td>20.11.2026</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-column-text">Выписка банка</td><td class="registry-column-text">Платёжное поручение № 120</td></tr></tbody>
+</table></div>
+</div></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-secondary">Вернуться</button></div></div>
+</form></dialog>
 </body></html>

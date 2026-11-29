@@ -27,6 +27,22 @@
 .registry-ui-toolbar .registry-ui-return-link{text-decoration:none}
 .registry-ui-data :is(th,td).registry-ui-number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 
+/* These tables fit the invoice reading dialog without inheriting registry widths. */
+:is(.registry-ui-card,.registry-ui-modal) table.registry-ui-data:is([data-column-profile="rental-invoice-evidence"],[data-column-profile="rental-invoice-coverage"],[data-column-profile="rental-invoice-payments"]){
+  min-width:0;width:100%;table-layout:fixed;
+}
+table.registry-ui-data:is([data-column-profile="rental-invoice-evidence"],[data-column-profile="rental-invoice-coverage"],[data-column-profile="rental-invoice-payments"]) :is(th,td){
+  padding-inline:8px;white-space:normal;overflow-wrap:anywhere;text-overflow:clip;
+}
+table.registry-ui-data[data-column-profile="rental-invoice-evidence"] col:nth-child(2){width:11%}
+table.registry-ui-data[data-column-profile="rental-invoice-evidence"] col:nth-child(3){width:12%}
+table.registry-ui-data[data-column-profile="rental-invoice-evidence"] col:nth-child(n+4){width:14%}
+table.registry-ui-data[data-column-profile="rental-invoice-evidence"] .registry-ui-number{padding-inline:5px}
+table.registry-ui-data[data-column-profile="rental-invoice-coverage"] col:nth-child(n+2){width:25%}
+table.registry-ui-data[data-column-profile="rental-invoice-payments"] col:nth-child(1){width:19%}
+table.registry-ui-data[data-column-profile="rental-invoice-payments"] col:nth-child(2){width:20%}
+table.registry-ui-data[data-column-profile="rental-invoice-payments"] col:nth-child(3){width:24%}
+
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-issue-schedule"]{min-width:620px}
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(1){width:auto}
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] col:nth-child(2){width:14%}
@@ -38,6 +54,7 @@ table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-chil
 table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-child>.btn{box-sizing:border-box;width:100%;text-decoration:none}
 
 /* Keep the status intact and scroll the registry when the columns cannot fit. */
+[data-upd-prepare][hidden]{display:none!important}
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:852px}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(1){width:auto}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(2){width:90px}

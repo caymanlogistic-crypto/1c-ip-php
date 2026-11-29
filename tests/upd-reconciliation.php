@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdReconciliation,UpdRegister};
+use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -47,6 +47,15 @@ try {
     $db->prepare("INSERT INTO invoice_coverage(invoice_id,object_id,start_date,end_date)
         VALUES(?,?,'2026-11-01','2026-11-30')")->execute([$invoice,$object]);
     InvoiceReport::capture($db,$invoice,[['period'=>$month,'category'=>'office','gross'=>'10000.00','tax'=>'0.00']]);
+
+    $active=UpdRegister::invoices($db,$month);
+    $expect(in_array($invoice,array_map('intval',array_column($active,'id')),true),
+        'The accountant can see the issued invoice in the batch-readable register.');
+    $setContractStatus=$db->prepare('UPDATE contracts SET status=? WHERE id=?');
+    $setContractStatus->execute(['draft',$contract]);
+    $expect(Access::readableContractIds([$contract])===[] && UpdRegister::invoices($db,$month,$invoice)===[],
+        'Batch and individual reads both exclude a draft not visible to the accountant.');
+    $setContractStatus->execute(['active',$contract]);
 
     $row=static fn(): array=>UpdRegister::row($db,UpdRegister::invoices($db,$month,$invoice)[0],$month);
     $initial=$row();
@@ -223,7 +232,9 @@ try {
     $expect($current($compare())['amount']==='10000.00' && $compare()===$comparison,
         'Choose the 1C amount without editing the original ledger or receipts.');
     $_GET=['month'=>$month,'flag'=>'figures'];
-    $expect(!str_contains(UpdCard::page(),'/rental/upd?month='.$month.'&amp;id='.$invoice.'&amp;flag=figures'),
+    $listed=array_filter(explode('</tr>',UpdCard::page()),static fn(string $row): bool=>
+        str_contains($row,'/rental/upd?month='.$month.'&amp;id='.$invoice.'&amp;flag=figures'));
+    $expect(count($listed)===1 && preg_match('/<tr data-upd-group="resolved"[^>]* hidden>/',reset($listed))===1,
         'The closed amount discrepancy must leave the open discrepancies list.');
     $_GET=['month'=>$month,'flag'=>'resolved'];
     $resolved=UpdCard::page();
