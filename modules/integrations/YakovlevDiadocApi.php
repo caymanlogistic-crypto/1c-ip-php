@@ -269,6 +269,7 @@ final class YakovlevDiadocApi
         if ($receipt['sha256']!==$digest) throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
         if (isset($receipt['message'])) return $receipt;
         $externalOperation = isset($receipt['generation']) ? hash('sha256',$operation.':'.$receipt['generation']) : $operation;
+        unset($receipt['http_status'],$receipt['provider_code']);
         $receipt['status'] = 'Сохранение пока не подтверждено. Повторите сохранение для того же УПД';
         $state['drafts'][$operation] = $receipt;
         $state['last_draft'] = $operation;
@@ -280,9 +281,15 @@ final class YakovlevDiadocApi
             $message = $this->measure('Сохранение УПД в черновиках',fn()=> $this->request('POST','/V3/PostMessage',
                 ['operationId'=>$externalOperation],$payload));
         } catch (RuntimeException $error) {
-            if (self::refused($error) && !isset($previous['sha256'])) {
-                unset($receipt['sha256']);
-                $receipt['status'] = 'Диадок отклонил сохранение черновика';
+            if (self::refused($error)) {
+                if (!isset($previous['sha256'])) {
+                    unset($receipt['sha256']);
+                    $receipt['status'] = self::describe($error);
+                }
+                if ($error instanceof YakovlevDiadocHttpError) {
+                    $receipt['http_status'] = $error->getCode();
+                    $receipt['provider_code'] = $error->providerCode;
+                }
                 $state['drafts'][$operation] = $receipt;
                 $this->save($state);
             }
@@ -382,8 +389,9 @@ final class YakovlevDiadocApi
         $headers = ['Accept: application/json','Authorization: Bearer '.$this->accessToken];
         if ($body!==null) $headers[] = 'Content-Type: application/json; charset=utf-8';
         $url = self::API.$path.($query ? '?'.http_build_query($query,'','&',PHP_QUERY_RFC3986) : '');
-        [$code,$reply] = ($this->exchange)($method,$url,$headers,$body===null ? null : Support::json($body));
-        if (!in_array($code,$allowed,true)) throw new RuntimeException('DIADOC_LOCAL_HTTP_'.$code,$code);
+        $response = ($this->exchange)($method,$url,$headers,$body===null ? null : Support::json($body));
+        [$code,$reply] = $response;
+        if (!in_array($code,$allowed,true)) throw new YakovlevDiadocHttpError($code,$response[2]??null);
         if ($emptySuccess || in_array($code,[204,404],true)) return [];
         if (!is_array($reply) || !$reply) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
         return $reply;
@@ -421,9 +429,16 @@ final class YakovlevDiadocApi
     {
         $handle = curl_init($url);
         $bytes = '';
+        $providerCode = null;
         $options = [CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPHEADER=>$headers,CURLOPT_CONNECTTIMEOUT=>8,
             CURLOPT_TIMEOUT=>30,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_PROXY=>'',
             CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
+            CURLOPT_HEADERFUNCTION=>static function($handle,string $line) use (&$providerCode): int {
+                $prefix = 'X-Diadoc-ErrorCode:';
+                if (str_starts_with($line,'HTTP/')) $providerCode = null;
+                elseif (strncasecmp($line,$prefix,strlen($prefix))===0) $providerCode = trim(substr($line,strlen($prefix)));
+                return strlen($line);
+            },
             CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes): int {
                 if (strlen($bytes)+strlen($data)>4194304) return 0;
                 $bytes .= $data;
@@ -440,6 +455,6 @@ final class YakovlevDiadocApi
         if ($ca = Support::caFile()) $options[CURLOPT_CAINFO] = $ca;
         curl_setopt_array($handle,$options);
         if (!curl_exec($handle)) throw new RuntimeException('DIADOC_LOCAL_NETWORK');
-        return [curl_getinfo($handle,CURLINFO_RESPONSE_CODE),json_decode($bytes,true)];
+        return [curl_getinfo($handle,CURLINFO_RESPONSE_CODE),json_decode($bytes,true),$providerCode];
     }
 }
