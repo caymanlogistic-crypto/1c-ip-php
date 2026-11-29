@@ -5,7 +5,7 @@ namespace Modules\Integrations;
 
 final class YakovlevSandboxRun
 {
-    public const GROUPS = ['party','invoice','sale'];
+    public const GROUPS = ['party','invoice','sale','upd'];
     private string $file;
 
     public function __construct(private YakovlevSandbox $client,int $actor)
@@ -27,7 +27,7 @@ final class YakovlevSandboxRun
 
     public function apply(string $group,bool $add,string $id,int $revision): array
     {
-        if (!in_array($group,self::GROUPS,true) || ($group==='sale' && $this->client->saleSample===null)) {
+        if (!in_array($group,self::GROUPS,true) || (in_array($group,['sale','upd'],true) && $this->client->saleSample===null)) {
             throw new \RuntimeException('Действие для демобазы ещё недоступно.',403);
         }
         $handle = fopen($this->file.'.lock','c');
@@ -40,8 +40,11 @@ final class YakovlevSandboxRun
             if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
             $run['revision']++;
             try {
-                $result = $group==='sale' ? $this->changeSale($run,$add)
-                    : ($add ? $this->create($run,$group) : $this->remove($run,$group));
+                $result = match ($group) {
+                    'sale' => $this->changeSale($run,$add),
+                    'upd' => $add ? $this->issueUpd($run) : $this->deleteUpd($run),
+                    default => $add ? $this->create($run,$group) : $this->remove($run,$group),
+                };
                 $run['results'][$group] = $result;
             } catch (\Throwable $error) {
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_STEP_FAILED';
@@ -54,6 +57,239 @@ final class YakovlevSandboxRun
         } finally {
             fclose($handle);
         }
+    }
+
+    public function clean(string $id,int $revision,bool $saleOnly=false): string
+    {
+        $handle = fopen($this->file.'.lock','c');
+        if (!$handle || !flock($handle,LOCK_EX)) throw new \RuntimeException('ONEC_SANDBOX_LOCK');
+        try {
+            $run = $this->load();
+            if ($id!==$run['id'] || $revision!==$run['revision'] || isset($run['pending'])) {
+                throw new \RuntimeException('Состояние прогона изменилось. Обновите страницу или завершите сверку.',409);
+            }
+            $groups = self::cleanupOrder($run);
+            if ($saleOnly) {
+                if (!in_array('sale',$groups,true) || in_array('upd',$groups,true)) {
+                    throw new \RuntimeException('Реализация недоступна для удаления.',409);
+                }
+                $groups = ['sale'];
+            }
+            if (!$groups && !isset($run['records']['party'])) {
+                throw new \RuntimeException('В прогоне нет записей для очистки.',409);
+            }
+            $run['revision']++;
+            foreach ($groups as $group) {
+                try {
+                    $run['results'][$group] = match ($group) {
+                        'upd' => $this->deleteUpd($run),
+                        'sale' => $this->deleteSale($run),
+                        default => $this->remove($run,$group),
+                    };
+                    $this->save($run);
+                } catch (\Throwable $error) {
+                    $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_CLEANUP_FAILED';
+                    $run['results'][$group] = $this->receipt(
+                        $run['pending']['id']??$run['records'][$group]['id']??'—',
+                        $run['id'],
+                        (isset($run['pending'])?'Исход требует сверки':'Ошибка очистки').' · '.$code
+                    );
+                    $this->save($run);
+                    return 'Очистка приостановлена. Проверьте результат в таблице.';
+                }
+            }
+            if (!$saleOnly) {
+                if (isset($run['records']['party'])) {
+                    $party = $run['records']['party'];
+                    $run['results']['party'] = array_replace($party,['status'=>'Существующая карточка сохранена в 1С']);
+                    unset($run['records']['party']);
+                }
+                $run['id'] = Support::uuid();
+                $this->save($run);
+            }
+            return $saleOnly?'Реализация удалена из демобазы.':'Прогон очищен. Можно начать заново.';
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    public static function cleanupOrder(array $run): array
+    {
+        $order = [];
+        if (isset($run['records']['upd']) || isset($run['upd_intent'])) $order[] = 'upd';
+        if (isset($run['records']['sale'])) $order[] = 'sale';
+        if (isset($run['records']['invoice']) || isset($run['contract'])) $order[] = 'invoice';
+        if (!empty($run['records']['party']['owned'])) $order[] = 'party';
+        return $order;
+    }
+
+    private function deleteSale(array &$run): array
+    {
+        $record = $run['records']['sale'];
+        if (empty($record['owned']) || $record['run']!==$run['id'] || isset($run['records']['upd']) || isset($run['upd_intent'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_SALE_CLEANUP_DENIED');
+        }
+        $row = $this->client->get('sale',$record['id']);
+        if (!$row || !YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
+            throw new \RuntimeException('ONEC_SANDBOX_SALE_CHANGED');
+        }
+        if (($row['ЭтоУниверсальныйДокумент']??null)!==false) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_LINKED');
+        }
+        if ($row['Posted']) {
+            $run['results']['sale'] = $this->changeSale($run,false);
+            $this->save($run);
+            $row = $this->client->get('sale',$record['id']);
+            if (!$row || !YakovlevSandboxSale::verified($run,$row,$this->client->item) || $row['Posted']) {
+                throw new \RuntimeException('ONEC_SANDBOX_SALE_POSTING_READBACK');
+            }
+        }
+        if ($this->client->linkedIssued($record['id'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+        }
+        $this->deleteConfirmed($run,'sale',$row);
+        unset($run['records']['sale'],$run['pending']);
+        return array_replace($record,['status'=>'Удалена из демобазы','posted'=>false]);
+    }
+
+    private function issueUpd(array &$run): array
+    {
+        $sale = $this->verifiedSale($run);
+        if (!$sale['Posted']) throw new \RuntimeException('ONEC_SANDBOX_UPD_REQUIRES_POSTED_SALE');
+        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        $ownedIntent = ($run['upd_intent']??null)===$sale['Ref_Key'];
+        if ($links && $ownedIntent) {
+            $result = $this->confirmIssued($run,$links);
+            unset($run['pending']);
+            return $result;
+        }
+        if ($links || (($sale['ЭтоУниверсальныйДокумент']??null)===true && !$ownedIntent)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_ALREADY_LINKED');
+        }
+        $run['upd_intent'] = $sale['Ref_Key'];
+
+        $this->changeUpdFlag($run,$sale,true);
+        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        if (!$links) {
+            $run['pending'] = ['operation'=>'upd-issue','kind'=>'upd','id'=>$sale['Ref_Key']];
+            $this->save($run);
+            $this->client->setSalePosted($sale['Ref_Key'],true);
+            $links = $this->client->linkedIssued($sale['Ref_Key']);
+        }
+        $result = $this->confirmIssued($run,$links);
+        unset($run['pending']);
+        return $result;
+    }
+
+    private function deleteUpd(array &$run): array
+    {
+        $sale = $this->verifiedSale($run);
+        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        $record = $run['records']['upd']??null;
+        if (!$record && ($run['upd_intent']??null)===$sale['Ref_Key']) {
+            if (!$links) {
+                $this->changeUpdFlag($run,$sale,false);
+                unset($run['upd_intent']);
+                return $this->receipt($sale['Ref_Key'],$run['id'],'Режим УПД снят');
+            }
+            $record = $this->confirmIssued($run,$links);
+            $this->save($run);
+        }
+        if (!$record || empty($record['owned']) || $record['run']!==$run['id']) {
+            throw new \RuntimeException('ONEC_SANDBOX_NOT_OWNED');
+        }
+        if (count($links)>1 || ($links && $links[0]['Ref_Key']!==$record['id'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+        }
+        $issued = $this->client->get('upd',$record['id']);
+        if ($issued && !YakovlevSandboxUpd::verified($run,$issued)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_CHANGED');
+        }
+        $this->changeUpdFlag($run,$sale,false);
+        if ($issued) $issued = $this->client->get('upd',$record['id']);
+        if ($issued) {
+            if (!YakovlevSandboxUpd::verified($run,$issued)) throw new \RuntimeException('ONEC_SANDBOX_UPD_CHANGED');
+            if ($issued['Posted']) {
+                $run['pending'] = ['operation'=>'upd-unpost','kind'=>'upd','id'=>$record['id']];
+                $this->save($run);
+                $this->client->unpostIssued($record['id']);
+                $issued = $this->client->get('upd',$record['id']);
+                if (!$issued || !YakovlevSandboxUpd::verified($run,$issued) || $issued['Posted']) {
+                    throw new \RuntimeException('ONEC_SANDBOX_UPD_UNPOST_READBACK');
+                }
+                unset($run['pending']);
+                $this->save($run);
+            }
+            $this->deleteConfirmed($run,'upd',$issued);
+        }
+        unset($run['records']['upd'],$run['pending'],$run['upd_intent']);
+        return array_replace($record,['status'=>'Удалён из демобазы']);
+    }
+
+    private function changeUpdFlag(array &$run,array $sale,bool $enabled): void
+    {
+        if (!is_bool($sale['ЭтоУниверсальныйДокумент']??null)) throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_MISSING');
+        if ($sale['ЭтоУниверсальныйДокумент']===$enabled) return;
+        $run['pending'] = ['operation'=>'upd-flag','kind'=>'upd','id'=>$sale['Ref_Key'],'enabled'=>$enabled];
+        $this->save($run);
+        $this->client->setUniversal($sale['Ref_Key'],$sale['DataVersion']??'',$enabled);
+        if (($this->verifiedSale($run)['ЭтоУниверсальныйДокумент']??null)!==$enabled) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_READBACK');
+        }
+        if (!$enabled) {
+            unset($run['pending']);
+            $this->save($run);
+        }
+    }
+
+    private function verifiedSale(array $run): array
+    {
+        $record = $run['records']['sale']??null;
+        if (!$record || empty($record['owned']) || $record['run']!==$run['id']) {
+            throw new \RuntimeException('ONEC_SANDBOX_NOT_OWNED');
+        }
+        $sale = $this->client->get('sale',$record['id']);
+        if (!$sale || !YakovlevSandboxSale::verified($run,$sale,$this->client->item)) {
+            throw new \RuntimeException('ONEC_SANDBOX_SALE_CHANGED');
+        }
+        return $sale;
+    }
+
+    private function confirmIssued(array &$run,array $links): array
+    {
+        $sale = $this->verifiedSale($run);
+        if (!$sale['Posted'] || ($sale['ЭтоУниверсальныйДокумент']??null)!==true
+            || count($links)!==1 || !YakovlevSandboxUpd::verified($run,$links[0])
+            || $links[0]['Posted']!==true) throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
+        $issued = $links[0];
+        $receipt = $this->receipt($issued['Ref_Key'],$run['id'],'Оформлен в демобазе');
+        $receipt['date'] = substr($issued['Date'],0,10);
+        return $run['records']['upd'] = $receipt + YakovlevTestRun::TOTALS + [
+            'owned'=>true,'number'=>$issued['Number'],'basis'=>$sale['Ref_Key'],'basis_number'=>$sale['Number'],
+        ];
+    }
+
+    private function reconcileUpd(array &$run,array $pending): array
+    {
+        $sale = $this->verifiedSale($run);
+        if ($pending['operation']==='upd-unpost') {
+            $issued = $this->client->get('upd',$pending['id']);
+            if (!$issued || !YakovlevSandboxUpd::verified($run,$issued) || $issued['Posted']) {
+                throw new \RuntimeException('ONEC_SANDBOX_UPD_UNPOST_READBACK');
+            }
+            return $this->receipt($pending['id'],$run['id'],'Проведение снято. Можно продолжить удаление.');
+        }
+        if (($sale['ЭтоУниверсальныйДокумент']??null)!==($pending['enabled']??true)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_READBACK');
+        }
+        if (empty($pending['enabled']) && $pending['operation']==='upd-flag') {
+            return $this->receipt($pending['id'],$run['id'],'Режим УПД снят. Можно продолжить удаление.');
+        }
+        $links = $this->client->linkedIssued($sale['Ref_Key']);
+        if (!$links && $pending['operation']==='upd-flag') {
+            return $this->receipt($pending['id'],$run['id'],'Режим УПД включён. Можно завершить оформление.');
+        }
+        return $this->confirmIssued($run,$links);
     }
 
     public function reconcile(string $id,int $revision): string
@@ -70,8 +306,11 @@ final class YakovlevSandboxRun
             $display = $group==='contract'?'invoice':$group;
             $status = 'Исход требует сверки. Повтор записи заблокирован.';
             try {
-                $row = $this->client->get($group,$pending['id']);
-                if ($pending['operation']==='create' && $row && ($row['DeletionMark']??null)===false
+                $row = str_starts_with($pending['operation'],'upd-') ? null : $this->client->get($group,$pending['id']);
+                if (str_starts_with($pending['operation'],'upd-')) {
+                    $result = $this->reconcileUpd($run,$pending);
+                    unset($run['pending']);
+                } elseif ($pending['operation']==='create' && $row && ($row['DeletionMark']??null)===false
                     && $this->matchesPending($pending,$row)) {
                     $result = $this->confirmCreated($run,$group,$row);
                     $status = $result['status'];
@@ -81,8 +320,11 @@ final class YakovlevSandboxRun
                     $result = $this->confirmCreated($run,$group,$row);
                     unset($run['pending']);
                 } elseif ($pending['operation']==='delete' && $row===null) {
+                    $prior = $run['records'][$group]??$run['results'][$display]??null;
                     if ($group==='contract') unset($run['contract']);
                     else unset($run['records'][$group]);
+                    if ($group==='upd') unset($run['upd_intent']);
+                    if ($prior) $result = array_replace($prior,['status'=>'Удаление подтверждено сверкой']);
                     $status = 'Удаление подтверждено сверкой';
                     unset($run['pending']);
                 } elseif ($row===null) {
@@ -156,6 +398,7 @@ final class YakovlevSandboxRun
         if (!$row || !YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
             throw new \RuntimeException('ONEC_SANDBOX_SALE_CHANGED');
         }
+        if (!$post && $this->client->linkedIssued($id)) throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
         if ($row['Posted']!==$post) {
             $run['pending'] = ['operation'=>$post?'post':'unpost','kind'=>'sale','id'=>$id];
             $this->save($run);
@@ -281,6 +524,13 @@ final class YakovlevSandboxRun
             if (!$remote || ($remote[$field]??null)!==$expected || ($remote['Posted']??false)!==false) {
                 throw new \RuntimeException('ONEC_SANDBOX_UNDO_CHANGED');
             }
+            $id = OnecMapping::guid($record['id']);
+            $linked = $group==='invoice'
+                ? $this->client->lookup('sale',"СчетНаОплатуПокупателю_Key eq guid'$id' and DeletionMark eq false",['Ref_Key'])
+                : $this->client->lookup('contract',"Owner_Key eq guid'$id' and DeletionMark eq false",['Ref_Key']);
+            if ($linked || ($group==='party' && $this->client->lookup(
+                'invoice',"Контрагент_Key eq guid'$id' and DeletionMark eq false",['Ref_Key']
+            ))) throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
             $this->deleteConfirmed($run,$group,$remote);
             unset($run['records'][$group],$run['pending']);
             $this->save($run);
@@ -289,6 +539,10 @@ final class YakovlevSandboxRun
             $contract = $this->client->get('contract',$run['contract']['id']);
             if (!$contract || ($contract['Description']??null)!==$run['contract']['description']) {
                 throw new \RuntimeException('ONEC_SANDBOX_CONTRACT_CHANGED');
+            }
+            $id = OnecMapping::guid($contract['Ref_Key']);
+            if ($this->client->lookup('invoice',"ДоговорКонтрагента_Key eq guid'$id' and DeletionMark eq false",['Ref_Key'])) {
+                throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
             }
             $this->deleteConfirmed($run,'contract',$contract);
             unset($run['contract'],$run['pending']);

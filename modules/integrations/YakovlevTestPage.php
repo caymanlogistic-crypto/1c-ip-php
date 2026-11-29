@@ -37,6 +37,19 @@ final class YakovlevTestPage
                 $_SESSION['yakovlev_test_notice'][$actor] = $liveRun->reconcile($runId,$revision);
                 Http::redirect($url);
             }
+            if ($action==='cleanup' || $action==='delete:sale') {
+                $saleOnly = $action==='delete:sale';
+                if ($liveRun) {
+                    $_SESSION['yakovlev_cleanup_notice'][$actor] = $liveRun->clean($runId,$revision,$saleOnly);
+                } else {
+                    if (!$saleOnly && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
+                        throw new \RuntimeException('Недостаточно прав для очистки этапов Диадока.',403);
+                    }
+                    $_SESSION['yakovlev_testing'][$actor] = YakovlevTestRun::clean($run,$runId,$revision,$saleOnly);
+                    $_SESSION['yakovlev_cleanup_notice'][$actor] = $saleOnly?'Реализация удалена.':'Прогон очищен. Можно начать заново.';
+                }
+                Http::redirect($url);
+            }
             if (!is_string($action) || !preg_match('/\A(add|undo):(party|invoice|sale|upd|invitation|draft)\z/D',$action,$parts)) {
                 throw new \RuntimeException('Неизвестная операция.',400);
             }
@@ -53,7 +66,7 @@ final class YakovlevTestPage
         }
         if (isset($_GET['xml'])) {
             $upd = $run['records']['upd'] ?? null;
-            if (!$canEditOnec || !$upd || $_GET['xml'] !== $upd['id']) {
+            if (!$canEditOnec || !isset($upd['xml']) || $_GET['xml'] !== $upd['id']) {
                 throw new \RuntimeException('Учебный УПД не найден.',404);
             }
             header('Content-Type: application/xml; charset=windows-1251');
@@ -65,9 +78,20 @@ final class YakovlevTestPage
 
         $notice = $run ? ($_SESSION['yakovlev_test_notice'][$actor] ?? null) : null;
         if ($run) unset($_SESSION['yakovlev_test_notice'][$actor]);
+        $cleanupNotice = $run ? ($_SESSION['yakovlev_cleanup_notice'][$actor]??null) : null;
+        if ($run) unset($_SESSION['yakovlev_cleanup_notice'][$actor]);
+        $canClean = $run && $canEditOnec && !isset($run['pending']) && ($run['records'] || isset($run['contract']));
+        if ($local && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
+            $canClean = false;
+        }
+        $saleCanDelete = $run && $canEditOnec && !empty($run['records']['sale']['owned'])
+            && !isset($run['pending']) && !isset($run['records']['upd']) && !isset($run['upd_intent']);
+        if ($local && isset($run['records']['sale']) && !isset($run['pending']) && !isset($run['records']['upd'])) {
+            $saleCanDelete = $canEditOnec;
+        }
         $party = YakovlevTestRun::PARTY;
         $body = PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing');
-        $body .= '<section class="demo-stack demo-form-width" role="tabpanel" aria-label="Тестирование">'
+        $body .= '<section class="demo-stack" role="tabpanel" aria-label="Тестирование">'
             .'<section class="table-card registry-ui-card panel-section demo-stack">'
             .self::environmentPicker($environment)
             .'<div><p class="registry-ui-primary">'.Support::e($party['name']).'</p>'
@@ -79,6 +103,10 @@ final class YakovlevTestPage
                 $sandbox!==null => 'Прогон доступен назначенному администратору.',
                 default => 'Подключение к демобазе недоступно.',
             }.'</p></section>';
+        if ($cleanupNotice!==null) {
+            $body .= '<div class="form-alert alert-info" role="status"><span class="alert-mark" aria-hidden="true">i</span>'
+                .'<div class="alert-body"><div class="alert-body-title">'.Support::e($cleanupNotice).'</div></div></div>';
+        }
         $body .= '<form method="post" action="'.Support::e($url).'" class="demo-stack">'
             .'<input type="hidden" name="_csrf" value="'.Support::e(Http::csrf()).'">'
             .'<input type="hidden" name="environment" value="'.$environment.'">'
@@ -92,17 +120,27 @@ final class YakovlevTestPage
                 .'</section>';
         }
         $body .= '<section class="table-card registry-ui-card">'
-            .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title">Результаты тестирования</h2></div>'
+            .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title">Результаты тестирования</h2>'
+            .($canClean?'<div class="toolbar-right"><button type="button" class="btn btn-secondary" data-dialog="yakovlev-cleanup">Очистить прогон</button></div>':'').'</div>'
             .'<div class="table-scroll" role="region" tabindex="0" aria-labelledby="yakovlev-test-results">'
             .'<table class="table registry-ui-table registry-ui-data" aria-labelledby="yakovlev-test-results">'
-            .'<thead><tr><th scope="col">Этап</th><th scope="col">Результат</th><th scope="col">Действия</th></tr></thead><tbody>';
+            .'<thead><tr><th scope="col">Этап</th><th scope="col">Результат</th><th scope="col">Детали результата</th><th scope="col">Действия</th></tr></thead><tbody>';
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
             $edo = in_array($slot,['invitation','draft'],true);
             $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true)
-                && ($slot!=='sale' || $sandbox->saleSample!==null));
-            $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot);
+                && (!in_array($slot,['sale','upd'],true) || $sandbox->saleSample!==null));
+            $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot,$slot==='sale' && $saleCanDelete);
         }
-        $body .= '</tbody></table></div></section></form></section>';
+        $body .= '</tbody></table></div></section>';
+        if ($canClean) {
+            $body .= self::confirm('yakovlev-cleanup','Очистить прогон','cleanup',
+                'Учебные записи будут удалены из выбранной базы в порядке зависимостей.');
+        }
+        if ($saleCanDelete) {
+            $body .= self::confirm('yakovlev-delete-sale','Удалить реализацию','delete:sale',
+                'Проведение будет снято, затем учебная реализация будет удалена.');
+        }
+        $body .= '</form></section>';
         return View::page(YakovlevImport::TITLE,$body,'connection-onec-yakovlev');
     }
 
@@ -124,7 +162,7 @@ final class YakovlevTestPage
     }
 
     private static function operation(
-        ?array $run,string $slot,array $group,bool $canEdit,bool $live,bool $available,bool $announce
+        ?array $run,string $slot,array $group,bool $canEdit,bool $live,bool $available,bool $announce,bool $saleCanDelete
     ): string {
         [$title,$add,$undo] = $group;
         $result = $run['results'][$slot] ?? null;
@@ -138,8 +176,10 @@ final class YakovlevTestPage
         };
         $html = '<tr><th scope="row">'.Support::e($title).'</th><td><div class="registry-ui-value"'
             .($announce?' role="status"':'').'><span class="registry-ui-status'.$tone.'">'.Support::e($status).'</span>';
-        if ($result) $html .= self::evidence($run,$slot,$result,$canEdit);
+        if ($result) $html .= self::summary($result);
         $html .= '</div></td><td>';
+        $html .= $result ? self::evidence($run,$slot,$result,$canEdit) : '<span class="registry-ui-missing">—</span>';
+        $html .= '</td><td>';
         if (!$run || !$available || !$canEdit || isset($run['pending'])) {
             return $html.'<span class="registry-ui-missing">—</span></td></tr>';
         }
@@ -152,7 +192,10 @@ final class YakovlevTestPage
             $html .= self::button('add:'.$slot,$add,'primary');
         }
         if ($undoProblem===null) $html .= self::button('undo:'.$slot,$undo,'secondary');
-        if ($addProblem!==null && $undoProblem!==null) {
+        if ($saleCanDelete) {
+            $html .= '<button type="button" class="btn btn-secondary" data-dialog="yakovlev-delete-sale">Удалить реализацию</button>';
+        }
+        if ($addProblem!==null && $undoProblem!==null && !$saleCanDelete) {
             $hint = isset($run['records'][$slot]) ? $undoProblem : $addProblem;
             $html .= '<span class="registry-ui-secondary">'.Support::e($hint).'</span>';
         }
@@ -165,23 +208,43 @@ final class YakovlevTestPage
             .Support::e($label).'</button>';
     }
 
-    private static function evidence(array $run,string $slot,array $result,bool $canEdit): string
+    private static function confirm(string $id,string $title,string $action,string $description): string
+    {
+        return '<dialog id="'.$id.'" class="modal registry-ui-modal registry-ui-modal--confirmation" aria-labelledby="'.$id.'-title">'
+            .'<div class="modal-head"><h2 id="'.$id.'-title" class="modal-title">'.$title.'</h2></div>'
+            .'<div class="modal-body"><p class="registry-ui-modal-text">'.$description.'</p></div>'
+            .'<div class="modal-foot"><div class="modal-foot-actions">'
+            .'<button type="button" class="btn btn-secondary" data-dialog-close>Отмена</button>'
+            .self::button($action,$title,'danger').'</div></div></dialog>';
+    }
+
+    private static function summary(array $result): string
     {
         $e = Support::e(...);
         $date = date('d.m.Y',strtotime($result['date']));
-        $summary = isset($result['number']) ? '№ '.$result['number'].' · '.$date : $date;
+        $caption = isset($result['number']) ? '№ '.$result['number'].' · '.$date : $date;
+        $html = '<p class="registry-ui-secondary">'.$e($caption).'</p>';
         if (isset($result['gross'])) {
-            $summary .= ' · '.RegistryView::money($result['gross']).' ₽ · НДС '.RegistryView::money($result['vat']).' ₽';
+            $html .= '<p class="registry-ui-secondary">'.$e(RegistryView::money($result['gross']).' ₽ · НДС '
+                .RegistryView::money($result['vat']).' ₽').'</p>';
         }
-        if (isset($result['basis_number'])) $summary .= ' · по счёту № '.$result['basis_number'];
-        if (isset($result['recipient'])) $summary .= ' · '.$result['recipient'];
-        $html = '<p class="registry-ui-secondary">'.$e($summary).'</p>';
-        if ($slot==='upd' && $canEdit && isset($run['records']['upd'])) {
+        if (isset($result['basis_number'])) {
+            $html .= '<p class="registry-ui-secondary">'.$e('По документу № '.$result['basis_number']).'</p>';
+        }
+        if (isset($result['recipient'])) $html .= '<p class="registry-ui-secondary">'.$e($result['recipient']).'</p>';
+        return $html;
+    }
+
+    private static function evidence(array $run,string $slot,array $result,bool $canEdit): string
+    {
+        $e = Support::e(...);
+        $html = '';
+        if ($slot==='upd' && $canEdit && isset($run['records']['upd']['xml'])) {
             $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($result['id']).'">Скачать учебный XML</a></p>';
         }
-        $html .= '<details class="field"><summary class="field-label">Детали результата</summary>'
-            .'<p class="registry-ui-secondary">'.$e('ID '.$result['id']).'</p>';
-        if (isset($result['basis'])) $html .= '<p class="registry-ui-secondary">'.$e('Основание '.$result['basis']).'</p>';
+        $wrap = static fn(string $value): string=>str_replace('-','-<wbr>',Support::e($value));
+        $html .= '<p class="registry-ui-secondary registry-ui-reason">ID '.$wrap($result['id']).'</p>';
+        if (isset($result['basis'])) $html .= '<p class="registry-ui-secondary registry-ui-reason">Основание '.$wrap($result['basis']).'</p>';
         if (str_contains($result['status'],' · ONEC_')) {
             $html .= '<p class="registry-ui-secondary">'.$e($result['status']).'</p>';
         }
@@ -190,6 +253,6 @@ final class YakovlevTestPage
                 $html .= '<p class="registry-ui-secondary">'.str_replace('_','_<wbr>',$e($name)).'</p>';
             }
         }
-        return $html.'</details>';
+        return $html;
     }
 }

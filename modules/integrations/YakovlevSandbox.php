@@ -14,13 +14,16 @@ final class YakovlevSandbox
         'organization'=>'Catalog_Организации',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
         'sale'=>'Document_РеализацияТоваровУслуг',
+        'upd'=>'Document_СчетФактураВыданный',
+        'upd_basis'=>'Document_СчетФактураВыданный_ДокументыОснования',
     ];
 
     public function __construct(
         private array $profile,
         public readonly string $item,
         public readonly int $actor,
-        public readonly ?string $saleSample=null
+        public readonly ?string $saleSample=null,
+        private ?\Closure $exchange=null
     ) {}
 
     public static function configured(): ?self
@@ -82,17 +85,52 @@ final class YakovlevSandbox
         if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_POSTING_HTTP_'.$status);
     }
 
+    public function linkedIssued(string $saleId): array
+    {
+        $id = OnecMapping::guid($saleId);
+        $fields = ['Ref_Key'];
+        $header = $this->lookup('upd',"ДокументОснование eq '$id' and DeletionMark eq false",$fields);
+        $details = $this->lookup('upd_basis',"ДокументОснование eq '$id'",$fields);
+        if (count($header)>1 || count($details)>1) throw new \RuntimeException('ONEC_SANDBOX_UPD_LINK_NOT_UNIQUE');
+        $links = [];
+        foreach (array_merge($header,$details) as $link) {
+            $key = OnecMapping::guid($link['Ref_Key']??null);
+            if (isset($links[$key])) continue;
+            $row = $this->get('upd',$key);
+            if ($row && ($row['DeletionMark']??null)===false) $links[$key] = $row;
+        }
+        return array_values($links);
+    }
+
+    public function setUniversal(string $id,string $version,bool $enabled): void
+    {
+        [$status] = $this->request('PATCH','sale',$id,[],['ЭтоУниверсальныйДокумент'=>$enabled],$version);
+        if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_UPD_FLAG_HTTP_'.$status);
+    }
+
+    public function unpostIssued(string $id): void
+    {
+        [$status] = $this->request('POST','upd',$id,posting:false);
+        if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_UPD_UNPOST_HTTP_'.$status);
+    }
+
     private function request(
         string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null
     ): array {
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
         $saleWrite = $group==='sale' && $method==='POST' && $this->saleSample!==null;
-        if ($method!=='GET' && !$saleWrite && !in_array($group,['party','invoice','contract'],true)) {
+        $saleDelete = $group==='sale' && $method==='DELETE' && $id!==null && $version!==null && $this->saleSample!==null;
+        $salePatch = $group==='sale' && $method==='PATCH' && $id!==null && $version!==null && $this->saleSample!==null
+            && array_keys($body??[])===['ЭтоУниверсальныйДокумент'] && is_bool($body['ЭтоУниверсальныйДокумент']);
+        $issuedUndo = $group==='upd' && $id!==null && $this->saleSample!==null
+            && (($method==='POST' && $posting===false) || ($method==='DELETE' && $version!==null));
+        if ($method!=='GET' && !$saleWrite && !$saleDelete && !$salePatch && !$issuedUndo
+            && !in_array($group,['party','invoice','contract'],true)) {
             throw new \InvalidArgumentException('ONEC_SANDBOX_READ_ONLY_COLLECTION');
         }
         $resource = rawurlencode($collection).($id!==null?"(guid'".OnecMapping::guid($id)."')":'');
         if ($posting!==null) {
-            if (!$saleWrite || $id===null) throw new \InvalidArgumentException('ONEC_SANDBOX_POSTING_SCOPE');
+            if ((!$saleWrite && !$issuedUndo) || $id===null) throw new \InvalidArgumentException('ONEC_SANDBOX_POSTING_SCOPE');
             $resource .= $posting ? '/Post' : '/Unpost';
             if ($posting) $query['PostingModeOperational'] = 'false';
         }
@@ -103,6 +141,7 @@ final class YakovlevSandbox
             if (!preg_match('/\A[A-Za-z0-9+\/=]{1,100}\z/D',$version)) throw new \RuntimeException('ONEC_SANDBOX_VERSION');
             $headers[] = 'If-Match: '.$version;
         }
+        if ($this->exchange!==null) return ($this->exchange)($method,$url,$headers,$body);
         $ch = curl_init($url);
         $bytes = '';
         $opts = [
