@@ -19,12 +19,15 @@ final class YakovlevTestPage
         $local = $environment === 'test' && self::isLocal();
         $actor = (int)Auth::user()['id'];
         $canEditEdo = $canEditOnec && PageView::canEdit('diadoc','integrations.write');
-        $run = $local ? ($_SESSION['yakovlev_testing'][$actor] ??= YakovlevTestRun::start()) : null;
+        $sandbox = $environment==='test' ? YakovlevSandbox::configured() : null;
+        $live = $sandbox && $canEditOnec && $actor===$sandbox->actor && Auth::user()['role']==='admin';
+        $liveRun = $live ? new YakovlevSandboxRun($sandbox,$actor) : null;
+        $run = $local ? ($_SESSION['yakovlev_testing'][$actor] ??= YakovlevTestRun::start()) : $liveRun?->read();
         $url = self::URL.'&environment='.$environment;
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             Http::checkCsrf();
-            if (!$local || !$canEditOnec || ($_POST['environment'] ?? null) !== 'test') {
-                throw new \RuntimeException('Запуск доступен только в локальном тестовом режиме с правом редактирования.',403);
+            if ((!$local && !$live) || !$canEditOnec || ($_POST['environment'] ?? null) !== 'test') {
+                throw new \RuntimeException('Запуск доступен в демобазе назначенному администратору.',403);
             }
             $action = $_POST['test_action'] ?? null;
             if (!is_string($action) || !preg_match('/\A(add|undo):(party|invoice|sale|upd|invitation|draft)\z/D',$action,$parts)) {
@@ -36,7 +39,11 @@ final class YakovlevTestPage
             $runId = $_POST['run'] ?? null;
             $revision = filter_var($_POST['revision'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
             if (!is_string($runId) || $revision === false) throw new \RuntimeException('Недействительная форма прогона.',400);
-            $_SESSION['yakovlev_testing'][$actor] = YakovlevTestRun::apply($run,$parts[2],$parts[1]==='add',$runId,$revision);
+            if ($liveRun) {
+                $liveRun->apply($parts[2],$parts[1]==='add',$runId,$revision);
+            } else {
+                $_SESSION['yakovlev_testing'][$actor] = YakovlevTestRun::apply($run,$parts[2],$parts[1]==='add',$runId,$revision);
+            }
             $_SESSION['yakovlev_test_notice'][$actor] = $parts[2];
             Http::redirect($url);
         }
@@ -52,8 +59,8 @@ final class YakovlevTestPage
             exit;
         }
 
-        $notice = $local ? ($_SESSION['yakovlev_test_notice'][$actor] ?? null) : null;
-        if ($local) unset($_SESSION['yakovlev_test_notice'][$actor]);
+        $notice = $run ? ($_SESSION['yakovlev_test_notice'][$actor] ?? null) : null;
+        if ($run) unset($_SESSION['yakovlev_test_notice'][$actor]);
         $party = YakovlevTestRun::PARTY;
         $body = PageView::header(YakovlevImport::TITLE,'Проверка цепочки 1С и Диадока','').PageView::tabs($tabs,'testing');
         $body .= '<section class="demo-stack" role="tabpanel" aria-label="Тестирование">'
@@ -61,14 +68,14 @@ final class YakovlevTestPage
             .'<h2 class="section-title">Подключение для проверки</h2>'
             .self::environmentPicker($environment)
             .'<p class="registry-ui-primary">'.Support::e($party['name'].' · ИНН '.$party['inn'].' · КПП '.$party['kpp']).'</p>'
-            .'<p class="registry-ui-secondary">1С · '.($local?'локальная модель тестовой базы':self::ENVIRONMENTS[$environment])
+            .'<p class="registry-ui-secondary">1С · '.($sandbox?'демобаза /yakovlev_odata':($local?'локальная модель тестовой базы':self::ENVIRONMENTS[$environment]))
             .' · Диадок · '.($local?'подставной ящик':'действия недоступны').'</p>'
             .'<div class="form-alert alert-info" role="status"><span class="alert-mark" aria-hidden="true">i</span>'
             .'<div class="alert-body"><div class="alert-body-title">'.($local
                 ? 'Тестовые операции выполняются в этой сессии ERP. Внешние запросы отключены.'
-                : 'Операции записи для выбранной базы недоступны.').'</div></div></div></section>';
+                : ($live ? 'Действия записываются в демобазу 1С. Диадок отключён.' : 'Операции записи для выбранной базы недоступны.')).'</div></div></div></section>';
         if ($notice !== null && isset($run['results'][$notice])) {
-            $body .= '<div class="form-alert alert-success" role="status"><span class="alert-mark" aria-hidden="true">✓</span>'
+            $body .= '<div class="form-alert alert-info" role="status"><span class="alert-mark" aria-hidden="true">i</span>'
                 .'<div class="alert-body"><div class="alert-body-title">'.Support::e(
                     YakovlevTestRun::GROUPS[$notice][0].' · '.$run['results'][$notice]['status']
                 ).'</div></div></div>';
@@ -80,7 +87,7 @@ final class YakovlevTestPage
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
             $canEdit = in_array($slot,['invitation','draft'],true) ? $canEditEdo : $canEditOnec;
-            $body .= self::operation($run,$slot,$group,$canEdit);
+            $body .= self::operation($run,$slot,$group,$canEdit,$live);
         }
         $body .= '</form></section>';
         return View::page(YakovlevImport::TITLE,$body,'connection-onec-yakovlev');
@@ -104,7 +111,7 @@ final class YakovlevTestPage
             .'<button class="btn btn-secondary" type="submit">Выбрать базу</button></div></form>';
     }
 
-    private static function operation(?array $run,string $slot,array $group,bool $canEdit): string
+    private static function operation(?array $run,string $slot,array $group,bool $canEdit,bool $live): string
     {
         [$title,$add,$undo] = $group;
         $e = Support::e(...);
@@ -132,7 +139,7 @@ final class YakovlevTestPage
         $html .= '<div class="inline-actions">';
         foreach (['add'=>$add,'undo'=>$undo] as $operation=>$label) {
             $problem = !$run?'Подключение для записи недоступно.':(!$canEdit?'Нет права редактирования.':
-                YakovlevTestRun::problem($run,$slot,$operation==='add'));
+                ($live ? YakovlevSandboxRun::problem($run,$slot,$operation==='add') : YakovlevTestRun::problem($run,$slot,$operation==='add')));
             $hintId = 'test-'.$slot.'-'.$operation;
             $html .= '<div class="field"><button type="submit" class="btn btn-secondary" name="test_action" value="'.$operation.':'.$slot.'"'
                 .($problem!==null?' disabled aria-describedby="'.$hintId.'"':'').'>'.$e($label).'</button>';

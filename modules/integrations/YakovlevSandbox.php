@@ -1,0 +1,109 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Integrations;
+
+final class YakovlevSandbox
+{
+    public const BASE = 'https://1c.dltkmsk.ru/yakovlev_odata/odata/standard.odata/';
+    private const COLLECTIONS = [
+        'party'=>'Catalog_Контрагенты',
+        'contract'=>'Catalog_ДоговорыКонтрагентов',
+        'currency'=>'Catalog_Валюты',
+        'item'=>'Catalog_Номенклатура',
+        'organization'=>'Catalog_Организации',
+        'invoice'=>'Document_СчетНаОплатуПокупателю',
+    ];
+
+    public function __construct(private array $profile, public readonly string $item,public readonly int $actor) {}
+
+    public static function configured(): ?self
+    {
+        if (getenv('APP_STAND')!=='ui') return null;
+        $file = APP_ROOT.'/.local/onec-yakovlev-sandbox.json';
+        if (!is_file($file)) return null;
+        if (is_link($file) || filesize($file)>2048) throw new \RuntimeException('ONEC_SANDBOX_CONFIG');
+        $data = json_decode(file_get_contents($file),true,8,JSON_THROW_ON_ERROR);
+        if (($data['scope']??null)!=='yakovlev-demo-odata' || ($data['base']??null)!==self::BASE
+            || ($data['profile']??null)!=='working-mounted-main-20261116-v1'
+            || !is_int($data['actor']??null) || $data['actor']<1) {
+            throw new \RuntimeException('ONEC_SANDBOX_CONFIG');
+        }
+        $profile = Config::profile('onec',$data['profile']);
+        if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
+        return new self($profile,OnecMapping::guid($data['item']??null),$data['actor']);
+    }
+
+    public function lookup(string $group,string $filter,array $fields): array
+    {
+        [$status,$result] = $this->request('GET',$group,null,[
+            '$top'=>2,'$filter'=>$filter,'$select'=>implode(',',$fields),
+        ]);
+        if ($status!==200 || !is_array($result['value']??null) || !array_is_list($result['value'])) {
+            throw new \RuntimeException('ONEC_SANDBOX_LOOKUP');
+        }
+        return $result['value'];
+    }
+
+    public function get(string $group,string $id): ?array
+    {
+        [$status,$value] = $this->request('GET',$group,$id);
+        if ($status===404) return null;
+        if ($status!==200 || ($value['Ref_Key']??null)!==$id) throw new \RuntimeException('ONEC_SANDBOX_READBACK');
+        return $value;
+    }
+
+    public function create(string $group,array $body): void
+    {
+        $id = OnecMapping::guid($body['Ref_Key']??null);
+        [$status,$result] = $this->request('POST',$group,null,[],$body);
+        if ($status!==201 || ($result['Ref_Key']??null)!==$id) {
+            throw new \RuntimeException('ONEC_SANDBOX_CREATE_HTTP_'.$status);
+        }
+    }
+
+    public function delete(string $group,string $id,string $version): void
+    {
+        [$status] = $this->request('DELETE',$group,$id,[],null,$version);
+        if ($status!==204) throw new \RuntimeException('ONEC_SANDBOX_DELETE_HTTP_'.$status);
+        if ($this->get($group,$id)!==null) throw new \RuntimeException('ONEC_SANDBOX_DELETE_READBACK');
+    }
+
+    private function request(
+        string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null
+    ): array {
+        $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
+        if ($method!=='GET' && !in_array($group,['party','invoice','contract'],true)) {
+            throw new \InvalidArgumentException('ONEC_SANDBOX_READ_ONLY_COLLECTION');
+        }
+        $resource = rawurlencode($collection).($id!==null?"(guid'".OnecMapping::guid($id)."')":'');
+        $url = self::BASE.$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
+        $headers = ['Accept: application/json'];
+        if ($body!==null) $headers[] = 'Content-Type: application/json';
+        if ($version!==null) {
+            if (!preg_match('/\A[A-Za-z0-9+\/=]{1,100}\z/D',$version)) throw new \RuntimeException('ONEC_SANDBOX_VERSION');
+            $headers[] = 'If-Match: '.$version;
+        }
+        $ch = curl_init($url);
+        $bytes = '';
+        $opts = [
+            CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPAUTH=>CURLAUTH_BASIC,
+            CURLOPT_USERNAME=>$this->profile['username'],CURLOPT_PASSWORD=>$this->profile['password'],
+            CURLOPT_HTTPHEADER=>$headers,CURLOPT_RESOLVE=>['1c.dltkmsk.ru:443:89.208.213.32'],
+            CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_FOLLOWLOCATION=>false,
+            CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,CURLOPT_TIMEOUT=>12,
+            CURLOPT_WRITEFUNCTION=>static function($ch,string $data)use(&$bytes):int {
+                if (strlen($bytes)+strlen($data)>1048576) return 0;
+                $bytes .= $data;
+                return strlen($data);
+            },
+        ];
+        if ($body!==null) $opts[CURLOPT_POSTFIELDS] = OnecMapping::json($body);
+        if ($ca=Support::caFile()) $opts[CURLOPT_CAINFO] = $ca;
+        curl_setopt_array($ch,$opts);
+        if (!curl_exec($ch) || curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32') {
+            throw new \RuntimeException('ONEC_SANDBOX_NETWORK_'.curl_errno($ch));
+        }
+        return [curl_getinfo($ch,CURLINFO_RESPONSE_CODE),json_decode($bytes,true)];
+    }
+}
