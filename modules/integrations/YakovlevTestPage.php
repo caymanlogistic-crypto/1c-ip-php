@@ -96,6 +96,8 @@ final class YakovlevTestPage
             .'<p class="registry-ui-secondary">'.match (true) {
                 $environment==='production' => 'Запись в боевую базу заблокирована.',
                 $local => 'Локальная проверка в ERP.',
+                $live && isset($run['reference']['rent']) => 'Демобаза 1С /yakovlev_odata. ИП Яковлев → ООО «ПЛАНЭКС». '
+                    .Support::e(YakovlevRentalExample::rentTerms($run['reference']['rent'])),
                 $live && isset($run['reference']) => 'Запись в демобазу 1С /yakovlev_odata. Сценарий аренды по архивному образцу.',
                 $live => 'Запись в демобазу 1С /yakovlev_odata.',
                 $sandbox!==null => 'Прогон доступен назначенному администратору.',
@@ -317,6 +319,10 @@ final class YakovlevTestPage
         }
         if ($slot==='contract' && !empty($result['description'])) {
             $html .= '<p class="registry-ui-secondary">'.$e($result['description']).'</p>';
+            if (!empty($result['terms'])) $html .= '<p class="registry-ui-secondary">'.$e($result['terms']).'</p>';
+        }
+        if ($record && isset($run['reference']['rent']) && in_array($slot,['invoice','sale','upd'],true)) {
+            $html .= '<p class="registry-ui-secondary">'.$e($run['records']['invoice']['lines'][0]['description']).'</p>';
         }
         $wrap = static fn(string $value): string=>str_replace('-','-<wbr>',Support::e($value));
         $html .= '<p class="registry-ui-secondary registry-ui-reason">ID '.$wrap($result['id']).'</p>';
