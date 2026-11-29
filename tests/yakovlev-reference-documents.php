@@ -58,6 +58,14 @@ $stateFile = tempnam(sys_get_temp_dir(),'yakovlev-reference-');
 $service = new YakovlevSandboxRun($api,1);
 (new ReflectionProperty($service,'file'))->setValue($service,$stateFile);
 try {
+    $ready = YakovlevTestRun::start();
+    $ready['records']['party'] = $run['records']['party'];
+    file_put_contents($stateFile,Support::json($ready));
+    $adopted = $service->read();
+    verify($adopted['reference']===$data && $adopted['records']===$ready['records']
+        && $adopted['id']===$ready['id'] && $adopted['revision']===$ready['revision']+1,
+        'Enable the reference before the contract while retaining the existing demo party');
+    verify($service->read()['revision']===$adopted['revision'],'Reading again does not change the revision');
     $invoice['Posted'] = true;
     file_put_contents($stateFile,Support::json($run));
     $service->reconcile($run['id'],$run['revision']);

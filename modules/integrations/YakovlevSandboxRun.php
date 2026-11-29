@@ -21,6 +21,12 @@ final class YakovlevSandboxRun
         try {
             if (!is_file($this->file)) $this->save($this->newRun());
             $run = $this->load();
+            if ($this->client->reference!==null && !isset($run['reference']) && !isset($run['pending']) && !isset($run['contract'])
+                && !array_diff_key($run['records'],['party'=>true])) {
+                $run['reference'] = $this->client->reference;
+                $run['revision']++;
+                $this->save($run);
+            }
             if ($contract = self::contractRecord($run)) {
                 $run['records']['contract'] = $contract;
                 $run['results']['contract'] = ($run['results']['contract']??[])+$contract;
