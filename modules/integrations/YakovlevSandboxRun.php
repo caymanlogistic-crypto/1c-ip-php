@@ -148,6 +148,10 @@ final class YakovlevSandboxRun
                 if (($attempt['kind']??null)==='upd') $run['pending']['failure_code']=$code;
                 $run['results'][$group] = $this->receipt($attempt['id']??'—',$run['id'],isset($run['pending'])
                     ? self::UNCONFIRMED.' · '.$code : 'Ошибка проверки · '.$code);
+                if ($error instanceof YakovlevUpdCreateError && ($attempt['operation']??null)==='upd-create') {
+                    $run['pending']['provider_error'] = $error->details;
+                    $this->save($run);
+                }
                 if ($attempt) $this->confirmUnknown($run);
             }
             $this->save($run);
