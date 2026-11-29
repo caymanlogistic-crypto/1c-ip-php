@@ -6,6 +6,7 @@ import os
 import pathlib
 import socket
 import subprocess
+import sys
 import tempfile
 
 LOCAL = pathlib.Path('/srv/1c-ip-php/ui/data/local')
@@ -18,10 +19,21 @@ HOSTS = {
     'mosvodokanal': ('onewind.mosvodokanal.ru',),
     'pik': ('resident-cabinet-back.pik-software.ru', 'storage.pik-software.ru'),
 }
+YAKOVLEV_DIADOC_HOSTS = ('identity.kontur.ru', 'diadoc-api.kontur.ru')
 
 
 def run(*args, check=True):
     return subprocess.run(args, check=check, text=True, capture_output=True)
+
+
+def resolve_pins(hosts):
+    out = {}
+    for name in hosts:
+        ips = {x[4][0] for x in socket.getaddrinfo(name, 443, socket.AF_INET, socket.SOCK_STREAM)}
+        if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+            raise RuntimeError('CABINET_NETWORK_DNS')
+        out[name] = min(ips, key=ipaddress.ip_address)
+    return out
 
 
 def pins(admission):
@@ -30,14 +42,23 @@ def pins(admission):
     profiles = admission['profiles']
     if set(profiles) - set(HOSTS):
         raise RuntimeError('CABINET_NETWORK_PROVIDER')
-    out = {}
-    for provider in profiles:
-        for name in HOSTS[provider]:
-            ips = {x[4][0] for x in socket.getaddrinfo(name, 443, socket.AF_INET, socket.SOCK_STREAM)}
-            if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
-                raise RuntimeError('CABINET_NETWORK_DNS')
-            out[name] = min(ips, key=ipaddress.ip_address)
-    return out
+    return resolve_pins(name for provider in profiles for name in HOSTS[provider])
+
+
+def yakovlev_diadoc_pins():
+    marker = LOCAL/'yakovlev-diadoc-api-network.json'
+    if marker.is_symlink() or not marker.is_file():
+        return {}
+    info = marker.stat()
+    if info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 256:
+        return {}
+    if marker.read_text().strip() != '{"scope":"yakovlev-diadoc-api"}':
+        return {}
+    try:
+        return resolve_pins(YAKOVLEV_DIADOC_HOSTS)
+    except (OSError, RuntimeError):
+        print('YAKOVLEV_DIADOC_DNS_UNAVAILABLE', file=sys.stderr)
+        return {}
 
 
 def reset(table, parent):
@@ -56,7 +77,7 @@ def main():
     marker = LOCAL/'cabinet-hourly-read.json'
     if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096:
         raise RuntimeError('CABINET_NETWORK_ADMISSION')
-    mapping = pins(json.loads(marker.read_text()))
+    mapping = pins(json.loads(marker.read_text())) | yakovlev_diadoc_pins()
     container = json.loads(run('docker', 'inspect', 'ipphp-ui-app-1').stdout)[0]
     networks = container['NetworkSettings']['Networks']
     if (not container['State']['Running'] or set(networks) != {'ipphp-ui_backend'}
