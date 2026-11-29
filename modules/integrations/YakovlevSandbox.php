@@ -6,6 +6,7 @@ namespace Modules\Integrations;
 final class YakovlevSandbox
 {
     public const BASE = 'https://1c.dltkmsk.ru/yakovlev_odata/odata/standard.odata/';
+    public const PRODUCTION_BASE = 'https://1c.dltkmsk.ru/yakovlev/odata/standard.odata/';
     public const NETWORK_TIMEOUT = 'ONEC_SANDBOX_NETWORK_28';
     public const TIMEOUT_MESSAGE = 'Демобаза 1С не ответила за отведённое время.';
     public const ACCESS_DENIED = 'ONEC_SANDBOX_AUTH_DENIED';
@@ -31,7 +32,8 @@ final class YakovlevSandbox
         public readonly int $actor,
         public readonly ?string $saleSample=null,
         private ?\Closure $exchange=null,
-        public readonly ?array $reference=null
+        public readonly ?array $reference=null,
+        public readonly bool $production=false
     ) {}
 
     public function reportProgress(YakovlevTestProgress $progress): void
@@ -94,6 +96,48 @@ final class YakovlevSandbox
             ? YakovlevRentalExample::load(APP_ROOT.'/.local/onec-yakovlev-reference.json') : null;
         if ($reference!==null && $sale===null) throw new \RuntimeException('ONEC_SANDBOX_CONFIG');
         return new self($profile,OnecMapping::guid($data['item']??null),$data['actor'],$sale,reference:$reference);
+    }
+
+    public static function configuredProduction(): ?self
+    {
+        if (getenv('APP_STAND')!=='ui') return null;
+        $path = APP_ROOT.'/.local/onec-yakovlev-production-write.json';
+        if (!is_file($path)) return null;
+        if (is_link($path) || filesize($path)>2048) throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+        $settings = json_decode(file_get_contents($path),true,8,JSON_THROW_ON_ERROR);
+        $readPath = APP_ROOT.'/.local/onec-yakovlev-read.json';
+        if (is_link($readPath) || !is_file($readPath) || filesize($readPath)>1024) {
+            throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+        }
+        $read = json_decode(file_get_contents($readPath),true,8,JSON_THROW_ON_ERROR);
+        $reference = YakovlevRentalExample::load(APP_ROOT.'/.local/onec-yakovlev-production-reference.json');
+        self::assertProductionCase($settings,$read,$reference);
+        $profile = Config::profile('onec',$settings['profile']);
+        if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
+        return new self($profile,OnecMapping::guid($settings['item']??null),$settings['actor'],
+            OnecMapping::guid($settings['sale_sample']??null),reference:$reference,production:true);
+    }
+
+    public static function assertProductionCase(array $settings,array $read,array $reference): void
+    {
+        $rent = $reference['rent']??[];
+        if (($settings['scope']??null)!=='yakovlev-production-planex-training'
+            || ($settings['base']??null)!==self::PRODUCTION_BASE
+            || ($read['scope']??null)!=='yakovlev-get-only'
+            || ($read['organization']??null)!==OnecMapping::ORGANIZATION
+            || !is_string($settings['profile']??null) || $settings['profile']!==($read['profile']??null)
+            || !is_int($settings['actor']??null) || $settings['actor']<1
+            || ($reference['contract_number']??null)!=='Т-405-WEB-01'
+            || ($reference['contract_date']??null)!=='2026-10-01'
+            || ($rent['period']??null)!=='2026-10-01' || ($rent['office']??null)!=='405'
+            || ($rent['gross']??null)!=='500000.00' || ($rent['item_code']??null)!=='00-00000060'
+            || ($rent['seller']['inn']??null)!=='390613939405'
+            || ($rent['buyer']['inn']??null)!==YakovlevTestRun::PARTY['inn']
+            || ($rent['buyer']['kpp']??null)!==YakovlevTestRun::PARTY['kpp']
+            || ($rent['buyer']['edo']??null)!==YakovlevDiadocApi::BUYER_EDO
+            || !YakovlevRentalExample::hasUpdDetails($rent)) {
+            throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+        }
     }
 
     public function lookup(string $group,string $filter,array $fields): array
@@ -207,7 +251,7 @@ final class YakovlevSandbox
             $resource .= $posting ? '/Post' : '/Unpost';
             if ($posting) $query['PostingModeOperational'] = 'false';
         }
-        $url = self::BASE.$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
+        $url = ($this->production ? self::PRODUCTION_BASE : self::BASE).$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
         $headers = ['Accept: application/json'];
         if ($body!==null) $headers[] = 'Content-Type: application/json';
         if ($version!==null) {

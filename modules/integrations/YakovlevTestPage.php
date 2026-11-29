@@ -21,7 +21,8 @@ final class YakovlevTestPage
         $actor = (int)Auth::user()['id'];
         $canEditEdo = $canEditOnec && PageView::canEdit('diadoc','integrations.write');
         $localEdo = $local && $canEditEdo && Auth::user()['role']==='admin';
-        $sandbox = $environment==='test' ? YakovlevSandbox::configured() : null;
+        $production = $environment==='production';
+        $sandbox = $production ? YakovlevSandbox::configuredProduction() : YakovlevSandbox::configured();
         $live = $sandbox && $canEditOnec && $actor===$sandbox->actor && Auth::user()['role']==='admin';
         $liveRun = $live ? new YakovlevSandboxRun($sandbox,$actor) : null;
         $diadoc = match (true) {
@@ -33,8 +34,8 @@ final class YakovlevTestPage
         $url = self::URL.'&environment='.$environment;
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             Http::checkCsrf();
-            if ((!$local && !$live) || !$canEditOnec || ($_POST['environment'] ?? null) !== 'test') {
-                throw new \RuntimeException('Запуск доступен в демобазе назначенному администратору.',403);
+            if ((!$local && !$live) || !$canEditOnec || ($_POST['environment'] ?? null) !== $environment) {
+                throw new \RuntimeException('Прогон доступен назначенному администратору выбранной базы.',403);
             }
             $action = $_POST['test_action'] ?? null;
             $runId = $_POST['run'] ?? null;
@@ -54,6 +55,10 @@ final class YakovlevTestPage
                     if ($progress && $liveRun) $sandbox->reportProgress($progress);
                     return self::command($liveRun,$actor,$run,$canEditEdo,$action,$runId,$revision,$progress);
                 };
+            }
+            if ($production) {
+                $execute = $command;
+                $command = static fn(?YakovlevTestProgress $progress): array=>self::productionCommand($action,$execute,$progress);
             }
             if (($_SERVER['HTTP_ACCEPT']??'')===YakovlevTestProgress::CONTENT_TYPE) YakovlevTestProgress::stream($command);
             $command(null);
@@ -91,7 +96,10 @@ final class YakovlevTestPage
         $cleanupNotice = $run ? ($_SESSION['yakovlev_cleanup_notice'][$actor]??null) : null;
         if ($run) unset($_SESSION['yakovlev_cleanup_notice'][$actor]);
         $feedback = $cleanupNotice ?? ($notice!==null && !isset(YakovlevTestRun::GROUPS[$notice]) ? $notice : null);
-        $canClean = $run && $canEditOnec && !isset($run['pending']) && $run['records'];
+        $diadocReceipts = $production && $live ? YakovlevDiadocApi::productionReceipts() : ($diadoc?->receipts()??[]);
+        $draft = $diadocReceipts['drafts'][$diadocReceipts['last_draft']??'']??[];
+        $productionDraftOpen = $production && self::draftOpen($draft);
+        $canClean = !$productionDraftOpen && $run && $canEditOnec && !isset($run['pending']) && $run['records'];
         if ($local && !$canEditEdo && (isset($run['records']['invitation']) || isset($run['records']['draft']))) {
             $canClean = false;
         }
@@ -111,7 +119,9 @@ final class YakovlevTestPage
             .'<div><p class="registry-ui-primary">'.Support::e($party['name']).'</p>'
             .'<p class="registry-ui-secondary">'.Support::e('ИНН '.$party['inn'].' · КПП '.$party['kpp']).'</p></div>'
             .'<p class="registry-ui-secondary">'.match (true) {
-                $environment==='production' => 'Запись в боевую базу заблокирована.',
+                $production && $live => 'Боевая 1С /yakovlev. Учебный прогон ПЛАНЭКС. '
+                    .Support::e(YakovlevRentalExample::rentTerms($run['reference']['rent'])),
+                $production => 'Боевой учебный прогон недоступен для этой учётной записи.',
                 $local => 'Локальная проверка в ERP.',
                 $live && isset($run['reference']['rent']) => 'Демобаза 1С /yakovlev_odata. ИП Яковлев → ООО «ПЛАНЭКС». '
                     .Support::e(YakovlevRentalExample::rentTerms($run['reference']['rent'])),
@@ -144,17 +154,18 @@ final class YakovlevTestPage
             .'<div class="table-scroll" role="region" tabindex="0" aria-labelledby="yakovlev-test-results">'
             .'<table class="table registry-ui-table registry-ui-data" aria-labelledby="yakovlev-test-results">'
             .'<thead><tr><th scope="col">Этап</th><th scope="col">Результат</th><th scope="col">Детали результата</th><th scope="col">Действия</th></tr></thead><tbody>';
-        $diadocReceipts = $diadoc?->receipts()??[];
         $draftSource = $live && YakovlevSandboxRun::hasRentalUpd($run) ? $run['records']['upd'] : null;
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
+            if ($production && $slot==='invitation') continue;
             $edo = in_array($slot,['invitation','draft'],true);
             if ($edo && ($local || ($live && $canEditEdo))) {
-                $body .= self::diadocRow($slot,$group[0],$diadocReceipts,$diadoc!==null,$localEdo||$live,$draftSource!==null);
+                $body .= self::diadocRow($slot,$group[0],$diadocReceipts,$diadoc!==null,$localEdo||$live,$draftSource!==null,$production);
                 continue;
             }
             $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true)
                 && (!in_array($slot,['sale','upd'],true) || $sandbox->saleSample!==null));
-            $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot,$slot==='sale' && $saleCanDelete);
+            $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot,
+                $slot==='sale' && $saleCanDelete,$production,$slot==='upd' && $productionDraftOpen);
         }
         $body .= '</tbody></table></div></section>';
         if ($canClean) {
@@ -166,15 +177,18 @@ final class YakovlevTestPage
                 'Проведение будет снято, затем учебная реализация будет удалена.');
         }
         if ($diadoc) {
-            $body .= self::confirm('yakovlev-diadoc-invite','Отправить приглашение','diadoc:invite',
-                'Приглашение уйдёт из рабочего ящика ИП Яковлева в Диадок ООО «ПЛАНЭКС».');
-            if ($draftSource!==null) $body .= self::diadocDraftDialog($draftSource);
+            if (!$production) {
+                $body .= self::confirm('yakovlev-diadoc-invite','Отправить приглашение','diadoc:invite',
+                    'Приглашение уйдёт из рабочего ящика ИП Яковлева в Диадок ООО «ПЛАНЭКС».');
+            }
+            if ($draftSource!==null && (!$production || !isset($draft['message']) || !empty($draft['removed']))) {
+                $body .= self::diadocDraftDialog($draftSource);
+            }
             $invitation = $diadocReceipts['invitation']??[];
-            if (!empty($invitation['can_revoke'])) {
+            if (!$production && !empty($invitation['can_revoke'])) {
                 $body .= self::confirm('yakovlev-diadoc-revoke','Отозвать приглашение','diadoc:revoke:'.$invitation['task'],
                     'Отозвать исходящее приглашение ООО «ПЛАНЭКС», которое ещё ожидает ответа?');
             }
-            $draft = $diadocReceipts['drafts'][$diadocReceipts['last_draft']??'']??[];
             if (isset($draft['message']) && empty($draft['removed'])) {
                 $body .= self::confirm('yakovlev-diadoc-remove-draft','Удалить черновик УПД','diadoc:remove-draft:'.$draft['message'],
                     Support::e('Удалить из Диадока черновик УПД № '.$draft['number'].' от '.$draft['date'].'? Восстановить его будет нельзя.'));
@@ -189,6 +203,32 @@ final class YakovlevTestPage
         return View::page(YakovlevImport::TITLE,
             PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing').$body,
             'connection-onec-yakovlev',['yakovlev-testing-progress.js']);
+    }
+
+    private static function draftOpen(array $draft): bool
+    {
+        return empty($draft['removed']) && (isset($draft['message']) || isset($draft['sha256']));
+    }
+
+    private static function productionCommand(
+        string $action,callable $execute,?YakovlevTestProgress $progress
+    ): array {
+        $lock = fopen(APP_ROOT.'/private/integrations/yakovlev-production-planex.lock','c');
+        if (!$lock || !flock($lock,LOCK_EX|LOCK_NB)) {
+            throw new \RuntimeException('Другая операция учебного прогона ещё выполняется.',409);
+        }
+        try {
+            if (in_array($action,['cleanup','undo:upd'],true)) {
+                $receipts = YakovlevDiadocApi::productionReceipts();
+                if (self::draftOpen($receipts['drafts'][$receipts['last_draft']??'']??[])) {
+                    throw new \RuntimeException('Сначала завершите операцию с черновиком Диадока и удалите черновик.',409);
+                }
+            }
+            [$message,$failed] = $execute($progress);
+            return [str_replace('в демобазе','в боевой 1С',str_replace('из демобазы','из боевой 1С',$message)),$failed];
+        } finally {
+            fclose($lock);
+        }
     }
 
     private static function diadocCommand(
@@ -216,7 +256,7 @@ final class YakovlevTestPage
         return [$message,$failed];
     }
 
-    private static function diadocRow(string $slot,string $title,array $receipts,bool $enabled,bool $admin,bool $hasSource): string
+    private static function diadocRow(string $slot,string $title,array $receipts,bool $enabled,bool $admin,bool $hasSource,bool $production=false): string
     {
         $draft = $slot==='draft';
         $receipt = $draft ? ($receipts['drafts'][$receipts['last_draft']??'']??[]) : ($receipts['invitation']??[]);
@@ -239,7 +279,8 @@ final class YakovlevTestPage
                 : self::button('diadoc:status','Проверить обмен','secondary')
                     .(empty($receipt['attempted']) ? '<button class="btn btn-primary" type="button" data-dialog="yakovlev-diadoc-invite">Отправить приглашение</button>' : '');
             if ($draft && isset($receipt['message']) && empty($receipt['removed'])) {
-                $actions .= '<button class="btn btn-secondary" type="button" data-dialog="yakovlev-diadoc-remove-draft">Удалить черновик УПД</button>';
+                $remove = '<button class="btn btn-secondary" type="button" data-dialog="yakovlev-diadoc-remove-draft">Удалить черновик УПД</button>';
+                $actions = $production ? $remove : $actions.$remove;
             }
             if (!$draft && !empty($receipt['can_revoke'])) {
                 $actions .= '<button class="btn btn-secondary" type="button" data-dialog="yakovlev-diadoc-revoke">Отозвать приглашение</button>';
@@ -336,12 +377,13 @@ final class YakovlevTestPage
     }
 
     private static function operation(
-        ?array $run,string $slot,array $group,bool $canEdit,bool $live,bool $available,bool $announce,bool $saleCanDelete
+        ?array $run,string $slot,array $group,bool $canEdit,bool $live,bool $available,bool $announce,bool $saleCanDelete,bool $production,bool $draftOpen
     ): string {
         [$title,$add,$undo] = $group;
         $result = $run['results'][$slot] ?? null;
         $status = $result ? self::resultTitle(explode(' · ONEC_',$result['status'],2)[0])
             : ($run ? ($available?'Не запущен':'Не подключён') : '—');
+        if ($production) $status = str_replace(['в демобазе','из демобазы'],['в боевой 1С','из боевой 1С'],$status);
         $tone = match (true) {
             str_starts_with($status,'Ошибка') => ' registry-ui-error',
             $result && ($run['records'][$slot]['status']??null)===$result['status'] => ' registry-ui-success',
@@ -352,14 +394,14 @@ final class YakovlevTestPage
             .($announce?' role="status"':'').'><span class="registry-ui-status'.$tone.'">'.Support::e($status).'</span>';
         if ($result) $html .= self::summary($result);
         $html .= '</div></td><td>';
-        $html .= $result ? self::evidence($run,$slot,$result,$canEdit) : '<span class="registry-ui-missing">—</span>';
+        $html .= $result ? self::evidence($run,$slot,$result,$canEdit,$production) : '<span class="registry-ui-missing">—</span>';
         $html .= '</td><td>';
         if (!$run || !$available || !$canEdit || isset($run['pending'])) {
             return $html.'<span class="registry-ui-missing">—</span></td></tr>';
         }
         $problem = $live ? YakovlevSandboxRun::problem(...) : YakovlevTestRun::problem(...);
         $addProblem = $problem($run,$slot,true);
-        $undoProblem = $problem($run,$slot,false);
+        $undoProblem = $draftOpen ? 'Сначала удалите черновик Диадока.' : $problem($run,$slot,false);
         $html .= '<div class="demo-row">';
         if ($addProblem===null) {
             if ($slot==='sale') $add = isset($run['records']['sale'])?'Провести реализацию':'Создать и провести';
@@ -416,18 +458,19 @@ final class YakovlevTestPage
         return $html;
     }
 
-    private static function evidence(array $run,string $slot,array $result,bool $canEdit): string
+    private static function evidence(array $run,string $slot,array $result,bool $canEdit,bool $production): string
     {
         $e = Support::e(...);
         $html = '';
         $record = $run['records'][$slot]??null;
         $reference = isset($run['reference']) && !isset($run['pending']);
+        $downloadUrl = self::URL.($production?'&amp;environment=production':'');
         if ($slot==='upd' && $canEdit && $record && ($reference || isset($record['xml']))
             && (!isset($run['reference']['rent']) || YakovlevSandboxRun::hasRentalUpd($run))) {
-            $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($record['id']).'" download>Скачать учебный XML</a></p>';
+            $html .= '<p><a href="'.$downloadUrl.'&amp;xml='.$e($record['id']).'" download>Скачать учебный XML</a></p>';
         }
         if ($slot==='invoice' && $canEdit && $reference && $record) {
-            $html .= '<p><a href="'.self::URL.'&amp;pdf='.$e($record['id']).'" download>Скачать PDF для сверки</a></p>';
+            $html .= '<p><a href="'.$downloadUrl.'&amp;pdf='.$e($record['id']).'" download>Скачать PDF для сверки</a></p>';
         }
         if ($slot==='contract' && !empty($result['description'])) {
             $html .= '<p class="registry-ui-secondary">'.$e($result['description']).'</p>';
@@ -456,6 +499,9 @@ final class YakovlevTestPage
         $summary = self::resultTitle($summary);
         if ($code===YakovlevSandbox::NETWORK_TIMEOUT) {
             return rtrim($summary,'.').'. '.YakovlevSandbox::TIMEOUT_MESSAGE.' ('.$code.')';
+        }
+        if ($code==='ONEC_YAKOVLEV_PRODUCTION_PARTY_EXISTS') {
+            return 'В рабочей 1С уже есть контрагент с этим ИНН. Учебный дубль не создан.';
         }
         if ($code==='ONEC_SANDBOX_FOREIGN_DEPENDENCY') {
             return 'Запись осталась в 1С, потому что с ней связан другой документ.';

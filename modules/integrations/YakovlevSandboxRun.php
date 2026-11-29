@@ -12,7 +12,7 @@ final class YakovlevSandboxRun
 
     public function __construct(private YakovlevSandbox $client,int $actor)
     {
-        $suffix = isset($client->reference['rent']) ? '-rent' : '';
+        $suffix = $client->production ? '-production-planex' : (isset($client->reference['rent']) ? '-rent' : '');
         $this->file = APP_ROOT.'/private/integrations/yakovlev-sandbox-'.$actor.$suffix.'.json';
     }
 
@@ -654,6 +654,10 @@ final class YakovlevSandboxRun
             $inn = YakovlevTestRun::PARTY['inn'];
             $name = 'ПЛАНЭКС (тест ERP)';
             if (isset($run['reference']['rent'])) {
+                if ($this->client->production && $this->client->lookup('party',
+                    "ИНН eq '$inn' and DeletionMark eq false and IsFolder eq false",['Ref_Key'])) {
+                    throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_PARTY_EXISTS');
+                }
                 $name = self::rentalPartyName($run);
             } else {
                 $matches = $this->client->lookup('party',"ИНН eq '$inn' and DeletionMark eq false and IsFolder eq false",

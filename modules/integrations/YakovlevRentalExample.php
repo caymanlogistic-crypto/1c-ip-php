@@ -121,7 +121,14 @@ final class YakovlevRentalExample
         foreach ($data['lines'] as $line) {
             $code = $line['code'];
             if (!isset($items[$code])) {
-                $found = $client->lookup('item',"Code eq '$code' and DeletionMark eq false and IsFolder eq false",['Ref_Key','DataVersion','Услуга']);
+                if ($client->production) {
+                    $item = $client->get('item',$client->item);
+                    $found = $item && ($item['Code']??null)===$code && ($item['DeletionMark']??null)===false
+                        && ($item['IsFolder']??null)===false ? [$item] : [];
+                } else {
+                    $found = $client->lookup('item',"Code eq '$code' and DeletionMark eq false and IsFolder eq false",
+                        ['Ref_Key','DataVersion','Услуга']);
+                }
                 if (count($found)!==1 || ($found[0]['Услуга']??null)!==true) {
                     throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_ITEM');
                 }
