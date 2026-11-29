@@ -66,41 +66,42 @@ final class YakovlevTestPage
         $notice = $run ? ($_SESSION['yakovlev_test_notice'][$actor] ?? null) : null;
         if ($run) unset($_SESSION['yakovlev_test_notice'][$actor]);
         $party = YakovlevTestRun::PARTY;
-        $body = PageView::header(YakovlevImport::TITLE,'Проверка цепочки 1С и Диадока','').PageView::tabs($tabs,'testing');
-        $body .= '<section class="demo-stack" role="tabpanel" aria-label="Тестирование">'
-            .'<section class="table-card registry-ui-card panel-section">'
-            .'<h2 class="section-title">Подключение для проверки</h2>'
+        $body = PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing');
+        $body .= '<section class="demo-stack demo-form-width" role="tabpanel" aria-label="Тестирование">'
+            .'<section class="table-card registry-ui-card panel-section demo-stack">'
             .self::environmentPicker($environment)
-            .'<p class="registry-ui-primary">'.Support::e($party['name'].' · ИНН '.$party['inn'].' · КПП '.$party['kpp']).'</p>'
-            .'<p class="registry-ui-secondary">1С · '.($sandbox?'демобаза /yakovlev_odata':($local?'локальная модель тестовой базы':self::ENVIRONMENTS[$environment]))
-            .' · Диадок · '.($local?'подставной ящик':'действия недоступны').'</p>'
-            .'<div class="form-alert alert-info" role="status"><span class="alert-mark" aria-hidden="true">i</span>'
-            .'<div class="alert-body"><div class="alert-body-title">'.($local
-                ? 'Тестовые операции выполняются в этой сессии ERP. Внешние запросы отключены.'
-                : ($live ? 'Действия записываются в демобазу 1С. Диадок отключён.' : 'Операции записи для выбранной базы недоступны.')).'</div></div></div></section>';
-        if ($notice !== null && isset($run['results'][$notice])) {
-            $body .= '<div class="form-alert alert-info" role="status"><span class="alert-mark" aria-hidden="true">i</span>'
-                .'<div class="alert-body"><div class="alert-body-title">'.Support::e(
-                    YakovlevTestRun::GROUPS[$notice][0].' · '.$run['results'][$notice]['status']
-                ).'</div></div></div>';
-        }
+            .'<div><p class="registry-ui-primary">'.Support::e($party['name']).'</p>'
+            .'<p class="registry-ui-secondary">'.Support::e('ИНН '.$party['inn'].' · КПП '.$party['kpp']).'</p></div>'
+            .'<p class="registry-ui-secondary">'.match (true) {
+                $environment==='production' => 'Запись в боевую базу заблокирована.',
+                $local => 'Локальная проверка в ERP.',
+                $live => 'Запись в демобазу 1С /yakovlev_odata.',
+                $sandbox!==null => 'Прогон доступен назначенному администратору.',
+                default => 'Подключение к демобазе недоступно.',
+            }.'</p></section>';
         $body .= '<form method="post" action="'.Support::e($url).'" class="demo-stack">'
             .'<input type="hidden" name="_csrf" value="'.Support::e(Http::csrf()).'">'
             .'<input type="hidden" name="environment" value="'.$environment.'">'
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
         if ($liveRun && isset($run['pending'])) {
-            $body .= '<section class="table-card registry-ui-card panel-section">'
-                .'<h2 class="section-title">Сверка результата</h2>'
-                .'<p class="registry-ui-secondary">'.Support::e('ID в 1С '.$run['pending']['id']).'</p>'
-                .'<button type="submit" name="test_action" value="reconcile" class="btn btn-secondary">Сверить в 1С</button>'
+            $body .= '<section class="table-card registry-ui-card panel-section demo-stack">'
+                .'<h2 class="section-title">Нужна сверка с 1С</h2>'
+                .'<p class="registry-ui-secondary">ERP проверит результат по существующему ID.</p>'
+                .'<div class="demo-row"><button type="submit" name="test_action" value="reconcile" class="btn btn-primary">Сверить в 1С</button></div>'
                 .'</section>';
         }
+        $body .= '<section class="table-card registry-ui-card">'
+            .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title">Результаты тестирования</h2></div>'
+            .'<div class="table-scroll" role="region" tabindex="0" aria-labelledby="yakovlev-test-results">'
+            .'<table class="table registry-ui-table registry-ui-data" aria-labelledby="yakovlev-test-results">'
+            .'<thead><tr><th scope="col">Этап</th><th scope="col">Результат</th><th scope="col">Действия</th></tr></thead><tbody>';
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
-            $canEdit = in_array($slot,['invitation','draft'],true) ? $canEditEdo : $canEditOnec;
-            $body .= self::operation($run,$slot,$group,$canEdit,$live);
+            $edo = in_array($slot,['invitation','draft'],true);
+            $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true));
+            $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot);
         }
-        $body .= '</form></section>';
+        $body .= '</tbody></table></div></section></form></section>';
         return View::page(YakovlevImport::TITLE,$body,'connection-onec-yakovlev');
     }
 
@@ -112,51 +113,80 @@ final class YakovlevTestPage
 
     private static function environmentPicker(string $environment): string
     {
-        $html = '<form method="get" class="form-grid-2"><input type="hidden" name="tab" value="testing">'
-            .'<label class="field"><span class="field-label">База для тестирования</span>'
-            .'<select name="environment" class="field-select">';
+        $html = '<form method="get"><input type="hidden" name="tab" value="testing"><div class="field">'
+            .'<label class="field-label" for="yakovlev-test-environment">База для тестирования</label>'
+            .'<div class="demo-row"><div><select id="yakovlev-test-environment" name="environment" class="field-select">';
         foreach (self::ENVIRONMENTS as $key=>$label) {
             $html .= '<option value="'.$key.'"'.($key===$environment?' selected':'').'>'.$label.'</option>';
         }
-        return $html.'</select></label><div class="inline-actions">'
-            .'<button class="btn btn-secondary" type="submit">Выбрать базу</button></div></form>';
+        return $html.'</select></div><button class="btn btn-secondary" type="submit">Выбрать базу</button></div></div></form>';
     }
 
-    private static function operation(?array $run,string $slot,array $group,bool $canEdit,bool $live): string
-    {
+    private static function operation(
+        ?array $run,string $slot,array $group,bool $canEdit,bool $live,bool $available,bool $announce
+    ): string {
         [$title,$add,$undo] = $group;
-        $e = Support::e(...);
         $result = $run['results'][$slot] ?? null;
-        $html = '<section class="table-card registry-ui-card panel-section">'
-            .'<h2 class="section-title">'.$e($title).'</h2>';
-        if ($result) {
-            $details = [$result['status']];
-            if (isset($result['number'])) $details[] = '№ '.$result['number'];
-            $details[] = date('d.m.Y',strtotime($result['date']));
-            if (isset($result['gross'])) {
-                $details[] = RegistryView::money($result['gross']).' ₽, НДС 22% · '.RegistryView::money($result['vat']).' ₽';
-            }
-            if (isset($result['recipient'])) $details[] = $result['recipient'];
-            $html .= '<p class="registry-ui-primary">'.$e(implode(' · ',$details)).'</p>'
-                .'<p class="registry-ui-secondary">'.$e('ID '.$result['id'].(isset($result['basis'])?' · основание '.$result['basis']:'')).'</p>';
-            if ($slot==='draft') {
-                $files = array_map(static fn(string $name): string=>str_replace('_','_<wbr>',Support::e($name)),array_keys($result['files']));
-                $html .= '<p class="registry-ui-secondary">Файлов в комплекте: '.count($files).' · '.implode(', ',$files).'</p>';
-            }
-            if ($slot==='upd' && $canEdit && isset($run['records']['upd'])) {
-                $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($result['id']).'">Скачать учебный XML</a></p>';
+        $status = $result ? explode(' · ONEC_',$result['status'],2)[0]
+            : ($run ? ($available?'Не запущен':'Не подключён') : '—');
+        $tone = match (true) {
+            str_starts_with($status,'Ошибка') => ' registry-ui-error',
+            $result && ($run['records'][$slot]['status']??null)===$result['status'] => ' registry-ui-success',
+            !$result => ' registry-ui-missing',
+            default => '',
+        };
+        $html = '<tr><th scope="row">'.Support::e($title).'</th><td><div class="registry-ui-value"'
+            .($announce?' role="status"':'').'><span class="registry-ui-status'.$tone.'">'.Support::e($status).'</span>';
+        if ($result) $html .= self::evidence($run,$slot,$result,$canEdit);
+        $html .= '</div></td><td>';
+        if (!$run || !$available || !$canEdit || isset($run['pending'])) {
+            return $html.'<span class="registry-ui-missing">—</span></td></tr>';
+        }
+        $problem = $live ? YakovlevSandboxRun::problem(...) : YakovlevTestRun::problem(...);
+        $addProblem = $problem($run,$slot,true);
+        $undoProblem = $problem($run,$slot,false);
+        $html .= '<div class="demo-row">';
+        if ($addProblem===null) {
+            $html .= self::button('add:'.$slot,$slot==='sale'?'Создать и провести':$add,'primary');
+        }
+        if ($undoProblem===null) $html .= self::button('undo:'.$slot,$undo,'secondary');
+        if ($addProblem!==null && $undoProblem!==null) {
+            $hint = isset($run['records'][$slot]) ? $undoProblem : $addProblem;
+            $html .= '<span class="registry-ui-secondary">'.Support::e($hint).'</span>';
+        }
+        return $html.'</div></td></tr>';
+    }
+
+    private static function button(string $action,string $label,string $style): string
+    {
+        return '<button class="btn btn-'.$style.'" type="submit" name="test_action" value="'.$action.'">'
+            .Support::e($label).'</button>';
+    }
+
+    private static function evidence(array $run,string $slot,array $result,bool $canEdit): string
+    {
+        $e = Support::e(...);
+        $date = date('d.m.Y',strtotime($result['date']));
+        $summary = isset($result['number']) ? '№ '.$result['number'].' · '.$date : $date;
+        if (isset($result['gross'])) {
+            $summary .= ' · '.RegistryView::money($result['gross']).' ₽ · НДС '.RegistryView::money($result['vat']).' ₽';
+        }
+        if (isset($result['recipient'])) $summary .= ' · '.$result['recipient'];
+        $html = '<p class="registry-ui-secondary">'.$e($summary).'</p>';
+        if ($slot==='upd' && $canEdit && isset($run['records']['upd'])) {
+            $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($result['id']).'">Скачать учебный XML</a></p>';
+        }
+        $html .= '<details class="field"><summary class="field-label">Детали результата</summary>'
+            .'<p class="registry-ui-secondary">'.$e('ID '.$result['id']).'</p>';
+        if (isset($result['basis'])) $html .= '<p class="registry-ui-secondary">'.$e('Основание '.$result['basis']).'</p>';
+        if (str_contains($result['status'],' · ONEC_')) {
+            $html .= '<p class="registry-ui-secondary">'.$e($result['status']).'</p>';
+        }
+        if ($slot==='draft') {
+            foreach (array_keys($result['files']) as $name) {
+                $html .= '<p class="registry-ui-secondary">'.str_replace('_','_<wbr>',$e($name)).'</p>';
             }
         }
-        $html .= '<div class="inline-actions">';
-        foreach (['add'=>$add,'undo'=>$undo] as $operation=>$label) {
-            $problem = !$run?'Подключение для записи недоступно.':(!$canEdit?'Нет права редактирования.':
-                ($live ? YakovlevSandboxRun::problem($run,$slot,$operation==='add') : YakovlevTestRun::problem($run,$slot,$operation==='add')));
-            $hintId = 'test-'.$slot.'-'.$operation;
-            $html .= '<div class="field"><button type="submit" class="btn btn-secondary" name="test_action" value="'.$operation.':'.$slot.'"'
-                .($problem!==null?' disabled aria-describedby="'.$hintId.'"':'').'>'.$e($label).'</button>';
-            if ($problem!==null) $html .= '<span class="field-msg" id="'.$hintId.'">'.$e($problem).'</span>';
-            $html .= '</div>';
-        }
-        return $html.'</div></section>';
+        return $html.'</details>';
     }
 }
