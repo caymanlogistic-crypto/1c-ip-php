@@ -245,4 +245,13 @@
 <tr><td>Следующий контрагент</td><td></td></tr></tbody></table></div>
 </section>
 <script defer src="/assets/source-registry-components.js"></script>
+<section id="amount-comparison" class="table-card registry-ui-card registry-ui-card--full-width">
+<section class="panel-section"><h2 class="section-title">Сравнение трёх сумм</h2><p class="registry-ui-secondary">Реестр занимает ширину рабочей области. Три суммы стоят рядом и выровнены вправо. На широком экране реквизиты счёта вынесены в отдельную колонку. На узком они остаются под суммой, прокручивается только таблица.</p></section>
+<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-amount-comparison">
+<colgroup><col class="registry-column-text"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-text"><col class="registry-column-text"></colgroup>
+<thead><tr><th scope="col">Арендатор / договор</th><th scope="col" class="registry-ui-number">Расчёт ERP</th><th scope="col" class="registry-ui-number">Выставлено в 1С</th><th scope="col" class="registry-ui-number">Получено в 1С</th><th scope="col">Счёт 1С</th><th scope="col">Статус</th></tr></thead>
+<tbody>
+<tr><td class="registry-column-text">ООО «Пример аренды»<div class="registry-ui-reason">Дог. № 65</div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽<div class="registry-amount-reference-inline"><div class="registry-ui-reason">№ А-001322</div><div class="registry-ui-reason">Счёт целиком 72&nbsp;450,00&nbsp;₽</div></div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-column-text"><div class="registry-ui-reason">№ А-001322</div><div class="registry-ui-reason">Счёт целиком 72&nbsp;450,00&nbsp;₽</div></td><td class="registry-column-text"><span class="registry-ui-status">Сошлось</span></td></tr>
+<tr><td class="registry-column-text">ООО «Учебный контрагент»<div class="registry-ui-reason">Дог. № 24</div></td><td class="registry-ui-number">44&nbsp;280,00&nbsp;₽</td><td class="registry-ui-number">44&nbsp;279,99&nbsp;₽</td><td class="registry-ui-number">44&nbsp;279,99&nbsp;₽</td><td class="registry-column-text"><div class="registry-ui-reason">Сумма по договору</div></td><td class="registry-column-text"><span class="registry-ui-status registry-ui-error">Расхождение</span></td></tr>
+</tbody></table></div></section>
 </body></html>

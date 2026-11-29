@@ -104,16 +104,17 @@ final class UpdCard
             $tenant=$choice.'<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
                 .'<div class="registry-ui-reason">Дог. № '.View::e($invoice['contract_number']).' · '
                 .'<a href="'.$url.'" data-rental-open="'.$url.'" aria-label="Открыть основание">Основание</a></div>';
-            $invoiceCell=self::money($check['billed']);
+            $invoiceReference='';
             if (($check['count'] ?? 0)>1) {
-                $invoiceCell.=self::note('Сумма по договору');
+                $invoiceReference=self::note('Сумма по договору');
             } elseif ($check['billed']!==null) {
-                $invoiceCell.=self::note('№ '.$invoice['number']);
+                $invoiceReference=self::note('№ '.$invoice['number']);
                 if ($invoice['amount']!==null && bccomp($check['billed'],$invoice['amount'],2)!==0) {
-                    $invoiceCell.=self::note('Счёт целиком '.Controller::money($invoice['amount']));
+                    $invoiceReference.=self::note('Счёт целиком '.self::moneyText($invoice['amount']));
                 }
             }
-            $rows[]=[$tenant,self::money($check['calculated']),$invoiceCell,self::money($check['received']),$decision];
+            $invoiceCell=self::money($check['billed']).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
+            $rows[]=[$tenant,self::money($check['calculated']),$invoiceCell,self::money($check['received']),$invoiceReference,$decision];
         }
         foreach (RentalServices::monthRows($db,$month) as $service) {
             if (isset($matched[$service['charge_id'] ?? ''])) continue;
@@ -129,11 +130,11 @@ final class UpdCard
                 ? RentalUI::button($service['kind'],'/rental/service?'.http_build_query(['id'=>$service['service_id'],'period'=>$month]))
                 : View::e($service['kind']);
             $rows[]=['<strong>Договор № '.View::e($lease['number']).'</strong><div>'.$serviceCell.'</div>',
-                self::money($service['amount']),'—','—','<strong>Нет счёта</strong>'];
+                self::money($service['amount']),'—','—','','<strong>Нет счёта</strong>'];
         }
         $table=Controller::table(['Арендатор / договор','Расчёт ERP','Выставлено в 1С',
-            'Получено в 1С','Статус'],$rows,
-            ['text','money','text','money','flex'],columnWidths:['text','code','text','code','flex'],inferRowLinks:false);
+            'Получено в 1С','Счёт 1С','Статус'],$rows,
+            ['text','money','money','money','text','text'],inferRowLinks:false,profile:'rental-amount-comparison');
         $reconciliation=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query([
             'first'=>$month,'last'=>$month,
         ]);
@@ -157,7 +158,7 @@ final class UpdCard
         $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
             .($filter==='matched' && $counts['matched']>0
                 ? RentalUI::alert('Суммы совпали','Проверьте в основании, есть ли подтверждение по уже выставленным УПД.','info') : '')
-            .'<section class="table-card registry-ui-card">'.$form.$toolbar.$actions.$table.'</section>';
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$form.$toolbar.$actions.$table.'</section>';
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
 
@@ -244,7 +245,7 @@ final class UpdCard
 
     private static function moneyText(?string $amount): string
     {
-        return $amount===null ? '—' : Controller::money($amount);
+        return $amount===null ? '—' : str_replace(' ',"\u{00A0}",Controller::money($amount));
     }
 
     private static function contract(array $invoice): string
