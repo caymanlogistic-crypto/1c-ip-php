@@ -140,6 +140,7 @@ $run['records']['invoice']['lines'] = [[
     'description'=>$rentDescription,'unit'=>'362','quantity'=>'1.000','price'=>$line['price'],'net'=>$rentTotals['net'],'tax'=>$rentTotals['vat'],
 ]];
 $run['records']['upd'] = array_replace($run['records']['upd'],$rentTotals,['date'=>'2026-10-31']);
+$run['results']['upd'] = $run['records']['upd']+['status'=>'Оформлен в демобазе'];
 $result = YakovlevReferenceDocuments::upd($run);
 verify($doc->loadXML($result['xml'],LIBXML_NONET),'Rental UPD parses');
 if (isset($argv[1])) verify($doc->schemaValidate($argv[1]),'Rental UPD passes seller XSD');
@@ -163,7 +164,9 @@ try {
     $pending = $run+['pending'=>['operation'=>'delete','kind'=>'upd','id'=>$ids['upd']]];
     $noUpd = $run;
     unset($noUpd['records']['upd']);
-    foreach ([$pending,$noUpd] as $unavailable) {
+    $unposted = $run;
+    $unposted['results']['upd']['status'] = 'Проведение снято. Можно продолжить удаление.';
+    foreach ([$pending,$noUpd,$unposted] as $unavailable) {
         verify(!YakovlevSandboxRun::hasRentalUpd($unavailable),'The draft action needs a completed rental UPD');
         file_put_contents($stateFile,Support::json($unavailable));
         try {

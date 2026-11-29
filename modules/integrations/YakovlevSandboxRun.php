@@ -7,6 +7,7 @@ final class YakovlevSandboxRun
 {
     public const GROUPS = ['party','contract','invoice','sale','upd'];
     public const UNCONFIRMED = '1С пока не подтвердила результат.';
+    private const UPD_ISSUED = 'Оформлен в демобазе';
     private string $file;
 
     public function __construct(private YakovlevSandbox $client,int $actor)
@@ -40,7 +41,10 @@ final class YakovlevSandboxRun
 
     public static function hasRentalUpd(?array $run): bool
     {
-        return isset($run['reference']['rent'],$run['records']['upd']) && !isset($run['pending']);
+        return isset($run['reference']['rent'],$run['records']['upd']['id'],$run['results']['upd']['id'])
+            && !isset($run['pending'])
+            && $run['results']['upd']['id']===$run['records']['upd']['id']
+            && ($run['results']['upd']['status']??null)===self::UPD_ISSUED;
     }
 
     public function draftUpd(string $id,int $revision): array
@@ -75,12 +79,16 @@ final class YakovlevSandboxRun
             }
             if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
             $run['revision']++;
+            if ($group==='upd' && !$add) {
+                $this->cleanGroup($run,$group,true);
+                return $run;
+            }
             try {
                 $detachParty = !$add && $group==='party' && self::hasBorrowedParty($run);
                 if (!$detachParty) $this->client->checkAccess();
                 $result = match ($group) {
                     'sale' => $this->changeSale($run,$add),
-                    'upd' => $add ? $this->issueUpd($run) : $this->deleteUpd($run),
+                    'upd' => $this->issueUpd($run),
                     default => $add ? $this->create($run,$group) : $this->remove($run,$group),
                 };
                 $run['results'][$group] = $result;
@@ -406,7 +414,7 @@ final class YakovlevSandboxRun
             throw new \RuntimeException('ONEC_SANDBOX_UPD_READBACK');
         }
         $issued = $links[0];
-        $receipt = $this->receipt($issued['Ref_Key'],$run['id'],'Оформлен в демобазе');
+        $receipt = $this->receipt($issued['Ref_Key'],$run['id'],self::UPD_ISSUED);
         $receipt['date'] = substr($issued['Date'],0,10);
         return $run['records']['upd'] = $receipt + array_intersect_key($run['records']['invoice'],YakovlevTestRun::TOTALS) + [
             'owned'=>true,'number'=>$issued['Number'],'basis'=>$sale['Ref_Key'],'basis_number'=>$sale['Number'],

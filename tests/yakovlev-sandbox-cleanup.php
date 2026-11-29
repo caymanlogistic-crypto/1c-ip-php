@@ -49,13 +49,15 @@ $collections = ['Catalog_Контрагенты'=>'party','Catalog_Догово�
 $writes = [];
 $failSaleRead = true;
 $loseSaleDeleteReceipt = true;
+$loseUpdUnpostReceipt = false;
+$loseUpdDeleteReceipt = false;
 $staleDeletedSale = null;
 $deletedSaleReads = 0;
 $unpostReads = 0;
 $foreign = true;
 $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
     static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,&$loseSaleDeleteReceipt,&$foreign,&$failSaleRead,
-        &$staleDeletedSale,&$deletedSaleReads,&$unpostReads,
+        &$staleDeletedSale,&$deletedSaleReads,&$unpostReads,&$loseUpdUnpostReceipt,&$loseUpdDeleteReceipt,
         $collections,$ids,$base,$prefix,$amounts,$references):array {
         verify(str_starts_with($url,YakovlevSandbox::BASE),'The transport is pinned to the demo publication');
         $rest = rawurldecode(substr(explode('?',$url,2)[0],strlen(YakovlevSandbox::BASE)));
@@ -111,6 +113,9 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
                 $unpostReads = 2;
                 throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
             }
+            if ($kind==='upd' && $verb==='Unpost' && $loseUpdUnpostReceipt) {
+                throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
+            }
             if ($verb==='Post' && $kind==='sale' && $rows['sale']['ЭтоУниверсальныйДокумент']) {
                 $rows['upd'] = ['Ref_Key'=>$ids['upd'],'Number'=>'TEST-UPD','Posted'=>true,'ВидСчетаФактуры'=>'НаРеализацию',
                     'ДокументОснование'=>$ids['sale'],'ДокументОснование_Type'=>'StandardODATA.Document_РеализацияТоваровУслуг']
@@ -120,6 +125,9 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
             verify(in_array('If-Match: QQ==',$headers,true) && empty($rows[$kind]['Posted']),'Only unposted records can be deleted');
             $removed = $rows[$kind];
             unset($rows[$kind]);
+            if ($kind==='upd' && $loseUpdDeleteReceipt) {
+                throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
+            }
             if ($kind==='sale' && $loseSaleDeleteReceipt) {
                 $loseSaleDeleteReceipt = false;
                 $staleDeletedSale = $removed;
@@ -155,6 +163,33 @@ try {
         && $state['results']['sale']['number']==='TEST-SALE','Timeout explains the failure and keeps the affected document number');
     $state = $service->apply('upd',true,$state['id'],$state['revision']);
     verify(($state['records']['upd']['number']??null)==='TEST-UPD','Native issued invoice is checked before success '.Support::json([$state['results']['upd']??null,$writes]));
+    $issuedRows = $rows;
+    $issueWrites = $writes;
+    $loseUpdUnpostReceipt = true;
+    $loseUpdDeleteReceipt = true;
+    $removed = $service->apply('upd',false,$state['id'],$state['revision']);
+    verify(!isset($rows['upd']) && !isset($removed['records']['upd']) && !isset($removed['upd_intent'])
+        && !isset($removed['pending'])
+        && $rows['sale']['Posted'] && !$rows['sale']['ЭтоУниверсальныйДокумент'],
+        'Single UPD removal continues after readback and preserves the posted sale');
+    verify(array_slice($writes,count($issueWrites))===['PATCH:sale','POST:upd:Unpost','DELETE:upd'],
+        'Single removal sends each write just once, even when both responses are lost');
+
+    $loseUpdUnpostReceipt = $loseUpdDeleteReceipt = false;
+    $rows = $issuedRows;
+    $rows['sale']['ЭтоУниверсальныйДокумент'] = false;
+    $rows['upd']['Posted'] = false;
+    $unposted = $state;
+    $unposted['results']['upd']['status'] = 'Проведение снято. Можно продолжить удаление.';
+    file_put_contents($file,Support::json($unposted));
+    $writes = $issueWrites;
+    $removed = $service->apply('upd',false,$unposted['id'],$unposted['revision']);
+    verify(!isset($rows['upd']) && !isset($removed['records']['upd'])
+        && array_slice($writes,count($issueWrites))===['DELETE:upd'],
+        'An existing run with unposting already confirmed resumes from the exact deletion');
+    $rows = $issuedRows;
+    $writes = $issueWrites;
+    file_put_contents($file,Support::json($state));
     $service->clean($state['id'],$state['revision']);
     $state = $service->read();
     verify($state['pending']['kind']==='sale' && $state['pending']['operation']==='delete'
