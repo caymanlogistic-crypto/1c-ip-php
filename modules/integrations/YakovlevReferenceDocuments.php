@@ -23,9 +23,10 @@ final class YakovlevReferenceDocuments
         $seller = $xpath->query('./СвСчФакт/СвПрод/ИдСв/СвИП',$title)->item(0);
         $seller->setAttribute('ОГРНИП','326990000000010');
         $seller->setAttribute('ДатаОГРНИП','01.01.2026');
+        $formedAt = !empty($record['xml_details']) ? new \DateTimeImmutable($record['xml_formed_at']) : null;
         if (isset($run['reference']['rent'])) {
             $rent = $run['reference']['rent'];
-            $render['name'] = self::rentParties($document,$xpath,$rent,$record);
+            $render['name'] = self::rentParties($document,$xpath,$rent,$record,$formedAt);
         }
         $invoice = $xpath->query('/Файл/Документ/СвСчФакт')->item(0);
         $buyer = $xpath->query('./СвПокуп',$invoice)->item(0);
@@ -43,18 +44,24 @@ final class YakovlevReferenceDocuments
         $basis->setAttribute('РеквНаимДок','Договор');
         $basis->setAttribute('РеквНомерДок',$run['reference']['contract_number']);
         $basis->setAttribute('РеквДатаДок',self::date($run['reference']['contract_date']));
+        $totalQuantity = '0.000';
         foreach ($run['records']['invoice']['lines'] as $i=>$line) {
             $element = $sample->cloneNode(true);
             foreach ([
                 'НомСтр'=>(string)($i+1),'НаимТов'=>$line['description'],'ОКЕИ_Тов'=>$line['unit'],
-                'НаимЕдИзм'=>self::unit($line['unit']),'КолТов'=>bcadd($line['quantity'],'0.005',2),
+                'НаимЕдИзм'=>self::unit($line['unit']),'КолТов'=>$formedAt ? $line['quantity'] : bcadd($line['quantity'],'0.005',2),
                 'ЦенаТов'=>$line['price'],'СтТовБезНДС'=>$line['net'],'НалСт'=>'5%',
                 'СтТовУчНал'=>bcadd($line['net'],$line['tax'],2),
             ] as $key=>$value) $element->setAttribute($key,$value);
             $xpath->query('./СумНал/СумНал',$element)->item(0)->textContent = $line['tax'];
+            if ($formedAt) {
+                $xpath->query('./ДопСведТов',$element)->item(0)->setAttribute('КодТов',$run['reference']['lines'][$i]['code']);
+                $totalQuantity = bcadd($totalQuantity,$line['quantity'],3);
+            }
             $table->insertBefore($element,$total);
         }
         $table->removeChild($sample);
+        if ($formedAt) $total->setAttribute('КолНеттоВс',rtrim(rtrim($totalQuantity,'0'),'.'));
         $render['xml'] = $document->saveXML();
         return $render;
     }
@@ -110,14 +117,21 @@ final class YakovlevReferenceDocuments
         return Documents::renderPdf($html);
     }
 
-    private static function rentParties(\DOMDocument $document,\DOMXPath $xpath,array $rent,array $record): string
+    private static function rentParties(
+        \DOMDocument $document,\DOMXPath $xpath,array $rent,array $record,?\DateTimeImmutable $formedAt
+    ): string
     {
         $seller = $rent['seller'];
         $buyer = $rent['buyer'];
         $name = 'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$seller['edo'].'_'
-            .(new \DateTimeImmutable($record['date']))->format('Ymd').'_'.$record['id'].'_0_0_0_0_0_00';
+            .($formedAt??new \DateTimeImmutable($record['date']))->format('Ymd').'_'.$record['id'].'_0_0_0_0_0_00';
         $document->documentElement->setAttribute('ИдФайл',$name);
-        $xpath->query('/Файл/Документ')->item(0)->setAttribute('НаимЭконСубСост',$seller['name']);
+        $title = $xpath->query('/Файл/Документ')->item(0);
+        $title->setAttribute('НаимЭконСубСост',$seller['name']);
+        if ($formedAt) {
+            $title->setAttribute('ДатаИнфПр',$formedAt->format('d.m.Y'));
+            $title->setAttribute('ВремИнфПр',$formedAt->format('H.i.s'));
+        }
         $prefix = '/Файл/Документ/СвСчФакт/';
         $ip = $xpath->query($prefix.'СвПрод/ИдСв/СвИП')->item(0);
         foreach (['ИННФЛ'=>'inn','ОГРНИП'=>'ogrnip','ДатаОГРНИП'=>'registration'] as $attribute=>$key) {
@@ -134,6 +148,21 @@ final class YakovlevReferenceDocuments
         }
         foreach (['СвПрод'=>$seller,'СвПокуп'=>$buyer] as $element=>$party) {
             $xpath->query($prefix.$element.'/Адрес/АдрИнф')->item(0)->setAttribute('АдрТекст',$party['address']);
+        }
+        if ($formedAt) {
+            foreach (['СвПрод'=>$seller['bank'],'СвПокуп'=>$buyer['bank']] as $element=>$bank) {
+                $party = $xpath->query($prefix.$element)->item(0);
+                $details = $party->appendChild($document->createElement('БанкРекв'));
+                $details->setAttribute('НомерСчета',$bank['account']);
+                $bankNode = $details->appendChild($document->createElement('СвБанк'));
+                foreach (['НаимБанк'=>'name','БИК'=>'bik','КорСчет'=>'correspondent'] as $attribute=>$key) {
+                    $bankNode->setAttribute($attribute,$bank[$key]);
+                }
+            }
+            $sellerNode = $xpath->query($prefix.'СвПрод')->item(0);
+            $sellerNode->setAttribute('ОКПО',$seller['okpo']);
+            $contact = $sellerNode->appendChild($document->createElement('Контакт'));
+            $contact->appendChild($document->createElement('Тлф'))->textContent = $seller['phone'];
         }
         return $name.'.xml';
     }

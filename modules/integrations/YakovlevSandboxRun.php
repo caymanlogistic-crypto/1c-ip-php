@@ -49,17 +49,34 @@ final class YakovlevSandboxRun
 
     public function draftUpd(string $id,int $revision): array
     {
+        return $this->referenceUpd($id,$revision);
+    }
+
+    public function referenceUpd(string $id,int $revision,?string $downloadId=null): array
+    {
         $handle = fopen($this->file.'.lock','c');
         if (!$handle || !flock($handle,LOCK_EX)) throw new \RuntimeException('ONEC_SANDBOX_LOCK');
         try {
             $run = $this->load();
             if ($id!==$run['id'] || $revision!==$run['revision']) {
-                throw new \RuntimeException('Прогон изменился. Проверьте текущий УПД и подтвердите сохранение снова.',409);
+                throw new \RuntimeException('Прогон изменился. Проверьте текущий УПД и повторите действие.',409);
             }
-            if (!self::hasRentalUpd($run)) {
+            $record = $run['records']['upd']??[];
+            $rental = isset($run['reference']['rent']);
+            if ($downloadId!==null && ($downloadId!==($record['id']??null) || isset($run['pending']))) {
+                throw new \RuntimeException('Учебный документ не найден.',404);
+            }
+            if (($downloadId===null || $rental) && !self::hasRentalUpd($run)) {
                 throw new \RuntimeException('Сначала оформите УПД аренды в демобазе 1С.',409);
             }
-            return YakovlevReferenceDocuments::upd($run);
+            $firstFormation = !empty($record['xml_details']) && !isset($record['xml_formed_at']);
+            if ($firstFormation) {
+                $run['records']['upd']['xml_formed_at'] =
+                    (new \DateTimeImmutable('now',new \DateTimeZone('Europe/Moscow')))->format(DATE_ATOM);
+            }
+            $render = YakovlevReferenceDocuments::upd($run);
+            if ($firstFormation) $this->save($run);
+            return $render;
         } finally {
             fclose($handle);
         }
@@ -78,6 +95,18 @@ final class YakovlevSandboxRun
                 throw new \RuntimeException('Состояние прогона изменилось. Обновите страницу.',409);
             }
             if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
+            if ($group==='upd' && $add && isset($run['reference']['rent']) && !isset($run['upd_intent'])) {
+                $rent = &$run['reference']['rent'];
+                $configured = $this->client->reference['rent']??[];
+                if (YakovlevRentalExample::hasUpdDetails($configured)) {
+                    $rent['seller']['okpo'] = $configured['seller']['okpo'];
+                    $rent['seller']['phone'] = $configured['seller']['phone'];
+                    $rent['buyer']['bank'] = $configured['buyer']['bank'];
+                }
+                if (!YakovlevRentalExample::hasUpdDetails($rent)) {
+                    throw new \RuntimeException('Для УПД заполните ОКПО и телефон ИП Яковлева и банковские реквизиты ПЛАНЭКС.',409);
+                }
+            }
             $run['revision']++;
             if ($group==='upd' && !$add) {
                 $this->cleanGroup($run,$group,true);
@@ -416,6 +445,9 @@ final class YakovlevSandboxRun
         $issued = $links[0];
         $receipt = $this->receipt($issued['Ref_Key'],$run['id'],self::UPD_ISSUED);
         $receipt['date'] = substr($issued['Date'],0,10);
+        if (YakovlevRentalExample::hasUpdDetails($run['reference']['rent']??[])) {
+            $receipt['xml_details'] = true;
+        }
         return $run['records']['upd'] = $receipt + array_intersect_key($run['records']['invoice'],YakovlevTestRun::TOTALS) + [
             'owned'=>true,'number'=>$issued['Number'],'basis'=>$sale['Ref_Key'],'basis_number'=>$sale['Number'],
         ];

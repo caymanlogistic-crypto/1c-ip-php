@@ -116,9 +116,10 @@ $fixture = [
         'invoice_header'=>Support::uuid(),
         'seller'=>['name'=>'ИП Яковлев Андрей Анатольевич','inn'=>'390613939405','address'=>'Адрес образца',
             'surname'=>'Яковлев','given'=>'Андрей','patronymic'=>'Анатольевич','ogrnip'=>'319774600645470',
-            'registration'=>'08.11.2019','edo'=>'2BM-390613939405-20201115011142246842400000000',
+            'registration'=>'08.11.2019','okpo'=>'0123456789','phone'=>'+7 900 000-00-01','edo'=>'2BM-390613939405-20201115011142246842400000000',
             'bank'=>['name'=>'Банк образца','bik'=>'999999999','account'=>str_repeat('1',20),'correspondent'=>str_repeat('2',20)]],
-        'buyer'=>YakovlevTestRun::PARTY+['address'=>'Адрес покупателя','edo'=>'2BM-5406854242-540601001-202010200000000000001'],
+        'buyer'=>YakovlevTestRun::PARTY+['address'=>'Адрес покупателя','edo'=>'2BM-5406854242-540601001-202010200000000000001',
+            'bank'=>['name'=>'Банк покупателя','bik'=>'888888888','account'=>str_repeat('3',20),'correspondent'=>str_repeat('4',20)]],
     ],
 ];
 $fixtureFile = tempnam(sys_get_temp_dir(),'yakovlev-office-rent-');
@@ -154,13 +155,63 @@ $stateFile = tempnam(sys_get_temp_dir(),'yakovlev-draft-source-');
 (new ReflectionProperty($service,'file'))->setValue($service,$stateFile);
 try {
     file_put_contents($stateFile,Support::json($run));
-    verify($service->draftUpd($run['id'],$run['revision'])===$result,'Draft uses the same bytes as the download');
+    verify($service->draftUpd($run['id'],$run['revision'])===$result,'Existing run retains the original draft bytes');
+    $run['records']['upd']['xml_details'] = true;
+    file_put_contents($stateFile,Support::json($run));
+    $created = $service->referenceUpd($run['id'],$run['revision'],$ids['upd']);
+    $savedRun = json_decode(file_get_contents($stateFile),true,12,JSON_THROW_ON_ERROR);
+    $stamp = new DateTimeImmutable($savedRun['records']['upd']['xml_formed_at']);
+    verify(abs(time()-$stamp->getTimestamp())<=5,'Record actual formation time when XML is generated');
+    verify($service->draftUpd($run['id'],$run['revision'])===$created
+        && $service->referenceUpd($run['id'],$run['revision'],$ids['upd'])===$created,
+        'Use identical bytes for retries, downloads and the Diadoc draft');
+    verify($doc->loadXML($created['xml'],LIBXML_NONET),'Enriched rental UPD parses');
+    if (isset($argv[1])) verify($doc->schemaValidate($argv[1]),'Enriched rental UPD passes seller XSD');
+    $path = new DOMXPath($doc);
+    verify(str_contains($created['name'],'_'.$stamp->format('Ymd').'_')
+        && $path->evaluate('string(//Документ/@ДатаИнфПр)')===$stamp->format('d.m.Y')
+        && $path->evaluate('string(//Документ/@ВремИнфПр)')===$stamp->format('H.i.s')
+        && $path->evaluate('string(//СвСчФакт/@ДатаДок)')==='31.10.2026'
+        && $path->evaluate('string(//СвПер/@ДатаПер)')==='31.10.2026',
+        'Use the actual creation date in XML and its name, preserving the document and service date');
+    foreach (['СвПрод'=>'seller','СвПокуп'=>'buyer'] as $element=>$party) {
+        $bank = $reference['rent'][$party]['bank'];
+        verify($path->evaluate('string(//'.$element.'/БанкРекв/@НомерСчета)')===$bank['account']
+            && $path->evaluate('string(//'.$element.'/БанкРекв/СвБанк/@БИК)')===$bank['bik']
+            && $path->evaluate('string(//'.$element.'/БанкРекв/СвБанк/@КорСчет)')===$bank['correspondent']
+            && $path->evaluate('string(//'.$element.'/БанкРекв/СвБанк/@НаимБанк)')===$bank['name'],
+            'Use the exact configured bank account for each party');
+    }
+    verify($path->evaluate('string(//СвПрод/@ОКПО)')==='0123456789'
+        && $path->evaluate('string(//СвПрод/Контакт/Тлф)')==='+7 900 000-00-01'
+        && $path->evaluate('string(//ДопСведТов/@КодТов)')===$line['code']
+        && $path->evaluate('string(//ВсегоОпл/@КолНеттоВс)')==='1'
+        && $path->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')===$rentTotals['gross']
+        && !$path->evaluate('boolean(//СвПРД)'), 'Add standard rent details and keep the verified amount without inserting a payment');
+
     try {
         $service->draftUpd($run['id'],$run['revision']+1);
         verify(false,'A stale confirmation must fail');
     } catch (RuntimeException $error) {
         verify($error->getCode()===409,'A stale confirmation requires a fresh decision');
     }
+    $missing = $run;
+    unset($missing['records']['upd'],$missing['reference']['rent']['buyer']['bank']);
+    $missing['records']['sale']['posted'] = true;
+    file_put_contents($stateFile,Support::json($missing));
+    $noTransport = new YakovlevSandbox([], $ids['item'], 1, $ids['sale'],
+        static fn()=>throw new LogicException('Incomplete UPD must never contact 1C'));
+    $withoutDetails = new YakovlevSandboxRun($noTransport,1);
+    (new ReflectionProperty($withoutDetails,'file'))->setValue($withoutDetails,$stateFile);
+    try {
+        $withoutDetails->apply('upd',true,$run['id'],$run['revision']);
+        verify(false,'A new rental UPD needs the full details');
+    } catch (RuntimeException $error) {
+        verify($error->getCode()===409 && str_contains($error->getMessage(),'банковские реквизиты'),
+            'Report missing details before starting any operation');
+    }
+    verify(json_decode(file_get_contents($stateFile),true,12,JSON_THROW_ON_ERROR)===$missing,
+        'A blocked issuance leaves the run unchanged');
     $pending = $run+['pending'=>['operation'=>'delete','kind'=>'upd','id'=>$ids['upd']]];
     $noUpd = $run;
     unset($noUpd['records']['upd']);

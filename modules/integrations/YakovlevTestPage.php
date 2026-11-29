@@ -75,7 +75,7 @@ final class YakovlevTestPage
                 header('Content-Disposition: attachment; filename="sandbox-invoice.pdf"');
             } else {
                 $render = $reference
-                    ? YakovlevReferenceDocuments::upd($run)
+                    ? $liveRun->referenceUpd($run['id'],$run['revision'],$record['id'])
                     : ['name'=>$record['filename'],'xml'=>$record['xml']];
                 $bytes = $render['xml'];
                 header('Content-Type: application/xml; charset=windows-1251');
