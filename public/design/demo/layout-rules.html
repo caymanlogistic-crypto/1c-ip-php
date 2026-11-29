@@ -343,4 +343,15 @@
 </div></div>
 <div class="modal-foot"><div class="modal-foot-actions"><button form="upd-draft-demo" class="btn btn-secondary">Отмена</button><button form="upd-draft-demo" class="btn btn-success-solid" data-upd-draft-save>Сохранить в черновики</button></div></div>
 </div></dialog>
+<section id="onec-upd-retry-example" class="table-card registry-ui-card panel-section demo-stack">
+<h2 class="section-title">Подтверждение от 1С</h2>
+<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С.</p>
+<div class="demo-row"><button type="button" class="btn btn-primary" data-dialog="onec-upd-retry-demo-dialog">Повторить создание УПД</button></div>
+</section>
+<dialog id="onec-upd-retry-demo-dialog" class="modal registry-ui-modal registry-ui-modal--confirmation" aria-labelledby="onec-upd-retry-demo-title">
+<div class="modal-head"><h2 id="onec-upd-retry-demo-title" class="modal-title">Повторить создание УПД</h2></div>
+<div class="modal-body"><p class="registry-ui-modal-text">ERP проверит УПД для ООО «Пример» по реализации № 123 в боевой 1С. Если документа нет, ERP создаст его с тем же ID. Если УПД ещё не проведён, ERP попробует его провести.</p></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button type="button" class="btn btn-secondary" data-dialog-close>Отмена</button><button type="button" class="btn btn-primary" data-dialog-close>Повторить создание УПД</button></div></div>
+</dialog>
+<script src="/assets/ui.js" defer></script>
 </body></html>
