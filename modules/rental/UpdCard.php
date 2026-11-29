@@ -10,7 +10,7 @@ final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
-    private const DRAFT_ACTION='Выставить УПД и сохранить в черновики';
+    private const DRAFT_ACTION='Выставить УПД и сохранить в черновики Контур.Диадока';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
