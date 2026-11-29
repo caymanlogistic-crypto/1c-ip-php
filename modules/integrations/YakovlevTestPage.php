@@ -140,13 +140,7 @@ final class YakovlevTestPage
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
         if ($liveRun && isset($run['pending'])) {
-            $pending = $run['pending'];
-            $checkKey = implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
-            $body .= '<section class="table-card registry-ui-card panel-section demo-stack" data-yakovlev-pending="'.Support::e($checkKey).'">'
-                .'<h2 class="section-title">Подтверждение от 1С</h2>'
-                .'<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С. Повтор действия доступен после подтверждения.</p>'
-                .'<div class="demo-row"><button type="submit" name="test_action" value="reconcile" class="btn btn-secondary">Проверить статус сейчас</button></div>'
-                .'</section>';
+            $body .= self::pendingPanel($run,$production);
         }
         $body .= '<section class="table-card registry-ui-card">'
             .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title" tabindex="-1">Результаты тестирования</h2>'
@@ -208,6 +202,28 @@ final class YakovlevTestPage
     private static function draftOpen(array $draft): bool
     {
         return empty($draft['removed']) && (isset($draft['message']) || isset($draft['sha256']));
+    }
+
+    public static function pendingPanel(array $run,bool $production=false): string
+    {
+        $pending=$run['pending'];
+        $checkKey=implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
+        $retry=YakovlevSandboxRun::canRetryUpd($run);
+        $body = '<section class="table-card registry-ui-card panel-section demo-stack" data-yakovlev-pending="'.Support::e($checkKey).'">'
+            .'<h2 class="section-title">Подтверждение от 1С</h2>'
+            .'<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С.</p>'
+            .'<div class="demo-row">'.self::button('reconcile','Проверить статус сейчас','secondary')
+            .($retry?'<button type="button" class="btn btn-primary" data-dialog="yakovlev-upd-retry">Повторить создание УПД</button>':'')
+            .'</div></section>';
+        if (!$retry) return $body;
+
+        $base = $production ? 'в боевой 1С' : 'в демобазе 1С';
+        $number = $run['records']['sale']['number']??'';
+        $sale = $number!=='' ? ' по реализации № '.$number : '';
+        return $body.self::confirm('yakovlev-upd-retry','Повторить создание УПД','retry:upd',
+            Support::e('ERP проверит УПД для ООО «ПЛАНЭКС»'.$sale.' '.$base
+                .'. Если документа нет, ERP создаст его с тем же ID. Если УПД ещё не проведён, ERP попробует его провести.'),
+            'primary');
     }
 
     private static function productionCommand(
@@ -313,6 +329,12 @@ final class YakovlevTestPage
             if (!$progress) return ['',false];
             $current = $liveRun->read();
             return [$current['results'][$slot]['status'],isset($current['pending'])];
+        }
+        if ($liveRun && $action==='retry:upd') {
+            $current=$liveRun->apply('upd',true,$runId,$revision,retry:true);
+            $_SESSION['yakovlev_test_notice'][$actor]='upd';
+            $status=$current['results']['upd']['status'];
+            return [self::explain($status),isset($current['pending']) || str_contains($status,' · ONEC_')];
         }
         if ($action==='cleanup' || $action==='delete:sale') {
             $saleOnly = $action==='delete:sale';
@@ -431,14 +453,14 @@ final class YakovlevTestPage
             .Support::e($label).'</button>';
     }
 
-    private static function confirm(string $id,string $title,string $action,string $description): string
+    private static function confirm(string $id,string $title,string $action,string $description,string $style='danger'): string
     {
         return '<dialog id="'.$id.'" class="modal registry-ui-modal registry-ui-modal--confirmation" aria-labelledby="'.$id.'-title">'
             .'<div class="modal-head"><h2 id="'.$id.'-title" class="modal-title">'.$title.'</h2></div>'
             .'<div class="modal-body"><p class="registry-ui-modal-text">'.$description.'</p></div>'
             .'<div class="modal-foot"><div class="modal-foot-actions">'
             .'<button type="button" class="btn btn-secondary" data-dialog-close>Отмена</button>'
-            .self::button($action,$title,'danger').'</div></div></dialog>';
+            .self::button($action,$title,$style).'</div></div></dialog>';
     }
 
     private static function summary(array $result): string
@@ -505,6 +527,12 @@ final class YakovlevTestPage
         }
         if ($code==='ONEC_SANDBOX_FOREIGN_DEPENDENCY') {
             return 'Запись осталась в 1С, потому что с ней связан другой документ.';
+        }
+        if ($code==='ONEC_SANDBOX_UPD_ALREADY_LINKED') {
+            return 'С реализацией связан другой УПД. Проверьте его в 1С.';
+        }
+        if ($code!==null && preg_match('/\AONEC_SANDBOX_CREATE_HTTP_([45]\d\d)\z/D',$code,$http)) {
+            return $summary.' 1С вернула HTTP '.$http[1].' при создании документа.';
         }
         $accessFailure = $code!==null ? YakovlevSandbox::accessFailure($code) : null;
         if ($accessFailure!==null) return $accessFailure;
