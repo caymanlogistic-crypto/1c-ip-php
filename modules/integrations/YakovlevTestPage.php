@@ -139,9 +139,6 @@ final class YakovlevTestPage
             .'<input type="hidden" name="environment" value="'.$environment.'">'
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
-        if ($liveRun && isset($run['pending'])) {
-            $body .= self::pendingPanel($run,$production);
-        }
         $body .= '<section class="table-card registry-ui-card">'
             .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title" tabindex="-1">Результаты тестирования</h2>'
             .($canClean?'<div class="toolbar-right"><button type="button" class="btn btn-secondary" data-dialog="yakovlev-cleanup">Очистить прогон</button></div>':'').'</div>'
@@ -162,6 +159,9 @@ final class YakovlevTestPage
                 $slot==='sale' && $saleCanDelete,$production,$slot==='upd' && $productionDraftOpen);
         }
         $body .= '</tbody></table></div></section>';
+        if ($liveRun && YakovlevSandboxRun::canRetryUpd($run)) {
+            $body .= self::pendingUpdDialogs($run,$production,$productionDraftOpen);
+        }
         if ($canClean) {
             $body .= self::confirm('yakovlev-cleanup','Очистить прогон','cleanup',
                 'Учебные записи будут удалены из выбранной базы в порядке зависимостей.');
@@ -204,26 +204,37 @@ final class YakovlevTestPage
         return empty($draft['removed']) && (isset($draft['message']) || isset($draft['sha256']));
     }
 
-    public static function pendingPanel(array $run,bool $production=false): string
+    private static function pendingActions(array $run,bool $draftOpen): string
     {
-        $pending=$run['pending'];
-        $checkKey=implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
-        $retry=YakovlevSandboxRun::canRetryUpd($run);
-        $body = '<section class="table-card registry-ui-card panel-section demo-stack" data-yakovlev-pending="'.Support::e($checkKey).'">'
-            .'<h2 class="section-title">Подтверждение от 1С</h2>'
-            .'<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С.</p>'
-            .'<div class="demo-row">'.self::button('reconcile','Проверить статус сейчас','secondary')
-            .($retry?'<button type="button" class="btn btn-primary" data-dialog="yakovlev-upd-retry">Повторить создание УПД</button>':'')
-            .'</div></section>';
-        if (!$retry) return $body;
+        $pending = $run['pending'];
+        $checkKey = implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
+        $html = '<div class="demo-row" data-yakovlev-pending="'.Support::e($checkKey).'">'
+            .self::button('reconcile','Проверить статус','secondary');
+        if (YakovlevSandboxRun::canRetryUpd($run)) {
+            $html .= '<button type="button" class="btn btn-primary" data-dialog="yakovlev-upd-retry">Повторить создание УПД</button>';
+        }
+        if (!$draftOpen && YakovlevSandboxRun::canCancelUpd($run)) {
+            $html .= '<button type="button" class="btn btn-secondary" data-dialog="yakovlev-upd-cancel">Отменить попытку</button>';
+        }
+        return $html.'</div>';
+    }
 
+    private static function pendingUpdDialogs(array $run,bool $production,bool $draftOpen): string
+    {
         $base = $production ? 'в боевой 1С' : 'в демобазе 1С';
         $number = $run['records']['sale']['number']??'';
         $sale = $number!=='' ? ' по реализации № '.$number : '';
-        return $body.self::confirm('yakovlev-upd-retry','Повторить создание УПД','retry:upd',
+        $html = self::confirm('yakovlev-upd-retry','Повторить создание УПД','retry:upd',
             Support::e('ERP проверит УПД для ООО «ПЛАНЭКС»'.$sale.' '.$base
                 .'. Если документа нет, ERP создаст его с тем же ID. Если УПД ещё не проведён, ERP попробует его провести.'),
             'primary');
+        if (!$draftOpen && YakovlevSandboxRun::canCancelUpd($run)) {
+            $html .= self::confirm('yakovlev-upd-cancel','Отменить попытку создания УПД','undo:upd',
+                Support::e('ERP проверит УПД ещё раз. Если его нет, ERP снимет признак УПД с реализации '.$base
+                    .'. После этого можно будет откатить предыдущие шаги.'),
+                'primary');
+        }
+        return $html;
     }
 
     private static function productionCommand(
@@ -328,7 +339,8 @@ final class YakovlevTestPage
             $_SESSION['yakovlev_test_notice'][$actor] = $slot;
             if (!$progress) return ['',false];
             $current = $liveRun->read();
-            return [$current['results'][$slot]['status'],isset($current['pending'])];
+            return [self::explain($current['results'][$slot]['status']),
+                isset($current['pending']) && !YakovlevSandboxRun::canCancelUpd($current)];
         }
         if ($liveRun && $action==='retry:upd') {
             $current=$liveRun->apply('upd',true,$runId,$revision,retry:true);
@@ -372,11 +384,11 @@ final class YakovlevTestPage
 
     private static function progressDialog(): string
     {
-        return '<dialog id="yakovlev-progress" class="modal registry-ui-modal registry-ui-modal--reading" aria-labelledby="yakovlev-progress-title">'
+        return '<dialog id="yakovlev-progress" class="modal registry-ui-modal registry-ui-modal--probe" aria-labelledby="yakovlev-progress-title">'
             .'<div class="modal-head"><h2 id="yakovlev-progress-title" class="modal-title">Ход операции</h2></div>'
             .'<div class="modal-body demo-stack"><p data-progress-state role="status"></p>'
             .'<p>Общее время <strong data-progress-total>0,0 с</strong></p>'
-            .'<div class="table-scroll"><table class="table registry-ui-table" aria-label="Шаги операции">'
+            .'<div class="table-scroll registry-ui-compact-table-scroll"><table class="table registry-ui-compact-table" data-column-profile="connection-steps" aria-label="Шаги операции">'
             .'<thead><tr><th scope="col">Шаг</th><th scope="col">Состояние</th><th scope="col">Время</th></tr></thead><tbody></tbody></table></div></div>'
             .'<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-primary" type="button" data-dialog-close disabled>Закрыть</button></div></div></dialog>';
     }
@@ -418,8 +430,13 @@ final class YakovlevTestPage
         $html .= '</div></td><td>';
         $html .= $result ? self::evidence($run,$slot,$result,$canEdit,$production) : '<span class="registry-ui-missing">—</span>';
         $html .= '</td><td>';
-        if (!$run || !$available || !$canEdit || isset($run['pending'])) {
+        if (!$run || !$available || !$canEdit) {
             return $html.'<span class="registry-ui-missing">—</span></td></tr>';
+        }
+        if (isset($run['pending'])) {
+            $actions = $run['pending']['kind']===$slot ? self::pendingActions($run,$draftOpen)
+                : '<span class="registry-ui-missing">—</span>';
+            return $html.$actions.'</td></tr>';
         }
         $problem = $live ? YakovlevSandboxRun::problem(...) : YakovlevTestRun::problem(...);
         $addProblem = $problem($run,$slot,true);
