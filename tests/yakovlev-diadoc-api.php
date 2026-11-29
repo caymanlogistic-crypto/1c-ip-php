@@ -102,7 +102,7 @@ $transport = static function(string $method,string $url,array $headers,?string $
         need(isset($query['operationId']) && ($operationId===null || $operationId===$query['operationId']),'Stable provider idempotency key');
         $operationId = $query['operationId'];
         $draftPosts++;
-        if ($draftDenied) return [403,['message'=>'fixture private payload'],'DiadocApi.Forbidden'];
+        if ($draftDenied) return [403,['message'=>'fixture private payload'],'DiadocApi.Forbidden',"Draft creation is forbidden.\r\nCheck box permissions."];
         if ($draftFails) throw new RuntimeException('DIADOC_LOCAL_NETWORK');
         return [200,['IsDraft'=>true,'FromBoxId'=>Api::SELLER_BOX,'ToBoxId'=>$buyer,'MessageId'=>$message,'Entities'=>[
             ['EntityType'=>'Attachment','DocumentInfo'=>['TypeNamedId'=>'UniversalTransferDocument'],'EntityId'=>$entity]
@@ -161,6 +161,7 @@ try {
     $receipts = $api->receipts();
     $denied = $receipts['drafts'][$receipts['last_draft']];
     need($denied['http_status']===403 && $denied['provider_code']==='DiadocApi.Forbidden'
+        && $denied['provider_detail']==='Draft creation is forbidden. Check box permissions.'
         && $denied['status']==='Учётной записи не хватает прав в ящике Диадока.'
         && !isset($denied['sha256']) && !str_contains(file_get_contents($journal),'fixture private payload'),
         'A definitive rejection stores the exact safe codes and the explanation without the raw response');
@@ -168,9 +169,12 @@ try {
     rejects(fn()=> $api->apply('draft',$xml),'DIADOC_LOCAL_NETWORK');
     $draftFails=false;
     $successful = $api->apply('draft',$xml);
-    need($successful['message']===$message && $draftPosts===3 && !isset($successful['http_status'],$successful['provider_code']),
+    need($successful['message']===$message && $draftPosts===3
+        && !isset($successful['http_status']) && !isset($successful['provider_code']) && !isset($successful['provider_detail']),
         'Retry keeps the operation key and clears the prior refusal');
     need($api->apply('draft',$xml)['entity']===$entity && $draftPosts===3,'Cached successful draft prevents a second POST');
+    $sensitive = new \Modules\Integrations\YakovlevDiadocHttpError(400,'DiadocApi.BadRequest','Bearer fixture-not-for-logs');
+    need($sensitive->providerDetail===null,'Do not store credentials echoed by the provider');
     rejects(fn()=> $api->apply('draft',$xml."\n"),'DIADOC_LOCAL_DRAFT_CHANGED');
     rejects(fn()=> $api->apply('remove-draft',selection:$task),'DIADOC_LOCAL_DRAFT_STALE');
     $extraAttachment = true;

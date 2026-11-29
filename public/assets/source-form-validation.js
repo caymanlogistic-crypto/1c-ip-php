@@ -43,6 +43,14 @@
   function changed(event){const form=markedForm(event.target);if(form?.dataset.validationAttempted)validate(form);}
   document.addEventListener('input',changed);
   document.addEventListener('change',changed);
+  function updateRadioSubmit(form) {
+    const submit=form?.elements ? [...form.elements].find(control=>control.hasAttribute('data-submit-requires-choice')) : null;
+    if (submit) submit.disabled=!form.querySelector('input[type="radio"]:checked');
+  }
+  document.addEventListener('change',event=>{
+    if (event.target.type==='radio') updateRadioSubmit(event.target.form);
+  });
+  document.addEventListener('reset',event=>queueMicrotask(()=>updateRadioSubmit(event.target)));
   // Added/removed selections can resolve a required-items field without changing its select value.
   new MutationObserver(records=>{const forms=new Set(records.map(record=>markedForm(record.target)).filter(Boolean));for(const form of forms)if(form.dataset.validationAttempted)validate(form);}).observe(document.documentElement,{childList:true,subtree:true});
 })();

@@ -96,6 +96,7 @@ final class YakovlevDiadocApi
             'DIADOC_LOCAL_HTTP_402' => 'Диадок сообщил, что ящику недоступна подписка API.',
             'DIADOC_LOCAL_HTTP_403' => 'Учётной записи не хватает прав в ящике Диадока.',
             'DIADOC_LOCAL_HTTP_409' => 'Диадок сообщил о конфликте. Сверьте состояние обмена.',
+            'DIADOC_LOCAL_HTTP_415' => 'Диадок не поддерживает формат запроса.',
             'DIADOC_LOCAL_HTTP_429' => 'Диадок ограничил частоту запросов. Проверьте статус позже.',
             'DIADOC_LOCAL_ROUTE' => 'Сервер ERP не смог подключиться к API Диадока.',
             'DIADOC_LOCAL_NETWORK','DIADOC_LOCAL_RECEIPT' => 'Диадок не подтвердил результат. Проверьте сохранённый статус операции.',
@@ -269,7 +270,7 @@ final class YakovlevDiadocApi
         if ($receipt['sha256']!==$digest) throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
         if (isset($receipt['message'])) return $receipt;
         $externalOperation = isset($receipt['generation']) ? hash('sha256',$operation.':'.$receipt['generation']) : $operation;
-        unset($receipt['http_status'],$receipt['provider_code']);
+        unset($receipt['http_status'],$receipt['provider_code'],$receipt['provider_detail']);
         $receipt['status'] = 'Сохранение пока не подтверждено. Повторите сохранение для того же УПД';
         $state['drafts'][$operation] = $receipt;
         $state['last_draft'] = $operation;
@@ -289,6 +290,7 @@ final class YakovlevDiadocApi
                 if ($error instanceof YakovlevDiadocHttpError) {
                     $receipt['http_status'] = $error->getCode();
                     $receipt['provider_code'] = $error->providerCode;
+                    $receipt['provider_detail'] = $error->providerDetail;
                 }
                 $state['drafts'][$operation] = $receipt;
                 $this->save($state);
@@ -354,7 +356,7 @@ final class YakovlevDiadocApi
 
     private static function refused(RuntimeException $error): bool
     {
-        return in_array($error->getCode(),[400,401,402,403,405,409,429],true);
+        return in_array($error->getCode(),[400,401,402,403,405,409,415,429],true);
     }
 
     private static function validateXml(string $xml): array
@@ -391,7 +393,7 @@ final class YakovlevDiadocApi
         $url = self::API.$path.($query ? '?'.http_build_query($query,'','&',PHP_QUERY_RFC3986) : '');
         $response = ($this->exchange)($method,$url,$headers,$body===null ? null : Support::json($body));
         [$code,$reply] = $response;
-        if (!in_array($code,$allowed,true)) throw new YakovlevDiadocHttpError($code,$response[2]??null);
+        if (!in_array($code,$allowed,true)) throw new YakovlevDiadocHttpError($code,$response[2]??null,$response[3]??null);
         if ($emptySuccess || in_array($code,[204,404],true)) return [];
         if (!is_array($reply) || !$reply) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
         return $reply;
@@ -455,6 +457,14 @@ final class YakovlevDiadocApi
         if ($ca = Support::caFile()) $options[CURLOPT_CAINFO] = $ca;
         curl_setopt_array($handle,$options);
         if (!curl_exec($handle)) throw new RuntimeException('DIADOC_LOCAL_NETWORK');
-        return [curl_getinfo($handle,CURLINFO_RESPONSE_CODE),json_decode($bytes,true),$providerCode];
+        $status = curl_getinfo($handle,CURLINFO_RESPONSE_CODE);
+        $reply = json_decode($bytes,true);
+        $detail = null;
+        if ($status>=400 && $status<500 && $method==='POST' && parse_url($url,PHP_URL_PATH)==='/V3/PostMessage') {
+            $message = $reply['Message']??$reply['message']??$reply['ErrorDescription']??$reply['error_description']??$reply['error']??null;
+            $type = curl_getinfo($handle,CURLINFO_CONTENT_TYPE);
+            $detail = is_string($message) ? $message : (str_starts_with(strtolower((string)$type),'text/plain') ? $bytes : null);
+        }
+        return [$status,$reply,$providerCode,$detail];
     }
 }

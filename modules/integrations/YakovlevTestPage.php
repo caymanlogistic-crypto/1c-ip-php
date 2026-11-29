@@ -228,6 +228,9 @@ final class YakovlevTestPage
             $details .= '<br>'.Support::e('HTTP '.$receipt['http_status']
                 .(isset($receipt['provider_code'])?' · '.$receipt['provider_code']:''));
         }
+        if (isset($receipt['provider_detail'])) {
+            $details .= '<br>'.Support::e($receipt['provider_detail']);
+        }
         $actions = '—';
         if ($enabled) {
             $actions = $draft
