@@ -40,9 +40,13 @@ $collections = ['Catalog_Контрагенты'=>'party','Catalog_Догово�
 $writes = [];
 $failSaleRead = true;
 $loseSaleDeleteReceipt = true;
+$staleDeletedSale = null;
+$deletedSaleReads = 0;
+$unpostReads = 0;
 $foreign = true;
 $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
     static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,&$loseSaleDeleteReceipt,&$foreign,&$failSaleRead,
+        &$staleDeletedSale,&$deletedSaleReads,&$unpostReads,
         $collections,$ids,$base,$prefix,$amounts):array {
         verify(str_starts_with($url,YakovlevSandbox::BASE),'The transport is pinned to the demo publication');
         $rest = rawurldecode(substr(explode('?',$url,2)[0],strlen(YakovlevSandbox::BASE)));
@@ -54,6 +58,14 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
             if ($kind==='sale' && $id===$ids['sale'] && $failSaleRead) {
                 $failSaleRead = false;
                 throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
+            }
+            if ($kind==='sale' && $id===$ids['sale'] && $unpostReads>0) {
+                $unpostReads--;
+                return [200,array_replace($rows['sale'],['Posted'=>true])];
+            }
+            if ($kind==='sale' && $id===$ids['sale'] && $deletedSaleReads>0) {
+                $deletedSaleReads--;
+                return [200,$staleDeletedSale];
             }
             if ($id!=='') return (($rows[$kind]['Ref_Key']??null)===$id)?[200,$rows[$kind]]:[404,null];
             $values = match ($kind) {
@@ -73,6 +85,10 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
             $rows['sale'] = array_replace($rows['sale'],$body);
         } elseif ($method==='POST') {
             $rows[$kind]['Posted'] = $verb==='Post';
+            if ($kind==='sale' && $verb==='Unpost') {
+                $unpostReads = 2;
+                throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
+            }
             if ($verb==='Post' && $kind==='sale' && $rows['sale']['ЭтоУниверсальныйДокумент']) {
                 $rows['upd'] = ['Ref_Key'=>$ids['upd'],'Number'=>'TEST-UPD','Posted'=>true,'ВидСчетаФактуры'=>'НаРеализацию',
                     'ДокументОснование'=>$ids['sale'],'ДокументОснование_Type'=>'StandardODATA.Document_РеализацияТоваровУслуг']
@@ -80,9 +96,12 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
             }
         } elseif ($method==='DELETE') {
             verify(in_array('If-Match: QQ==',$headers,true) && empty($rows[$kind]['Posted']),'Only unposted records can be deleted');
+            $removed = $rows[$kind];
             unset($rows[$kind]);
             if ($kind==='sale' && $loseSaleDeleteReceipt) {
                 $loseSaleDeleteReceipt = false;
+                $staleDeletedSale = $removed;
+                $deletedSaleReads = 2;
                 throw new RuntimeException(YakovlevSandbox::NETWORK_TIMEOUT);
             }
         }
@@ -107,8 +126,10 @@ try {
     verify(($state['records']['upd']['number']??null)==='TEST-UPD','Native issued invoice is checked before success '.Support::json([$state['results']['upd']??null,$writes]));
     $service->clean($state['id'],$state['revision']);
     $state = $service->read();
-    verify($state['pending']['kind']==='sale' && $state['pending']['operation']==='delete','Lost DELETE receipt holds the remainder');
-    verify($writes===['PATCH:sale','POST:sale:Post','PATCH:sale','POST:upd:Unpost','DELETE:upd','POST:sale:Unpost','DELETE:sale'],'Reverse dependency order');
+    verify($state['pending']['kind']==='sale' && $state['pending']['operation']==='delete'
+        && $state['results']['sale']['status']===YakovlevSandboxRun::UNCONFIRMED,'An unconfirmed DELETE holds the remainder');
+    verify($writes===['PATCH:sale','POST:sale:Post','PATCH:sale','POST:upd:Unpost','DELETE:upd','POST:sale:Unpost','DELETE:sale'],
+        'The delayed unpost is confirmed automatically before deletion, without replaying it');
 
     $service->reconcile($state['id'],$state['revision']);
     $state = $service->read();

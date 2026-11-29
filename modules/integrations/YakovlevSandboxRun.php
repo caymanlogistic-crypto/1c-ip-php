@@ -6,6 +6,7 @@ namespace Modules\Integrations;
 final class YakovlevSandboxRun
 {
     public const GROUPS = ['party','invoice','sale','upd'];
+    public const UNCONFIRMED = '1С пока не подтвердила результат.';
     private string $file;
 
     public function __construct(private YakovlevSandbox $client,int $actor)
@@ -40,6 +41,7 @@ final class YakovlevSandboxRun
             if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
             $run['revision']++;
             try {
+                $this->client->checkAccess();
                 $result = match ($group) {
                     'sale' => $this->changeSale($run,$add),
                     'upd' => $add ? $this->issueUpd($run) : $this->deleteUpd($run),
@@ -50,7 +52,8 @@ final class YakovlevSandboxRun
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_STEP_FAILED';
                 $attempt = $run['pending']??null;
                 $run['results'][$group] = $this->receipt($attempt['id']??'—',$run['id'],isset($run['pending'])
-                    ? 'Исход требует сверки · '.$code : 'Ошибка проверки · '.$code);
+                    ? self::UNCONFIRMED.' · '.$code : 'Ошибка проверки · '.$code);
+                if ($attempt) $this->confirmUnknown($run);
             }
             $this->save($run);
             return $run;
@@ -79,29 +82,9 @@ final class YakovlevSandboxRun
                 throw new \RuntimeException('В прогоне нет записей для очистки.',409);
             }
             $run['revision']++;
-            foreach ($groups as $group) {
-                try {
-                    $run['results'][$group] = match ($group) {
-                        'upd' => $this->deleteUpd($run),
-                        'sale' => $this->deleteSale($run),
-                        default => $this->remove($run,$group),
-                    };
-                    $this->save($run);
-                } catch (\Throwable $error) {
-                    $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_CLEANUP_FAILED';
-                    $failure = $this->receipt(
-                        $run['pending']['id']??$run['records'][$group]['id']??'—',
-                        $run['id'],
-                        (isset($run['pending'])?'Исход требует сверки':'Ошибка очистки').' · '.$code
-                    );
-                    $run['results'][$group] = array_replace($run['records'][$group]??[],$failure);
-                    $this->save($run);
-                    if ($code===YakovlevSandbox::NETWORK_TIMEOUT) {
-                        return 'Очистка приостановлена на шаге «'.YakovlevTestRun::GROUPS[$group][0].'». '.YakovlevSandbox::TIMEOUT_MESSAGE
-                            .(isset($run['pending'])?' Сверьте результат в 1С.':' Подробности указаны в таблице.');
-                    }
-                    return 'Очистка приостановлена. Проверьте результат в таблице.';
-                }
+            foreach ($groups as $index=>$group) {
+                $notice = $this->cleanGroup($run,$group,$index===0);
+                if ($notice!==null) return $notice;
             }
             if (!$saleOnly) {
                 if (isset($run['records']['party'])) {
@@ -116,6 +99,53 @@ final class YakovlevSandboxRun
         } finally {
             fclose($handle);
         }
+    }
+
+    private function cleanGroup(array &$run,string $group,bool $checkAccess): ?string
+    {
+        for ($resume=0; ; $resume++) {
+            try {
+                if ($checkAccess && $resume===0) $this->client->checkAccess();
+                $run['results'][$group] = match ($group) {
+                    'upd' => $this->deleteUpd($run),
+                    'sale' => $this->deleteSale($run),
+                    default => $this->remove($run,$group),
+                };
+                $this->save($run);
+                return null;
+            } catch (\Throwable $error) {
+                $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_CLEANUP_FAILED';
+                $pending = isset($run['pending']);
+                $failure = $this->receipt(
+                    $run['pending']['id']??$run['records'][$group]['id']??'—', $run['id'],
+                    ($pending?self::UNCONFIRMED:'Ошибка очистки').' · '.$code
+                );
+                $run['results'][$group] = array_replace($run['records'][$group]??[],$failure);
+                $this->save($run);
+                $prefix = 'Очистка приостановлена на шаге «'.YakovlevTestRun::GROUPS[$group][0].'». ';
+                if ($pending) {
+                    if (!$this->confirmUnknown($run)) return $prefix.self::UNCONFIRMED;
+                    if (!in_array($group,self::cleanupOrder($run),true)) return null;
+                    // A confirmed unpost or flag change allows the next substep to run.
+                    // Verify again if a later substep also loses its response.
+                    if ($resume<2) continue;
+                    return $prefix.'1С подтвердила последний выполненный шаг. Очистку можно продолжить.';
+                }
+                if ($code===YakovlevSandbox::NETWORK_TIMEOUT) return $prefix.YakovlevSandbox::TIMEOUT_MESSAGE;
+                return $prefix.(YakovlevSandbox::accessFailure($code)??'Подробности указаны в таблице.');
+            }
+        }
+    }
+
+    private function confirmUnknown(array &$run): bool
+    {
+        foreach ([5,15] as $delay) {
+            $this->client->waitForConfirmation($delay);
+            $this->reconcilePending($run);
+            $this->save($run);
+            if (!isset($run['pending'])) return true;
+        }
+        return false;
     }
 
     public static function cleanupOrder(array $run): array
@@ -306,46 +336,56 @@ final class YakovlevSandboxRun
             if ($id!==$run['id'] || $revision!==$run['revision'] || !isset($run['pending'])) {
                 throw new \RuntimeException('Состояние прогона изменилось. Обновите страницу.',409);
             }
-            $pending = $run['pending'];
-            $group = $pending['kind'];
-            $display = $group==='contract'?'invoice':$group;
-            $status = 'Исход требует сверки. Повтор записи заблокирован.';
-            try {
-                $row = str_starts_with($pending['operation'],'upd-') ? null : $this->client->get($group,$pending['id']);
-                if (str_starts_with($pending['operation'],'upd-')) {
-                    $result = $this->reconcileUpd($run,$pending);
-                    unset($run['pending']);
-                } elseif ($pending['operation']==='create' && $row && ($row['DeletionMark']??null)===false
-                    && $this->matchesPending($pending,$row)) {
-                    $result = $this->confirmCreated($run,$group,$row);
-                    $status = $result['status'];
-                    unset($run['pending']);
-                } elseif (($pending['operation']==='post' || $pending['operation']==='unpost')
-                    && $row && ($row['Posted']??null)===($pending['operation']==='post')) {
-                    $result = $this->confirmCreated($run,$group,$row);
-                    unset($run['pending']);
-                } elseif ($pending['operation']==='delete' && $row===null) {
-                    $prior = $run['records'][$group]??$run['results'][$display]??null;
-                    if ($group==='contract') unset($run['contract']);
-                    else unset($run['records'][$group]);
-                    if ($group==='upd') unset($run['upd_intent']);
-                    if ($prior) $result = array_replace($prior,['status'=>'Удаление подтверждено сверкой']);
-                    $status = 'Удаление подтверждено сверкой';
-                    unset($run['pending']);
-                } elseif ($row===null) {
-                    $status = 'Запись пока не найдена по ID. Повтор заблокирован до выяснения результата.';
-                }
-            } catch (\Throwable) {
-                $status = 'Демобаза не ответила на сверку. Повтор записи заблокирован.';
-            }
-            $result = $result??$this->receipt($pending['id'],$run['id'],$status);
-            $run['results'][$display] = $result;
+            $display = $this->reconcilePending($run,true);
             $run['revision']++;
             $this->save($run);
             return $display;
         } finally {
             fclose($handle);
         }
+    }
+
+    private function reconcilePending(array &$run,bool $checkAccess=false): string
+    {
+        $pending = $run['pending'];
+        $group = $pending['kind'];
+        $display = $group==='contract'?'invoice':$group;
+        $status = self::UNCONFIRMED;
+        try {
+            if ($checkAccess) $this->client->checkAccess();
+            $operation = $pending['operation'];
+            $isUpd = str_starts_with($operation,'upd-');
+            $row = $isUpd ? null : $this->client->get($group,$pending['id']);
+            if ($isUpd) {
+                $result = $this->reconcileUpd($run,$pending);
+                unset($run['pending']);
+            } elseif ($operation==='create' && $row && ($row['DeletionMark']??null)===false
+                && $this->matchesPending($pending,$row)) {
+                $result = $this->confirmCreated($run,$group,$row);
+                unset($run['pending']);
+            } elseif (($operation==='post' || $operation==='unpost') && $row
+                && ($row['Posted']??null)===($operation==='post')) {
+                $result = $this->confirmCreated($run,$group,$row);
+                unset($run['pending']);
+            } elseif ($operation==='delete' && $row===null) {
+                $prior = $run['records'][$group]??$run['results'][$display]??null;
+                if ($group==='contract') unset($run['contract']);
+                else unset($run['records'][$group]);
+                if ($group==='upd') unset($run['upd_intent']);
+                $status = 'Удаление подтверждено в 1С';
+                if ($prior) $result = array_replace($prior,['status'=>$status]);
+                unset($run['pending']);
+            }
+        } catch (\Throwable $error) {
+            $status = YakovlevSandbox::accessFailure($error->getMessage())
+                ?? ($error->getMessage()===YakovlevSandbox::NETWORK_TIMEOUT ? YakovlevSandbox::TIMEOUT_MESSAGE : self::UNCONFIRMED);
+        }
+        if (!isset($result)) {
+            $receipt = $this->receipt($pending['id'],$run['id'],$status);
+            $result = array_replace($run['records'][$group]??[],$receipt);
+        }
+        $run['results'][$display] = $result;
+        return $display;
     }
 
     private function matchesPending(array $pending,array $row): bool
@@ -362,7 +402,7 @@ final class YakovlevSandboxRun
     public static function problem(array $run,string $group,bool $add): ?string
     {
         if (!in_array($group,self::GROUPS,true)) return 'Действие для демобазы ещё недоступно.';
-        if (isset($run['pending'])) return 'Есть запрос с неопределённым исходом. Нужна сверка записи в 1С.';
+        if (isset($run['pending'])) return self::UNCONFIRMED;
         if (!$add && $group==='party' && isset($run['contract'])) return 'Сначала удалите счёт и его учебный договор.';
         if (!$add && $group==='invoice' && isset($run['records']['sale'])) return 'К счёту привязана реализация.';
         if (!$add && $group==='invoice' && isset($run['contract']) && !isset($run['records']['invoice'])) return null;

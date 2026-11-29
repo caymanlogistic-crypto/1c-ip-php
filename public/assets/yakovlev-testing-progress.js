@@ -17,6 +17,8 @@
   const streamType = 'text/event-stream';
   let busy = false;
   let needsRefresh = false;
+  let statusTimer;
+  const checked = new Set();
 
   function announce(text, error = false) {
     feedback.hidden = !text;
@@ -140,12 +142,12 @@
     }
   }
 
-  async function request(url, { body = null, submitter = null, chooseBase = false } = {}) {
+  async function request(url, { body = null, submitter = null, chooseBase = false, background = false } = {}) {
     if (busy) return;
     busy = true;
     const rowIndex = submitter?.closest('tr')?.rowIndex;
     submitter?.closest('dialog[open]')?.close();
-    const progress = body ? openProgress(submitter?.textContent.trim()) : null;
+    const progress = body && !background ? openProgress(submitter?.textContent.trim()) : null;
     let conclusion = 'Действие завершено. Результат в таблице.';
     let failed = false;
     const report = (text, error = false) => {
@@ -157,7 +159,7 @@
     controls.forEach(control => { control.disabled = true; });
     refresh.disabled = true;
     content.setAttribute('aria-busy', 'true');
-    announce(body ? 'Выполняем действие…' : 'Обновляем данные…');
+    announce(background ? 'Проверяем результат в 1С…' : (body ? 'Выполняем действие…' : 'Обновляем данные…'));
     try {
       const result = await load(url, body, progress);
       if (result?.streamed && result.status === 200) {
@@ -208,7 +210,27 @@
       refresh.disabled = false;
       busy = false;
       progress?.finish(conclusion, failed);
+      scheduleStatusCheck();
     }
+  }
+
+  function scheduleStatusCheck() {
+    clearTimeout(statusTimer);
+    const pending = content.querySelector('[data-yakovlev-pending]');
+    const key = pending?.dataset.yakovlevPending;
+    if (!key || checked.has(key) || needsRefresh) return;
+    statusTimer = setTimeout(() => {
+      if (busy || dialog.open || document.hidden) {
+        scheduleStatusCheck();
+        return;
+      }
+      const form = pending.closest('form');
+      if (!form?.isConnected) return;
+      checked.add(key);
+      const body = new FormData(form);
+      body.set('test_action', 'reconcile');
+      void request(new URL(form.action, location.href), { body, background: true });
+    }, 30000);
   }
 
   panel.addEventListener('submit', event => {
@@ -234,4 +256,5 @@
   dialog.addEventListener('cancel', event => {
     if (busy) event.preventDefault();
   });
+  scheduleStatusCheck();
 })();

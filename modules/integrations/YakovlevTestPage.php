@@ -96,10 +96,12 @@ final class YakovlevTestPage
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
         if ($liveRun && isset($run['pending'])) {
-            $body .= '<section class="table-card registry-ui-card panel-section demo-stack">'
-                .'<h2 class="section-title">Нужна сверка с 1С</h2>'
-                .'<p class="registry-ui-secondary">ERP проверит результат по существующему ID.</p>'
-                .'<div class="demo-row"><button type="submit" name="test_action" value="reconcile" class="btn btn-primary">Сверить в 1С</button></div>'
+            $pending = $run['pending'];
+            $checkKey = implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
+            $body .= '<section class="table-card registry-ui-card panel-section demo-stack" data-yakovlev-pending="'.Support::e($checkKey).'">'
+                .'<h2 class="section-title">Подтверждение от 1С</h2>'
+                .'<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С. Повтор действия доступен после подтверждения.</p>'
+                .'<div class="demo-row"><button type="submit" name="test_action" value="reconcile" class="btn btn-secondary">Проверить статус сейчас</button></div>'
                 .'</section>';
         }
         $body .= '<section class="table-card registry-ui-card">'
@@ -176,7 +178,7 @@ final class YakovlevTestPage
         }
         $_SESSION['yakovlev_test_notice'][$actor] = $slot;
         $status = $current['results'][$slot]['status'];
-        return [self::explain($status),str_contains($status,' · ONEC_')];
+        return [self::explain($status),isset($current['pending']) || str_contains($status,' · ONEC_')];
     }
 
     private static function progressDialog(): string
@@ -212,7 +214,7 @@ final class YakovlevTestPage
     ): string {
         [$title,$add,$undo] = $group;
         $result = $run['results'][$slot] ?? null;
-        $status = $result ? explode(' · ONEC_',$result['status'],2)[0]
+        $status = $result ? self::resultTitle(explode(' · ONEC_',$result['status'],2)[0])
             : ($run ? ($available?'Не запущен':'Не подключён') : '—');
         $tone = match (true) {
             str_starts_with($status,'Ошибка') => ' registry-ui-error',
@@ -305,9 +307,17 @@ final class YakovlevTestPage
     private static function explain(string $status): string
     {
         [$summary,$code] = array_pad(explode(' · ',$status,2),2,null);
+        $summary = self::resultTitle($summary);
         if ($code===YakovlevSandbox::NETWORK_TIMEOUT) {
-            return $summary.'. '.YakovlevSandbox::TIMEOUT_MESSAGE.' ('.$code.')';
+            return rtrim($summary,'.').'. '.YakovlevSandbox::TIMEOUT_MESSAGE.' ('.$code.')';
         }
-        return $status;
+        $accessFailure = $code!==null ? YakovlevSandbox::accessFailure($code) : null;
+        if ($accessFailure!==null) return $accessFailure;
+        return $code===null ? $summary : $summary.' · '.$code;
+    }
+
+    private static function resultTitle(string $status): string
+    {
+        return str_starts_with($status,'Исход требует сверки') ? YakovlevSandboxRun::UNCONFIRMED : $status;
     }
 }
