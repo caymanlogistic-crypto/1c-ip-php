@@ -208,10 +208,11 @@ final class YakovlevTestPage
             $message = $receipt['status'];
             $failed = str_contains($message,'не подтвердил');
         } catch (\RuntimeException $error) {
-            $message = $error->getCode()===409 ? $error->getMessage() : YakovlevDiadocApi::describe($error);
+            $message = $error->getCode()===409 && !($error instanceof YakovlevDiadocHttpError)
+                ? $error->getMessage() : YakovlevDiadocApi::describe($error);
             $failed = true;
         }
-        $_SESSION['yakovlev_test_notice'][$actor] = $message;
+        if ($failed && !$progress) $_SESSION['yakovlev_test_notice'][$actor] = $message;
         return [$message,$failed];
     }
 
@@ -223,6 +224,13 @@ final class YakovlevTestPage
         $id = ($draft ? ($receipt['message']??null) : ($receipt['task']??$receipt['revoked_task']??null))??'—';
         $details = Support::e($id);
         if (isset($receipt['number'])) $details = Support::e('УПД № '.$receipt['number'].' от '.$receipt['date']).'<br>'.$details;
+        if (isset($receipt['http_status'])) {
+            $details .= '<br>'.Support::e('HTTP '.$receipt['http_status']
+                .(isset($receipt['provider_code'])?' · '.$receipt['provider_code']:''));
+        }
+        if (isset($receipt['provider_detail'])) {
+            $details .= '<br>'.Support::e($receipt['provider_detail']);
+        }
         $actions = '—';
         if ($enabled) {
             $actions = $draft
