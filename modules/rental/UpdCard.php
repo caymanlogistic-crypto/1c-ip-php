@@ -3,14 +3,14 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{DB,Http,View};
+use App\{Auth,DB,Http,PagePolicy,View};
 use RuntimeException;
 
 final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
-    private const FILTERS=['all'=>'Все','matched'=>'Суммы сошлись','figures'=>'Расхождения','review'=>'На сверке',
+    private const FILTERS=['all'=>'Все','matched'=>'Суммы сошлись','figures'=>'Расхождения','resolved'=>'Решены','review'=>'На сверке',
         'ready'=>'К подготовке','prepared'=>'Подготовлены'];
 
     public static function page(): string
@@ -23,9 +23,10 @@ final class UpdCard
             unset($input['_csrf']);
             $month=UpdRegister::month($input['month'] ?? null);
             $filter=self::filter($input['flag'] ?? null);
-            unset($input['flag']);
+            $action=($input['action'] ?? null)===UpdAmountDecision::SAVE ? UpdAmountDecision::SAVE : UpdRegister::SAVE;
+            unset($input['flag'],$input['action']);
             try {
-                $result=Service::command(UpdRegister::SAVE,$input);
+                $result=Service::command($action,$input);
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                 if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
@@ -36,16 +37,21 @@ final class UpdCard
             }
             $_SESSION['rental_notice']=$result['message'];
             if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')!=='ERP-Fetch') Http::redirect(self::route($month,filter:$filter));
+            if ($action===UpdAmountDecision::SAVE) {
+                header('X-Rental-Completion-URL: '.self::route($month,filter:$filter));
+                return '';
+            }
             return self::listing($month,$filter);
         }
         $month=UpdRegister::month($_GET['month'] ?? date('Y-m'));
         $filter=self::filter($_GET['flag'] ?? null);
-        return isset($_GET['id']) ? self::detail($month,(int)$_GET['id'],$filter) : self::listing($month,$filter);
+        return isset($_GET['id']) ? self::detail($month,(int)$_GET['id'],$filter,($_GET['view'] ?? null)==='amount') : self::listing($month,$filter);
     }
 
-    public static function route(string $month,int $id=0,string $filter='all'): string
+    public static function route(string $month,int $id=0,string $filter='all',bool $amount=false): string
     {
-        return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'id'=>$id,'flag'=>$filter==='all' ? '' : $filter]));
+        return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'id'=>$id,'flag'=>$filter==='all' ? '' : $filter,
+            'view'=>$amount ? 'amount' : '']));
     }
 
     private static function filter(mixed $value): string
@@ -81,6 +87,9 @@ final class UpdCard
                 'Нужна сверка'=>$check['matched'] ? 'matched' : ($check['mismatch'] ? 'figures' : 'review'),
                 default=>'review',
             };
+            $amountDecision=$group==='figures' ? UpdAmountDecision::current($db,$invoice,$month,$check) : [];
+            $paymentIssue=$group==='figures' ? UpdAmountDecision::paymentIssue($check) : null;
+            if ($amountDecision && $paymentIssue===null) $group='resolved';
             $counts['all']++;
             $counts[$group]++;
             if ($filter!=='all' && $filter!==$group) continue;
@@ -97,9 +106,18 @@ final class UpdCard
                 'Проект сохранён'=>'Проект готов',
                 default=>$status,
             };
-            $decision='<span class="registry-ui-status'.($check['mismatch'] ? ' registry-ui-error'
+            $decision='<span class="registry-ui-status'.($group==='figures' ? ' registry-ui-error'
                 : ($group==='prepared' ? ' registry-ui-success' : '')).'">'
-                .View::e($check['mismatch'] && $status==='Нужна сверка' ? 'Расхождение' : $statusLabel).'</span>';
+                .View::e(match ($group) {
+                    'resolved'=>'Сумма принята',
+                    'figures'=>!$amountDecision && UpdAmountDecision::token($check)!==null ? 'Расхождение сумм' : ($paymentIssue ?? 'Расхождение'),
+                    default=>$statusLabel,
+                }).'</span>';
+            if (in_array($group,['figures','resolved'],true)) {
+                $amountUrl=View::e(self::route($month,(int)$invoice['id'],$filter,amount:true));
+                $decision.='<div><a href="'.$amountUrl.'" data-rental-open="'.$amountUrl.'">'
+                    .($group==='resolved' ? 'Решение' : 'Разобрать').'</a></div>';
+            }
             $url=View::e(self::route($month,(int)$invoice['id'],$filter));
             $tenant=$choice.'<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
                 .'<div class="registry-ui-reason">Дог. № '.View::e($invoice['contract_number']).' · '
@@ -162,7 +180,7 @@ final class UpdCard
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
 
-    private static function detail(string $month,int $id,string $filter): string
+    private static function detail(string $month,int $id,string $filter,bool $amount=false): string
     {
         $db=DB::pdo();
         $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
@@ -170,6 +188,7 @@ final class UpdCard
         $row=UpdRegister::row($db,$invoice,$month,$rentAmounts);
         $review=UpdReconciliation::amounts($db,$invoice,$row,$month,$rentAmounts);
         $check=UpdOnecCheck::load($db,$month)[$id] ?? UpdOnecCheck::compare($review['charge'],null,null);
+        if ($amount) return self::amountDetail($db,$invoice,$row,$check,$month,$filter);
         $source=$row['original']['record'] ?? [];
         $body='<div class="demo-row">'.RentalUI::button('Счёт № '.$invoice['number'],'/rental/invoice?id='.$id)
             .self::contract($invoice).self::service($row,$month).'</div>';
@@ -226,6 +245,41 @@ final class UpdCard
         if ($lines) $body.=Controller::table(['Строка','Без НДС','НДС','Сумма'],$lines);
         $back='<a class="btn btn-secondary" href="'.View::e(self::route($month,filter:$filter)).'">К списку за месяц</a>';
         return RentalUI::modal('Основание УПД',$body,$back,DocumentSchedulePage::MENU_KEY);
+    }
+
+    private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string
+    {
+        $token=UpdAmountDecision::token($check);
+        $decision=UpdAmountDecision::current($db,$invoice,$month,$check);
+        $body='<div><strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
+            .self::note('Дог. № '.$invoice['contract_number'].' · '.MonthlyRentReconciliationPage::monthLabel($month)).'</div>';
+        $body.=RentalUI::pairs([['Расчёт ERP',self::moneyText($check['calculated'])],
+            ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]]);
+        $paymentIssue=UpdAmountDecision::paymentIssue($check);
+        if ($paymentIssue!==null) $body.=RentalUI::alert($paymentIssue,'Проверьте поступления в 1С.','warning');
+        $actions='';
+        $user=Auth::user();
+        if ($decision) {
+            $body.=RentalUI::pairs([['Принята сумма из '.UpdAmountDecision::SOURCES[$decision['source']],self::moneyText($decision['amount'])],
+                ['Решение сохранено',self::timestamp($decision['created_at'])]]);
+        } elseif ($token!==null && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original'])
+            && $user['role']==='accountant' && PagePolicy::level('rental.invoice-list',$user)>=2) {
+            $body.='<form method="post" action="'.self::ROUTE.'" id="upd-amount-decision">';
+            foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,
+                'id'=>$invoice['id'],'token'=>$token,'command_key'=>bin2hex(random_bytes(16))] as $name=>$value)
+                $body.=PremisesActsCard::hidden($name,(string)$value);
+            $body.='<fieldset><legend class="field-label">Какую сумму принять</legend><div class="radio-group">';
+            foreach (['erp'=>$check['calculated'],'onec'=>$check['billed']] as $source=>$value) {
+                $body.='<label class="radio-item"><input type="radio" name="source" value="'.$source.'" required>'
+                    .'<span class="radio-mark"></span><span class="radio-label">'.View::e(UpdAmountDecision::SOURCES[$source])
+                    .' · '.self::money($value).'</span></label>';
+            }
+            $body.='</div></fieldset></form><p class="registry-ui-modal-help">Решение сохранится в ERP и закроет расхождение по сумме. Счёт и оплата в 1С останутся прежними.</p>';
+            $actions='<button type="submit" class="btn btn-primary" form="upd-amount-decision">Принять сумму</button>';
+        }
+        return RentalUI::modal($decision ? 'Решение по сумме' : 'Расхождение по УПД',$body,$actions,
+            DocumentSchedulePage::MENU_KEY,closeLabel:$actions==='' ? 'Закрыть' : 'Отмена',confirmation:true,
+            returnUrl:self::route($month,filter:$filter));
     }
 
     private static function timestamp(string $value): string

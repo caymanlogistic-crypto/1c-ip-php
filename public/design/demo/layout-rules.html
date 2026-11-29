@@ -254,6 +254,21 @@
 <tr><td class="registry-column-text">ООО «Пример аренды»<div class="registry-ui-reason">Дог. № 65</div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽<div class="registry-amount-reference-inline"><div class="registry-ui-reason">№ А-001322</div><div class="registry-ui-reason">Счёт целиком 72&nbsp;450,00&nbsp;₽</div></div></td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td><td class="registry-column-text"><div class="registry-ui-reason">№ А-001322</div><div class="registry-ui-reason">Счёт целиком 72&nbsp;450,00&nbsp;₽</div></td><td class="registry-column-text"><span class="registry-ui-status">Сошлось</span></td></tr>
 <tr><td class="registry-column-text">ООО «Учебный контрагент»<div class="registry-ui-reason">Дог. № 24</div></td><td class="registry-ui-number">44&nbsp;280,00&nbsp;₽</td><td class="registry-ui-number">44&nbsp;279,99&nbsp;₽</td><td class="registry-ui-number">44&nbsp;279,99&nbsp;₽</td><td class="registry-column-text"><div class="registry-ui-reason">Сумма по договору</div></td><td class="registry-column-text"><span class="registry-ui-status registry-ui-error">Расхождение</span></td></tr>
 </tbody></table></div></section>
+<section id="upd-amount-decision" class="table-card registry-ui-card">
+<section class="panel-section"><h2 class="section-title">Решение по расхождению УПД</h2><button class="btn btn-secondary" type="button" data-open-upd-amount>Разобрать расхождение</button></section>
+</section>
+<dialog class="modal registry-ui-modal registry-ui-modal--confirmation registry-ui-modal--compact-confirmation demo-dialog" id="upd-amount-example" aria-labelledby="upd-amount-title">
+<form class="registry-ui-modal-form" method="dialog">
+<div class="modal-head"><h2 class="modal-title" id="upd-amount-title">Расхождение по УПД</h2><button class="modal-close" type="submit" formnovalidate aria-label="Закрыть">×</button></div>
+<div class="modal-body"><div class="registry-ui-modal-grid">
+<div><strong class="registry-ui-primary">ООО «Учебный контрагент»</strong><div class="registry-ui-reason">Дог. № 24 · Ноябрь 2026</div></div>
+<div class="demo-value-pair"><span class="registry-ui-secondary">Расчёт ERP</span><span class="registry-ui-modal-text">44&nbsp;280,00&nbsp;₽</span><span class="registry-ui-secondary">Выставлено в 1С</span><span class="registry-ui-modal-text">44&nbsp;279,99&nbsp;₽</span><span class="registry-ui-secondary">Получено в 1С</span><span class="registry-ui-modal-text">44&nbsp;279,99&nbsp;₽</span></div>
+<fieldset><legend class="field-label">Какую сумму принять</legend><div class="radio-group">
+<label class="radio-item"><input type="radio" name="source" value="erp" required><span class="radio-mark"></span><span class="radio-label">ERP · 44&nbsp;280,00&nbsp;₽</span></label>
+<label class="radio-item"><input type="radio" name="source" value="onec" required><span class="radio-mark"></span><span class="radio-label">1С · 44&nbsp;279,99&nbsp;₽</span></label>
+</div></fieldset><p class="registry-ui-modal-help">Решение сохранится в ERP и закроет расхождение по сумме. Счёт и оплата в 1С останутся прежними.</p></div></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-secondary" type="submit" formnovalidate>Отмена</button><button class="btn btn-primary" type="submit">Принять сумму</button></div></div>
+</form></dialog>
 <section id="document-schedule" class="table-card registry-ui-card registry-ui-card--full-width">
 <section class="panel-section"><h2 class="section-title">График выставления</h2></section>
 <div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-issue-schedule">

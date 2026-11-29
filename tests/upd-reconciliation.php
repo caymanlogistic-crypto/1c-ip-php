@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{InvoiceReport,Service,UpdEvidence,UpdRegister};
+use Modules\Rental\{InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -110,6 +110,66 @@ try {
         'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'10000.00',
             'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'10000.00']],
     ]);
+    $compare=static fn(): array=>UpdOnecCheck::load($db,$month)[$invoice];
+    $decide=static fn(string $source,string $token,string $commandKey): array=>Service::command(UpdAmountDecision::SAVE,[
+        'month'=>$month,'id'=>$invoice,'source'=>$source,'token'=>$token,'command_key'=>$commandKey,
+    ]);
+    $db->prepare('UPDATE contract_terms SET amount=11000 WHERE contract_id=?')->execute([$contract]);
+    $comparison=$compare();
+    $token=UpdAmountDecision::token($comparison);
+    $expect($comparison['calculated']==='11000.00' && $comparison['billed']==='10000.00' && $token!==null,
+        'Linked 1C invoice differs from the ERP charge.');
+    $admin=$db->query("SELECT id,auth_version FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1")->fetch();
+    $expect((bool)$admin,'Admin test role is required.');
+    try {
+        $_SESSION=['user_id'=>$admin['id'],'auth_version'=>$admin['auth_version']];
+        $decide('onec',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('Administrator saved a decision reserved for an accountant.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===403,'Only the accountant can choose an amount.');
+    } finally {
+        $_SESSION=['user_id'=>$profile['id'],'auth_version'=>$profile['auth_version']];
+    }
+    $decisionKey=bin2hex(random_bytes(16));
+    $decide('onec',$token,$decisionKey);
+    $decide('onec',$token,$decisionKey);
+    $decide('onec',$token,bin2hex(random_bytes(16)));
+    $audit=$db->prepare('SELECT COUNT(*) FROM audit_log WHERE action=? AND entity_type=\'contract\' AND entity_id=?');
+    $audit->execute([UpdAmountDecision::SAVE,$contract]);
+    $expect((int)$audit->fetchColumn()===1,'Repeated decisions must not duplicate the audit entry.');
+    $current=static fn(array $check): array=>UpdAmountDecision::current($db,['contract_id'=>$contract],$month,$check);
+    $expect($current($compare())['amount']==='10000.00' && $compare()===$comparison,
+        'Choose the 1C amount without editing the original ledger or receipts.');
+    $_GET=['month'=>$month,'flag'=>'figures'];
+    $expect(!str_contains(UpdCard::page(),'/rental/upd?month='.$month.'&amp;id='.$invoice.'&amp;flag=figures'),
+        'The closed amount discrepancy must leave the open discrepancies list.');
+    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $resolved=UpdCard::page();
+    $expect(str_contains($resolved,'Сумма принята')
+        && str_contains($resolved,'&amp;id='.$invoice.'&amp;flag=resolved&amp;view=amount'),
+        'The closed amount discrepancy is visible in the resolved list.');
+    $_GET=[];
+    try {
+        $decide('erp',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('The same snapshot was overwritten with a conflicting choice.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A concurrent conflicting choice must be rejected.');
+    }
+    $db->prepare('UPDATE contract_terms SET amount=11500 WHERE contract_id=?')->execute([$contract]);
+    $expect($current($compare())===[],'A changed charge reopens the reconciliation.');
+    try {
+        $decide('erp',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('The old decision form was accepted after the ERP charge changed.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A stale decision must be rejected.');
+    }
+    $decide('erp',UpdAmountDecision::token($compare()),bin2hex(random_bytes(16)));
+    $expect($current($compare())['amount']==='11500.00' && $compare()['received']==='10000.00' && !isset($row()['token']),
+        'An accepted ERP amount must not bypass receipt and document preparation rules.');
+    $unpaid=UpdOnecCheck::compare('10000.00','10000.00','0.00');
+    $expect(UpdAmountDecision::token($unpaid)===null && UpdAmountDecision::paymentIssue($unpaid)==='Нет оплаты',
+        'A missing payment cannot be closed by choosing a charge amount.');
+    $db->prepare('UPDATE contract_terms SET amount=10000 WHERE contract_id=?')->execute([$contract]);
     $key=bin2hex(random_bytes(16));
     $save($partial['token'],$key);
     $save($partial['token'],$key);
@@ -125,7 +185,7 @@ try {
     $expect($row()['allocated_paid']==='5000.00'
         && UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month)['allocated_paid']==='4000.00',
         'Current allocation must remain visible beside the historical project snapshot.');
-    echo "PASS 1C archive and receipts, rejection without 1C proof, stale preview and idempotent project.\n";
+    echo "PASS amount decisions, role, stale preview and repeat, 1C receipts and idempotent UPD project.\n";
 } finally {
     $db->rollBack();
     foreach ($fixtureBlobs as $path) {
