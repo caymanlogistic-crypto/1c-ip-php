@@ -100,8 +100,7 @@ final class FinanceController {
         $view=InvoiceFacts::view($r,$severity);
         $debt = $view['remaining'];
         $body=RentalUI::notice();
-        $body.=RentalUI::alert($view['state'],$view['explanation'],match($severity){'red'=>'error','yellow'=>'warning',default=>'info'})
-        . RentalUI::pairs([
+        $details=RentalUI::pairs([
             [
                 'Контрагент',
                 $r['party_name']
@@ -127,7 +126,10 @@ final class FinanceController {
             [
                 'Оплата до',
                 Documents::dateText($r['due'])
-            ],
+            ]
+        ]);
+        $settlement=RentalUI::alert($view['state'],$view['explanation'],match($severity){'red'=>'error','yellow'=>'warning',default=>'info'})
+        . RentalUI::pairs([
             [
                 'Сумма с НДС',
                 Controller::money($r['amount'])
@@ -141,30 +143,32 @@ final class FinanceController {
                 Controller::money($debt)
             ]
         ]);
+        $body.=RentalUI::reviewSection('Данные счёта',$details);
         if (bccomp($r['_security_credit'] ?? '0','0',2)>0) {
-            $body.=RentalUI::pairs([['Покрыто зачётом обеспечения',Controller::money($r['_security_credit'])]])
+            $settlement.=RentalUI::pairs([['Покрыто зачётом обеспечения',Controller::money($r['_security_credit'])]])
                 .'<div class="demo-row">'.RentalUI::button('Открыть договор и основание переноса','/rental/contract?id='.$r['contract_id']).'</div>';
         }
+        $body.=RentalUI::reviewSection('Суммы и оплата',$settlement);
         $body .= InvoiceReport::invoiceEvidence($r);
         $initialProof = $raw['separate_initial_invoice'] ?? null;
         if ($initialProof && !$r['due']) {
             $body.=RentalUI::alert('Срок оплаты требует подтверждения',$initialProof['due_basis'],'warning');
         }
         if ($periodProof) {
-            $body.=RegularInvoiceCard::recorded($periodProof,$r,$delivery);
-            if ($emailQuestion) $body.=RentalUI::alert($emailQuestion,'','warning');
+            $body.=RentalUI::reviewSection('Основание выставления',RegularInvoiceCard::recorded($periodProof,$r,$delivery)
+                .($emailQuestion ? RentalUI::alert($emailQuestion,'','warning') : ''));
         }
         if ($manualProof) {
-            $body.=RentalUI::pairs([
+            $body.=RentalUI::reviewSection('Основание выставления',RentalUI::pairs([
                 ['Способ внесения','Вручную по документу'],
                 ['Основание суммы и срока оплаты',$manualProof['reason']],
                 ['Создан',(new \DateTimeImmutable($manualProof['created_at']))->format('d.m.Y H:i:s')],
-            ]);
+            ]));
         }
         $review = $r['_calculation_review'];
         if ($review) {
             $x = $review;
-            $body.=RentalUI::pairs([
+            $body.=RentalUI::reviewSection('Сверка начисления',RentalUI::pairs([
                 [
                     'Расчёт по новым условиям',
                     Controller::money($x['expectedAmount'])
@@ -173,14 +177,14 @@ final class FinanceController {
                     'Расхождение начисления',
                     Controller::money($x['difference'])
                 ]
-            ]);
+            ]));
         }
         $coverage=Controller::query('SELECT ic.*,o.name object_name FROM invoice_coverage ic LEFT JOIN rental_objects o ON o.id=ic.object_id WHERE ic.invoice_id=? ORDER BY ic.object_id,ic.start_date,ic.end_date',[$id]);
         if ($coverage) {
             $rows=[];
             foreach ($coverage as $item) $rows[]=[View::e($item['object_name'] ?? $item['object_id']),Documents::dateText($item['start_date']),Documents::dateText($item['end_date'])];
-            $body.=Controller::table(['Помещение','Период с','По'],$rows,
-                ['flex','date','date'],profile:'rental-invoice-coverage');
+            $body.=RentalUI::reviewSection('Периоды аренды',Controller::table(['Помещение','Период с','По'],$rows,
+                ['flex','date','date'],profile:'rental-invoice-coverage'));
         }
         $body.='<span class="registry-ui-modal-help">Для контроля долга нужна полная выписка к 11:00 МСК и подтверждённый первый рабочий день после срока оплаты.</span>';
         $payments = [
@@ -195,17 +199,16 @@ final class FinanceController {
             View::e($p['source']),
             View::e($p['source_filename']?:'Без вложения')
         ];
-        if ($payments)$body.='<span class="registry-ui-modal-summary">Оплаты по счёту</span>'
-        . Controller::table([
+        if ($payments)$body.=RentalUI::reviewSection('Оплаты по счёту',Controller::table([
             'Дата',
             'Сумма',
             'Источник',
             'Платёжный документ'
-        ], $payments,['date','money','text','flex'],profile:'rental-invoice-payments');
+        ], $payments,['date','money','text','flex'],profile:'rental-invoice-payments'));
         elseif($r['paid'] !== null && bccomp($r['paid'], '0', 2)>0)$body.='<span class="registry-ui-modal-help">Ранее учтено '
         . View::e(Controller::money($r['paid']))
         . '. Исходный источник не подтверждает отдельные банковские события.</span>';
-        $body.=RentalUI::pairs([
+        $documents=RentalUI::pairs([
             [
                 'Доставка',
                 !empty($r['_delivery']['handed']) && !$r['sent']
@@ -240,12 +243,13 @@ final class FinanceController {
         . '</div>';
         $files=Controller::query("SELECT id FROM rental_files WHERE entity_type='invoice' AND entity_id=? AND kind='invoice-file'",[$id]);
         $file=$files ? Evidence::latest(DB::pdo(),'invoice',$id,'invoice-file') : null;
-        if ($file)$body.='<div class="demo-row">'
+        if ($file)$documents.='<div class="demo-row">'
         . Controller::link('/rental/download?id='
         . $file['id'], 'Скачать '
             . $file['filename'])
         . '</div>';
-        if (!empty($raw['onecSnapshot'])) $body.='<div class="demo-row">'.RentalUI::button('Результат сверки с 1С','/rental/invoice-compare?id='.$id).'</div>';
+        if (!empty($raw['onecSnapshot'])) $documents.='<div class="demo-row">'.RentalUI::button('Результат сверки с 1С','/rental/invoice-compare?id='.$id).'</div>';
+        $body.=RentalUI::reviewSection('Документы и доставка',$documents);
         $role = Auth::user()['role'];
         $actions = '';
         if (in_array($role, [
@@ -279,7 +283,7 @@ final class FinanceController {
             'admin',
             'manager',
             'accountant'
-        ], true) && $r['status'] !== 'revoked')$body.='<div class="demo-row">'
+        ], true) && $r['status'] !== 'revoked')$body.=RentalUI::reviewSection('Контроль счёта','<div class="demo-row">'
         . RentalUI::button($r['status'] === 'frozen'?'Возобновить напоминания':'Приостановить напоминания', '/rental/invoice-state?id='
         . $id
         . '&action='
@@ -287,13 +291,12 @@ final class FinanceController {
         . RentalUI::button('Отозвать счёт', '/rental/invoice-state?id='
         . $id
         . '&action=invoice.revoke')
-        . '</div>';
+        . '</div>');
         if (DebtFollowUp::canView($r) && (DebtFollowUp::eligible($r) || DebtFollowUp::notes(DB::pdo(),$id)))
             $actions .= RentalUI::button('Разговор об оплате',DebtFollowUpCard::route($id));
         if(self::canPaymentWrite()&&$debt!==null&&bccomp($debt,'0',2)>0&&$r['status']!=='revoked')
             $actions.=RentalUI::button('Распределить приход','/rental/invoice-state?id='.$id.'&action=payment.allocate');
-        return RentalUI::modal('Счёт '
-        . $r['number'], $body, $actions, 'invoice-list');
+        return RentalUI::reviewModal('Счёт '.$r['number'],$body,$actions,'invoice-list',wide:false);
     }
     public static function payment():string {
         Auth::requirePermission('rental.read');

@@ -68,6 +68,11 @@ table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-chil
   [data-upd-toolbar-with-draft]>.toolbar-right{grid-area:1 / 2;width:auto;margin-left:0}
   [data-upd-toolbar-with-draft]>.inline-actions .btn{display:inline-flex;align-items:center;min-height:30px;height:auto;white-space:normal;text-align:center}
 }
+@media(max-width:700px){
+  .registry-ui-toolbar-summary[data-upd-toolbar-with-draft]{grid-template-columns:minmax(0,1fr)}
+  [data-upd-toolbar-with-draft]>.inline-actions .btn{max-width:100%}
+  [data-upd-toolbar-with-draft]>.toolbar-right{grid-area:3 / 1;justify-self:end}
+}
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:852px}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(1){width:auto}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(2){width:90px}
