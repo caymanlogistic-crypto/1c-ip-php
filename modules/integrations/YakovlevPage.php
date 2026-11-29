@@ -12,11 +12,12 @@ final class YakovlevPage
     public static function handle(): string
     {
         Auth::requirePermission('integrations.read');
-        $db = DB::pdo();
-        $tabs = YakovlevImport::TABS + ['history'=>'Журнал загрузок'];
+        $tabs = YakovlevImport::TABS + ['history'=>'Журнал загрузок','testing'=>'Тестирование'];
         $tab = (string)($_GET['tab']??'parties');
         if (!isset($tabs[$tab])) throw new \RuntimeException('Вкладка не найдена',404);
         $canImport = PageView::canEdit(YakovlevImport::PROVIDER,'integrations.write');
+        if ($tab === 'testing') return YakovlevTestPage::handle($tabs,$canImport);
+        $db = DB::pdo();
         if (($_SERVER['REQUEST_METHOD']??'GET') === 'POST') {
             if (!$canImport) throw new \RuntimeException('Нет права на импорт',403);
             Http::checkCsrf();
