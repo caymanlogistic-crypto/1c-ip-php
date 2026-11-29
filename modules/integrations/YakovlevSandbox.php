@@ -161,10 +161,17 @@ final class YakovlevSandbox
 
     public function create(string $group,array $body): void
     {
-        $id = OnecMapping::guid($body['Ref_Key']??null);
-        [$status,$result] = $this->request('POST',$group,null,[],$body);
-        if ($status!==201 || ($result['Ref_Key']??null)!==$id) {
-            throw new \RuntimeException('ONEC_SANDBOX_CREATE_HTTP_'.$status);
+        $create = function () use ($group,$body): void {
+            $id = OnecMapping::guid($body['Ref_Key']??null);
+            [$status,$result] = $this->request('POST',$group,null,[],$body,trace:false);
+            if ($status!==201 || ($result['Ref_Key']??null)!==$id) {
+                throw new \RuntimeException('ONEC_SANDBOX_CREATE_HTTP_'.$status);
+            }
+        };
+        if ($this->progress) {
+            $this->progress->measure(self::stepLabel('POST',$group,null,null),$create);
+        } else {
+            $create();
         }
     }
 
