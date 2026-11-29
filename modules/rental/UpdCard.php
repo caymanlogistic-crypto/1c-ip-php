@@ -10,7 +10,7 @@ final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
-    private const FILTERS=['all'=>'Все','figures'=>'Расхождения','resolved'=>'Решены',
+    private const FILTERS=['all'=>'Все','figures'=>'Расхождения','review'=>'На сверке','resolved'=>'Решены',
         'ready'=>'К подготовке','prepared'=>'Подготовлены','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -56,7 +56,7 @@ final class UpdCard
 
     private static function filter(mixed $value): string
     {
-        if (in_array($value,['matched','review'],true)) return 'figures';
+        if ($value==='matched') return 'review';
         return is_string($value) && isset(self::FILTERS[$value]) ? $value : 'all';
     }
 
@@ -70,7 +70,6 @@ final class UpdCard
         $ready=false;
         $rows=[];
         $priorityIssues=[];
-        $missingData=[];
         $counts=array_fill_keys(array_keys(self::FILTERS),0);
         $matched=[];
         $rentAmounts=[];
@@ -88,7 +87,7 @@ final class UpdCard
                 'Готов к формированию'=>'ready',
                 'Проект сохранён','Имеется УПД 1С'=>'prepared',
                 'Исключён'=>'excluded',
-                default=>'figures',
+                default=>$check['matched'] ? 'review' : 'figures',
             };
             $moneyMismatch=$group==='figures' && $check['mismatch'];
             $amountDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check) : [];
@@ -110,7 +109,15 @@ final class UpdCard
                 'Проект сохранён'=>'Проект готов',
                 default=>$status,
             };
-            $decision='<span class="registry-ui-status'.($moneyMismatch && $group==='figures' ? ' registry-ui-error'
+            if ($group==='figures' && $rent && !$moneyMismatch) {
+                $statusLabel=match (null) {
+                    $check['calculated']=>'Нет расчёта ERP',
+                    $check['billed']=>'Нет данных о счёте 1С',
+                    $check['received']=>'Оплата не подтверждена',
+                    default=>$statusLabel,
+                };
+            }
+            $decision='<span class="registry-ui-status'.($group==='figures' ? ' registry-ui-error'
                 : ($group==='prepared' ? ' registry-ui-success' : '')).'">'
                 .View::e(match ($group) {
                     'resolved'=>'Сумма принята',
@@ -119,20 +126,10 @@ final class UpdCard
                         : $statusLabel,
                     default=>$statusLabel,
                 }).'</span>';
-            if ($moneyMismatch) {
-                $amountUrl=View::e(self::route($month,(int)$invoice['id'],$filter,amount:true));
-                $decision.='<div><a href="'.$amountUrl.'" data-rental-open="'.$amountUrl.'">'
-                    .($group==='resolved' ? 'Решение' : 'Разобрать').'</a></div>';
-            } elseif ($group==='figures' && $rent) {
-                $detail=match (true) {
-                    $check['matched']=>'Суммы совпали',
-                    $check['calculated']===null=>'Нет расчёта ERP',
-                    $check['billed']===null=>'Нет данных о счёте 1С',
-                    $check['received']===null=>'Оплата не подтверждена',
-                    default=>null,
-                };
-                if ($detail!==null) $decision.=self::note($detail);
-            }
+            if ($group==='review') $decision.=self::note('Суммы совпали');
+            $action=in_array($group,['figures','resolved'],true)
+                ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch),
+                    $group==='resolved' ? 'Решение' : 'Разобрать') : '';
             $url=View::e(self::route($month,(int)$invoice['id'],$filter));
             $tenant=$choice.'<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
                 .'<div class="registry-ui-reason">Дог. № '.View::e($invoice['contract_number']).' · '
@@ -147,9 +144,8 @@ final class UpdCard
                 }
             }
             $invoiceCell=self::money($check['billed']).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
-            $cells=[$tenant,self::money($check['calculated']),$invoiceCell,self::money($check['received']),$invoiceReference,$decision];
+            $cells=[$tenant,self::money($check['calculated']),$invoiceCell,self::money($check['received']),$invoiceReference,$decision,$action];
             if ($filter==='figures' && $moneyMismatch) $priorityIssues[]=$cells;
-            elseif ($filter==='figures' && $rent && !$check['matched']) $missingData[]=$cells;
             else $rows[]=$cells;
         }
         foreach (RentalServices::monthRows($db,$month) as $service) {
@@ -162,17 +158,14 @@ final class UpdCard
             $counts['all']++;
             $counts['figures']++;
             if (!in_array($filter,['all','figures'],true)) continue;
-            $serviceCell=$service['service_id']
-                ? RentalUI::button($service['kind'],'/rental/service?'.http_build_query(['id'=>$service['service_id'],'period'=>$month]))
-                : View::e($service['kind']);
-            $cells=['<strong>Договор № '.View::e($lease['number']).'</strong><div>'.$serviceCell.'</div>',
-                self::money($service['amount']),'—','—','','<strong>Нет счёта</strong>'];
-            if ($filter==='figures') $priorityIssues[]=$cells;
-            else $rows[]=$cells;
+            $serviceAction=$service['service_id']
+                ? self::issueAction('/rental/service?'.http_build_query(['id'=>$service['service_id'],'period'=>$month]),'Разобрать') : '';
+            $rows[]=['<strong>Договор № '.View::e($lease['number']).'</strong><div>'.View::e($service['kind']).'</div>',
+                self::money($service['amount']),'—','—','','<strong class="registry-ui-error">Нет счёта</strong>',$serviceAction];
         }
         $table=Controller::table(['Арендатор / договор','Расчёт ERP','Выставлено в 1С',
-            'Получено в 1С','Счёт 1С','Статус'],array_merge($priorityIssues,$missingData,$rows),
-            ['text','money','money','money','text','text'],inferRowLinks:false,profile:'rental-amount-comparison');
+            'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
+            ['text','money','money','money','text','text','text'],inferRowLinks:false,profile:'rental-amount-comparison');
         $reconciliation=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query([
             'first'=>$month,'last'=>$month,
         ]);
@@ -199,6 +192,12 @@ final class UpdCard
         $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
             .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$form.$toolbar.$actions.$table.'</section>';
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
+    }
+
+    private static function issueAction(string $url,string $label): string
+    {
+        $url=View::e($url);
+        return '<a class="btn btn-secondary" href="'.$url.'" data-rental-open="'.$url.'">'.View::e($label).'</a>';
     }
 
     private static function detail(string $month,int $id,string $filter,bool $amount=false): string
