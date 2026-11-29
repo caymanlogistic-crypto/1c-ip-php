@@ -53,7 +53,8 @@ final class YakovlevSandboxRun
             if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
             $run['revision']++;
             try {
-                $this->client->checkAccess();
+                $detachParty = !$add && $group==='party' && self::hasBorrowedParty($run);
+                if (!$detachParty) $this->client->checkAccess();
                 $result = match ($group) {
                     'sale' => $this->changeSale($run,$add),
                     'upd' => $add ? $this->issueUpd($run) : $this->deleteUpd($run),
@@ -463,7 +464,7 @@ final class YakovlevSandboxRun
                 $prior = $record??$run['results'][$group]??null;
                 if ($group==='contract') unset($run['contract']);
                 else unset($run['records'][$group]);
-                if ($group==='upd') unset($run['upd_intent']);
+                if ($group==='upd') unset($run['upd_intent'],$run['upd_draft']);
                 $status = 'Удаление подтверждено в 1С';
                 if ($prior) $result = array_replace($prior,['status'=>$status]);
                 unset($run['pending']);
@@ -500,10 +501,17 @@ final class YakovlevSandboxRun
         if ($group==='invoice' && $invoiceDraft && $add) return null;
         if (!$add && $group==='invoice' && isset($run['records']['sale'])) return 'К счёту привязана реализация.';
         if ($contract = self::contractRecord($run)) $run['records']['contract'] = $contract;
-        if (!$add && isset($run['records'][$group]) && empty($run['records'][$group]['owned'])) {
+        if (!$add && isset($run['records'][$group]) && empty($run['records'][$group]['owned'])
+            && !($group==='party' && self::hasBorrowedParty($run))) {
             return 'Используется существующая карточка. Удаление недоступно.';
         }
         return YakovlevTestRun::problem($run,$group,$add);
+    }
+
+    public static function hasBorrowedParty(array $run): bool
+    {
+        return isset($run['reference']['rent'],$run['records']['party'])
+            && ($run['records']['party']['owned']??null)===false;
     }
 
     private static function contractRecord(array $run): ?array
@@ -581,19 +589,24 @@ final class YakovlevSandboxRun
         }
         if ($group==='party') {
             $inn = YakovlevTestRun::PARTY['inn'];
-            $matches = $this->client->lookup('party',"ИНН eq '$inn' and DeletionMark eq false and IsFolder eq false",
-                ['Ref_Key','ИНН','КПП','Description','DataVersion']);
-            if (count($matches)>1 || ($matches && ($matches[0]['КПП']??null)!==YakovlevTestRun::PARTY['kpp'])) {
-                throw new \RuntimeException('ONEC_SANDBOX_PARTY_AMBIGUOUS');
-            }
-            if ($matches) {
-                $id = OnecMapping::guid($matches[0]['Ref_Key']);
-                return $run['records']['party'] = $this->receipt($id,$run['id'],'Найдена по ИНН и КПП')
-                    + YakovlevTestRun::PARTY + ['owned'=>false];
+            $name = 'ПЛАНЭКС (тест ERP)';
+            if (isset($run['reference']['rent'])) {
+                $name = self::rentalPartyName($run);
+            } else {
+                $matches = $this->client->lookup('party',"ИНН eq '$inn' and DeletionMark eq false and IsFolder eq false",
+                    ['Ref_Key','ИНН','КПП','Description','DataVersion']);
+                if (count($matches)>1 || ($matches && ($matches[0]['КПП']??null)!==YakovlevTestRun::PARTY['kpp'])) {
+                    throw new \RuntimeException('ONEC_SANDBOX_PARTY_AMBIGUOUS');
+                }
+                if ($matches) {
+                    $id = OnecMapping::guid($matches[0]['Ref_Key']);
+                    return $run['records']['party'] = $this->receipt($id,$run['id'],'Найдена по ИНН и КПП')
+                        + YakovlevTestRun::PARTY + ['owned'=>false];
+                }
             }
             $id = Support::uuid();
             $body = OnecMapping::build('counterparty',[
-                'entity_type'=>'legal_entity','name'=>'ПЛАНЭКС (тест ERP)',
+                'entity_type'=>'legal_entity','name'=>$name,
                 'full_name'=>'Общество с ограниченной ответственностью «ПЛАНЭКС»',
                 'inn'=>$inn,'kpp'=>YakovlevTestRun::PARTY['kpp'],
             ],$id,OnecMapping::profile());
@@ -782,12 +795,26 @@ final class YakovlevSandboxRun
         if ($group==='contract') return $this->removeContract($run);
         $record = $run['records'][$group]??null;
         if ($record) {
+            if ($group==='party' && self::hasBorrowedParty($run) && ($record['run']??null)===$run['id']) {
+                unset($run['records']['party']);
+                return array_replace($record,['status'=>'Убрана из прогона. Карточка сохранена в 1С']);
+            }
+            if (empty($record['owned']) || ($record['run']??null)!==$run['id']) {
+                throw new \RuntimeException('ONEC_SANDBOX_NOT_OWNED');
+            }
             $remote = $this->client->get($group,$record['id']);
             $field = $group==='party'?'Description':'Комментарий';
             $expected = $group==='party'?$record['name_check']:'Тест ERP '.$run['id'];
             $referenceInvoice = $group==='invoice' && isset($run['reference']);
             if (!$remote || ($remote[$field]??null)!==$expected || (!$referenceInvoice && ($remote['Posted']??false)!==false)) {
                 throw new \RuntimeException('ONEC_SANDBOX_UNDO_CHANGED');
+            }
+            if ($group==='party' && isset($run['reference']['rent'])
+                && (!in_array($expected,[self::rentalPartyName($run),'ПЛАНЭКС (тест ERP)'],true)
+                    || ($remote['ИНН']??null)!==YakovlevTestRun::PARTY['inn']
+                    || ($remote['КПП']??null)!==YakovlevTestRun::PARTY['kpp']
+                    || ($remote['DeletionMark']??null)!==false)) {
+                throw new \RuntimeException('ONEC_SANDBOX_PARTY_CHANGED');
             }
             $id = OnecMapping::guid($record['id']);
             $linked = $group==='invoice'
@@ -796,6 +823,9 @@ final class YakovlevSandboxRun
             if ($linked || ($group==='party' && $this->client->lookup(
                 'invoice',"Контрагент_Key eq guid'$id' and DeletionMark eq false",['Ref_Key']
             ))) throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+            if ($group==='party' && isset($run['reference']['rent'])) {
+                $this->assertNoClosingDocuments("Контрагент_Key eq guid'$id'");
+            }
             if ($referenceInvoice && $remote['Posted']) {
                 $this->changeReferenceInvoicePosting($run,$remote,false);
                 $remote = $this->client->get('invoice',$id);
@@ -807,6 +837,20 @@ final class YakovlevSandboxRun
             $this->save($run);
         }
         return array_replace($record??$this->receipt('—',$run['id'],''),['status'=>'Удалён из демобазы']);
+    }
+
+    private static function rentalPartyName(array $run): string
+    {
+        return 'ПЛАНЭКС (тест ERP '.$run['id'].')';
+    }
+
+    private function assertNoClosingDocuments(string $filter): void
+    {
+        foreach (['sale','upd'] as $group) {
+            if ($this->client->lookup($group,$filter.' and DeletionMark eq false',['Ref_Key'])) {
+                throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
+            }
+        }
     }
 
     private static function contractName(array $run): string
@@ -831,6 +875,7 @@ final class YakovlevSandboxRun
         if ($this->client->lookup('invoice',"ДоговорКонтрагента_Key eq guid'$id' and DeletionMark eq false",['Ref_Key'])) {
             throw new \RuntimeException('ONEC_SANDBOX_FOREIGN_DEPENDENCY');
         }
+        if (isset($run['reference']['rent'])) $this->assertNoClosingDocuments("ДоговорКонтрагента_Key eq guid'$id'");
         $this->deleteConfirmed($run,'contract',$contract);
         unset($run['contract'],$run['pending']);
         return array_replace($record,['status'=>'Удалён из демобазы']);
