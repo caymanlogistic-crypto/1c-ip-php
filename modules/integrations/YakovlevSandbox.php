@@ -8,6 +8,8 @@ final class YakovlevSandbox
     public const BASE = 'https://1c.dltkmsk.ru/yakovlev_odata/odata/standard.odata/';
     public const NETWORK_TIMEOUT = 'ONEC_SANDBOX_NETWORK_28';
     public const TIMEOUT_MESSAGE = 'Демобаза 1С не ответила за отведённое время.';
+    public const ACCESS_DENIED = 'ONEC_SANDBOX_AUTH_DENIED';
+    public const ACCESS_UNCONFIRMED = 'ONEC_SANDBOX_AUTH_UNCONFIRMED';
     private const COLLECTIONS = [
         'party'=>'Catalog_Контрагенты',
         'contract'=>'Catalog_ДоговорыКонтрагентов',
@@ -20,6 +22,7 @@ final class YakovlevSandbox
         'upd_basis'=>'Document_СчетФактураВыданный_ДокументыОснования',
     ];
     private ?YakovlevTestProgress $progress = null;
+    private ?\CurlHandle $handle = null;
 
     public function __construct(
         private array $profile,
@@ -32,6 +35,42 @@ final class YakovlevSandbox
     public function reportProgress(YakovlevTestProgress $progress): void
     {
         $this->progress = $progress;
+    }
+
+    public function checkAccess(): void
+    {
+        if (!$this->progress) return;
+        $this->progress->measure('Подключение и авторизация в 1С',function (): void {
+            [$status,$organization] = $this->request('GET','organization',OnecMapping::ORGANIZATION,['$select'=>'Ref_Key'],trace:false);
+            if (in_array($status,[401,403],true)) throw new \RuntimeException(self::ACCESS_DENIED);
+            if ($status!==200 || ($organization['Ref_Key']??null)!==OnecMapping::ORGANIZATION) {
+                throw new \RuntimeException(self::ACCESS_UNCONFIRMED);
+            }
+        });
+    }
+
+    public static function accessFailure(string $code): ?string
+    {
+        return match ($code) {
+            self::ACCESS_DENIED=>'Демобаза 1С отклонила авторизацию.',
+            self::ACCESS_UNCONFIRMED=>'Демобаза 1С не подтвердила доступ.',
+            default=>null,
+        };
+    }
+
+    public function waitForConfirmation(int $seconds): void
+    {
+        if ($this->exchange!==null) return;
+        if (!$this->progress) {
+            sleep($seconds);
+            return;
+        }
+        $this->progress->measure('Ожидание подтверждения от 1С',function () use ($seconds): void {
+            for ($second=0; $second<$seconds; $second++) {
+                sleep(1);
+                $this->progress->heartbeat();
+            }
+        });
     }
 
     public static function configured(): ?self
@@ -123,7 +162,7 @@ final class YakovlevSandbox
     }
 
     private function request(
-        string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null
+        string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null,bool $trace=true
     ): array {
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
         $saleWrite = $group==='sale' && $method==='POST' && $this->saleSample!==null;
@@ -151,7 +190,7 @@ final class YakovlevSandbox
         }
         $label = self::stepLabel($method,$group,$id,$posting);
         $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting);
-        return $this->progress ? $this->progress->measure($label,$send) : $send();
+        return $trace && $this->progress ? $this->progress->measure($label,$send) : $send();
     }
 
     private static function stepLabel(string $method,string $group,?string $id,?bool $posting): string
@@ -174,10 +213,12 @@ final class YakovlevSandbox
     private function send(string $method,string $url,array $headers,?array $body,?bool $posting): array
     {
         if ($this->exchange!==null) return ($this->exchange)($method,$url,$headers,$body);
-        $ch = curl_init($url);
+        // Reset request options. The handle can still reuse the demo connection opened by the access check.
+        $ch = $this->handle ??= curl_init();
+        curl_reset($ch);
         $bytes = '';
         $opts = [
-            CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPAUTH=>CURLAUTH_BASIC,
+            CURLOPT_URL=>$url,CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPAUTH=>CURLAUTH_BASIC,
             CURLOPT_USERNAME=>$this->profile['username'],CURLOPT_PASSWORD=>$this->profile['password'],
             CURLOPT_HTTPHEADER=>$headers,CURLOPT_RESOLVE=>['1c.dltkmsk.ru:443:89.208.213.32'],
             CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_FOLLOWLOCATION=>false,
