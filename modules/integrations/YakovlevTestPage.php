@@ -65,7 +65,8 @@ final class YakovlevTestPage
             $record = $run['records'][$slot]??null;
             $reference = $live && isset($run['reference']) && !isset($run['pending']);
             if (!$canEditOnec || !$record || $_GET[$pdf?'pdf':'xml']!==$record['id']
-                || ($pdf ? !$reference : (!$reference && !isset($record['xml'])))) {
+                || ($pdf ? !$reference : (!$reference && !isset($record['xml'])))
+                || (!$pdf && isset($run['reference']['rent']) && !YakovlevSandboxRun::hasRentalUpd($run))) {
                 throw new \RuntimeException('Учебный документ не найден.',404);
             }
             if ($pdf) {
@@ -226,7 +227,7 @@ final class YakovlevTestPage
         if ($enabled) {
             $actions = $draft
                 ? ($hasSource ? '<button class="btn btn-primary" type="button" data-dialog="yakovlev-diadoc-draft">Сохранить УПД в черновиках</button>'
-                    : 'Сначала оформите УПД аренды в демобазе 1С.')
+                    : 'Для черновика нужен оформленный УПД аренды.')
                 : self::button('diadoc:status','Проверить обмен','secondary')
                     .(empty($receipt['attempted']) ? '<button class="btn btn-primary" type="button" data-dialog="yakovlev-diadoc-invite">Отправить приглашение</button>' : '');
             if ($draft && isset($receipt['message']) && empty($receipt['removed'])) {
@@ -413,7 +414,8 @@ final class YakovlevTestPage
         $html = '';
         $record = $run['records'][$slot]??null;
         $reference = isset($run['reference']) && !isset($run['pending']);
-        if ($slot==='upd' && $canEdit && $record && ($reference || isset($record['xml']))) {
+        if ($slot==='upd' && $canEdit && $record && ($reference || isset($record['xml']))
+            && (!isset($run['reference']['rent']) || YakovlevSandboxRun::hasRentalUpd($run))) {
             $html .= '<p><a href="'.self::URL.'&amp;xml='.$e($record['id']).'" download>Скачать учебный XML</a></p>';
         }
         if ($slot==='invoice' && $canEdit && $reference && $record) {
