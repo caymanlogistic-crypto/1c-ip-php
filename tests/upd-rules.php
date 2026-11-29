@@ -19,8 +19,8 @@ $calendar=tempnam(sys_get_temp_dir(),'upd-calendar-');
 if ($calendar===false) throw new RuntimeException('Cannot create workday calendar fixture.');
 try {
     $contents=json_encode(['unit'=>'working','admitted'=>true,'source'=>'UPD rules fixture',
-        'valid_from'=>'2026-10-30','valid_to'=>'2026-12-31',
-        'days'=>['2026-10-30','2026-11-30','2026-12-30']],JSON_THROW_ON_ERROR);
+        'valid_from'=>'2026-10-30','valid_to'=>'2027-01-10',
+        'days'=>['2026-10-30','2026-11-28','2026-11-30','2026-12-30','2027-01-09']],JSON_THROW_ON_ERROR);
     if (file_put_contents($calendar,$contents)===false) throw new RuntimeException('Cannot write workday calendar fixture.');
     putenv('APP_RENTAL_WORKING_CALENDAR_FILE='.$calendar);
     putenv('APP_RENTAL_WORKING_CALENDAR_SHA256='.hash('sha256',$contents));
@@ -30,6 +30,12 @@ try {
     }
     $unknown=$date->invoke(null,$db,[],'2027-01','rent','company');
     updExpect(isset($unknown['date']),false,'month-end date requires calendar coverage');
+    updExpect(PaymentDayCalendar::scheduleDates('2026-11',null),
+        ['review'=>'2026-11-28','issue'=>'2026-11-30'],'schedule respects an explicitly working Saturday');
+    updExpect(PaymentDayCalendar::scheduleDates('2027-01',5),
+        ['review'=>'2026-12-30','issue'=>'2027-01-09'],'month-opening holidays move release forward within the month');
+    updExpect(PaymentDayCalendar::scheduleDates('2026-10',null),
+        ['review'=>null,'issue'=>'2026-10-30'],'review does not guess outside admitted calendar coverage');
 } finally {
     putenv('APP_RENTAL_WORKING_CALENDAR_FILE');
     putenv('APP_RENTAL_WORKING_CALENDAR_SHA256');
@@ -44,6 +50,17 @@ try {
         '2026-12-30','schedule follows the December holiday in the calendar reference');
     updExpect(isset(PaymentDayCalendar::lastWorkdayOfMonth('2027-01',forSchedule:true)['date']),
         false,'schedule has no estimate outside the calendar reference');
+    foreach ([
+        ['2026-11',null,'2026-11-27','2026-11-30'],
+        ['2026-12',5,'2026-12-03','2026-12-04'],
+        ['2026-12',15,'2026-12-14','2026-12-15'],
+        ['2026-12',20,'2026-12-17','2026-12-18'],
+        ['2026-12',null,'2026-12-29','2026-12-30'],
+        ['2027-01',5,null,null],
+    ] as [$month,$day,$review,$issue]) {
+        updExpect(PaymentDayCalendar::scheduleDates($month,$day),
+            ['review'=>$review,'issue'=>$issue],'schedule workdays for '.$month.'/'.($day ?? 'end'));
+    }
     updExpect(isset($date->invoke(null,$db,[],'2026-11','rent','company')['date']),
         false,'production draft still requires admitted workday calendar');
 } finally {

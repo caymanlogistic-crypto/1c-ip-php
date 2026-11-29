@@ -13,6 +13,7 @@ final class UpdRegister
     public const SAVE='upd.prepare';
     public const DRAFT='rental_upd_draft';
     public const CREDIT='rental_upd_credit';
+    public const PERSON_NOTICE='ФИЗ. ЛИЦО — УПД НЕ ВЫСТАВЛЯЕТСЯ';
     private const SERVICE='rental_upd_service_coverage';
     public const TYPES=['rent'=>'Аренда','regular'=>'Регулярный клининг','extra'=>'Дополнительная уборка',
         'fob'=>'Брелок','pass'=>'Пропуск','address'=>'Юридический адрес','security'=>'Обеспечение'];
@@ -42,7 +43,7 @@ final class UpdRegister
         return $rows;
     }
 
-    public static function row(PDO $db,array $invoice,string $month,array &$reconciliation = []): array
+    public static function row(PDO $db,array $invoice,string $month,array &$reconciliation = [],?string $archivePartyType=null): array
     {
         $key=$invoice['id'].':'.$month;
         $payments=UpdReconciliation::payments($db,$invoice);
@@ -57,6 +58,14 @@ final class UpdRegister
             'status'=>'Имеется УПД 1С','amount'=>UpdEvidence::money($source['original']['record']['amount']),
             'local_draft_exists'=>(bool)$draft,'reference'=>$basis['reference'] ?? 'Связь с сохранённым счётом 1С']);
         if ($draft) return array_replace($base,$draft,$payments,['status'=>'Проект сохранён','draft'=>true]+$source);
+        $payer=Importer::decodeExact($invoice['payer_snapshot'] ?: '{}');
+        $snapshotType=$payer['party_type'] ?? null;
+        $confirmedType=$basis['party_type'] ?? null;
+        $types=array_unique(array_filter([$snapshotType,$confirmedType,$archivePartyType]));
+        if (in_array($invoice['kind'],['Аренда','Первый период'],true) && in_array('person',$types,true)) {
+            if (count($types)>1) return $base+['status'=>'Нужна сверка','question'=>'Тип плательщика расходится в ERP и 1С.'];
+            return array_replace($base,['kind'=>'rent','status'=>'Исключён','person_no_upd'=>true,'question'=>self::PERSON_NOTICE]);
+        }
         if (isset($source['question'])) return $base+['status'=>'Нужна сверка','question'=>$source['question']];
         if ($invoice['status']!=='active') return $base+['status'=>'Нужна сверка','question'=>'Уточните, действует ли основание по этому счёту.'];
 
@@ -79,9 +88,6 @@ final class UpdRegister
             return $considered+['status'=>'Нужна сверка','question'=>$payments['payment_question']];
         if (!isset($source['checked_source_invoice']) && empty($stored['regular_invoice']))
             return $considered+['status'=>'Нужна сверка','question'=>'Подтвердите источник счёта и покрытие существующих УПД 1С.'];
-        $payer=Importer::decodeExact($invoice['payer_snapshot'] ?: '{}');
-        $snapshotType=$payer['party_type'] ?? null;
-        $confirmedType=$basis['party_type'] ?? null;
         if ($snapshotType && $confirmedType && $snapshotType!==$confirmedType)
             return $considered+['status'=>'Нужна сверка','question'=>'Тип плательщика расходится со снимком счёта.'];
         $type=$confirmedType ?: $snapshotType;
@@ -185,7 +191,9 @@ final class UpdRegister
                 throw new RuntimeException('Обновите предпросмотр УПД.',422);
             Service::get($db,'invoices',(int)$id);
             $invoice=self::invoices($db,$month,(int)$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
-            $row=self::row($db,$invoice,$month);
+            if (in_array($invoice['kind'],['Аренда','Первый период'],true)) $onec ??= UpdOnecCheck::load($db,$month);
+            $amounts=[];
+            $row=self::row($db,$invoice,$month,$amounts,$onec[(int)$id]['party_type'] ?? null);
             if (!empty($row['draft']) && hash_equals($row['token'],$token)) continue;
             if (!isset($row['token']) || !hash_equals($row['token'],$token))
                 throw new RuntimeException('Основание, версия или покрытие изменились. Обновите список УПД.',409);

@@ -116,7 +116,7 @@ final class Controller {
         return $q->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    public static function table(array $headers, array $rows, ?array $columnOverride = null, array $details = [], array $columnWidths = [], bool $inferRowLinks = true, ?string $profile = null): string {
+    public static function table(array $headers, array $rows, ?array $columnOverride = null, array $details = [], array $columnWidths = [], bool $inferRowLinks = true, ?string $profile = null, bool $horizontalScroll = false): string {
         $profile ??= $headers[0] === 'Кадастровый номер'?'rental-cadastre':'rental-contracts';
         $columns = $headers[0] === 'Кадастровый номер'?[
             'flex',
@@ -150,7 +150,7 @@ final class Controller {
         ]:[
         ]));
         if ($columnOverride !== null)$columns = $columnOverride;
-        $h = '<div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="'
+        $h = '<div class="table-scroll"'.($horizontalScroll?' data-registry-scroll-x="true"':'').'><table class="table registry-ui-table registry-ui-data" data-column-profile="'
         . self::e($profile)
         . '">';
         if ($columns || $details) {

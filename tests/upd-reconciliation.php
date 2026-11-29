@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{InvoiceReport,Service,UpdEvidence,UpdRegister};
+use Modules\Rental\{InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -52,6 +52,38 @@ try {
     $initial=$row();
     $expect(isset($initial['token']) && $initial['date']==='2026-11-30',
         'Matching unpaid company invoice must be eligible. '.($initial['question'] ?? $initial['status']));
+    $_GET=['month'=>$month,'flag'=>'figures'];
+    $withoutArchive=UpdCard::page();
+    $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
+        && str_contains($withoutArchive,'Нет данных о счёте 1С'),
+        'The common discrepancies filter also includes a row without data from 1C.');
+    $basisToken=static function() use ($db,$month,$row): ?string {
+        $current=$row();
+        $bill=$current['invoice'];
+        $amounts=[];
+        $charge=UpdReconciliation::amounts($db,$bill,$current,$month,$amounts)['charge'];
+        return UpdAmountDecision::basisToken($bill,$current,UpdOnecCheck::compare($charge,null,null));
+    };
+    $resolveBasis=static fn(string $source,string $token,string $key): array=>Service::command(UpdAmountDecision::SAVE,[
+        'month'=>$month,'id'=>$invoice,'context'=>'basis','source'=>$source,'token'=>$token,'command_key'=>$key,
+    ]);
+    $token=$basisToken();
+    $resolveBasis('skip',$token,bin2hex(random_bytes(16)));
+    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip a missing basis moves it to resolved.');
+    $db->prepare('UPDATE invoices SET version=version+1 WHERE id=?')->execute([$invoice]);
+    try {
+        $resolveBasis('issue',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('The old basis form was accepted after the invoice changed.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A stale basis decision must be rejected.');
+    }
+    $key=bin2hex(random_bytes(16));
+    $resolveBasis('issue',$basisToken(),$key);
+    $resolveBasis('issue',$basisToken(),$key);
+    $expect(str_contains(UpdCard::page(),'Выставить УПД') && !UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month),
+        'The basis decision to issue resolves the issue without creating a draft.');
+    $_GET=[];
 
     $db->prepare("INSERT INTO payments(id,party_id,amount,payment_date,source_json) VALUES(?,?,4000,'2026-11-21','{}')")
         ->execute([$payment,$party]);
@@ -104,12 +136,122 @@ try {
         'Контрагент_Key'=>$partyRef,'ДоговорКонтрагента_Key'=>$contractRef,'ВалютаДокумента_Key'=>$currency,
         'СуммаВключаетНДС'=>true,'Услуги'=>[['Содержание'=>'Аренда офиса за ноябрь 2026 г.','Сумма'=>'10000.00']],
     ]);
+    $compare=static fn(): array=>UpdOnecCheck::load($db,$month)[$invoice];
+    $decide=static fn(string $source,string $token,string $commandKey): array=>Service::command(UpdAmountDecision::SAVE,[
+        'month'=>$month,'id'=>$invoice,'source'=>$source,'token'=>$token,'command_key'=>$commandKey,
+    ]);
+    $invoiceRow=['contract_id'=>$contract];
+    $paymentToken=UpdAmountDecision::paymentToken($compare());
+    $expect($paymentToken!==null,'A linked invoice with confirmed zero bank receipts needs a decision.');
+    $noIssueKey=bin2hex(random_bytes(16));
+    $decide('skip',$paymentToken,$noIssueKey);
+    $decide('skip',$paymentToken,$noIssueKey);
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)['source']==='skip',
+        'The decision to skip is saved for the contract and month.');
+    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip closes the question.');
+    $_GET=[];
+    $db->prepare('UPDATE contract_terms SET amount=10500 WHERE contract_id=?')->execute([$contract]);
+    $decide('onec',UpdAmountDecision::token($compare()),bin2hex(random_bytes(16)));
+    $decide('issue',UpdAmountDecision::paymentToken($compare()),bin2hex(random_bytes(16)));
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)['source']==='issue'
+        && !UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month),
+        'Decision to issue closes the question without creating or sending a UPD.');
+    $db->prepare('UPDATE contract_terms SET amount=10000 WHERE contract_id=?')->execute([$contract]);
     $archive('bank_in',$bankRef,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
         'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,
         'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'10000.00',
             'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'10000.00']],
     ]);
+    $expect(UpdAmountDecision::paymentToken($compare())===null
+        && !UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true),
+        'A new payment invalidates the no-payment decision.');
+    $db->exec('SAVEPOINT upd_physical_person');
+    $db->prepare("UPDATE invoices SET payer_snapshot='{}' WHERE id=?")->execute([$invoice]);
+    $archive('parties',$partyRef,'1000-01-01',[
+        'ЮридическоеФизическоеЛицо'=>'ФизическоеЛицо','ИндивидуальныйПредприниматель'=>false,
+    ]);
+    $check=$compare();
+    $typed=UpdRegister::row($db,$row()['invoice'],$month,archivePartyType:$check['party_type']);
+    $expect($check['party_type']==='person' && $check['matched'] && !empty($typed['person_no_upd']) && !isset($typed['token']),
+        'A matched invoice for a verified physical person is excluded even without an ERP payer type.');
+    $_GET=['month'=>$month,'flag'=>'review'];
+    $page=UpdCard::page();
+    $expect(str_contains($page,'Суммы совпали</span><div class="registry-ui-reason">'.UpdRegister::PERSON_NOTICE),
+        'The payer restriction follows the amount status on a separate line.');
+    $_GET=[];
+    try {
+        $save($partial['token'],bin2hex(random_bytes(16)));
+        throw new LogicException('An older preview prepared UPD for a physical person.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'Project saving must also reject excluded payers.');
+    }
+    $db->exec('ROLLBACK TO SAVEPOINT upd_physical_person');
+    $db->exec('SAVEPOINT upd_entrepreneur');
+    $archive('parties',$partyRef,'1000-01-01',[
+        'ЮридическоеФизическоеЛицо'=>'ФизическоеЛицо','ИндивидуальныйПредприниматель'=>true,
+    ]);
+    $check=$compare();
+    $typed=UpdRegister::row($db,$row()['invoice'],$month,archivePartyType:$check['party_type']);
+    $expect($check['party_type']==='entrepreneur' && empty($typed['person_no_upd']), 'An entrepreneur is not an excluded physical person.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_entrepreneur');
+    $db->prepare('UPDATE contract_terms SET amount=11000 WHERE contract_id=?')->execute([$contract]);
+    $comparison=$compare();
+    $token=UpdAmountDecision::token($comparison);
+    $expect($comparison['calculated']==='11000.00' && $comparison['billed']==='10000.00' && $token!==null,
+        'Linked 1C invoice differs from the ERP charge.');
+    $admin=$db->query("SELECT id,auth_version FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1")->fetch();
+    $expect((bool)$admin,'Admin test role is required.');
+    try {
+        $_SESSION=['user_id'=>$admin['id'],'auth_version'=>$admin['auth_version']];
+        $decide('onec',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('Administrator saved a decision reserved for an accountant.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===403,'Only the accountant can choose an amount.');
+    } finally {
+        $_SESSION=['user_id'=>$profile['id'],'auth_version'=>$profile['auth_version']];
+    }
+    $decisionKey=bin2hex(random_bytes(16));
+    $decide('onec',$token,$decisionKey);
+    $decide('onec',$token,$decisionKey);
+    $decide('onec',$token,bin2hex(random_bytes(16)));
+    $audit=$db->prepare('SELECT COUNT(*) FROM audit_log WHERE action=? AND entity_type=\'contract\' AND entity_id=?');
+    $audit->execute([UpdAmountDecision::SAVE,$contract]);
+    $expect((int)$audit->fetchColumn()===6,'Repeated decisions must not duplicate the audit entry.');
+    $current=static fn(array $check): array=>UpdAmountDecision::current($db,['contract_id'=>$contract],$month,$check);
+    $expect($current($compare())['amount']==='10000.00' && $compare()===$comparison,
+        'Choose the 1C amount without editing the original ledger or receipts.');
+    $_GET=['month'=>$month,'flag'=>'figures'];
+    $expect(!str_contains(UpdCard::page(),'/rental/upd?month='.$month.'&amp;id='.$invoice.'&amp;flag=figures'),
+        'The closed amount discrepancy must leave the open discrepancies list.');
+    $_GET=['month'=>$month,'flag'=>'resolved'];
+    $resolved=UpdCard::page();
+    $expect(str_contains($resolved,'Сумма принята')
+        && str_contains($resolved,'&amp;id='.$invoice.'&amp;flag=resolved&amp;view=amount'),
+        'The closed amount discrepancy is visible in the resolved list.');
+    $_GET=[];
+    try {
+        $decide('erp',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('The same snapshot was overwritten with a conflicting choice.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A concurrent conflicting choice must be rejected.');
+    }
+    $db->prepare('UPDATE contract_terms SET amount=11500 WHERE contract_id=?')->execute([$contract]);
+    $expect($current($compare())===[],'A changed charge reopens the reconciliation.');
+    try {
+        $decide('erp',$token,bin2hex(random_bytes(16)));
+        throw new LogicException('The old decision form was accepted after the ERP charge changed.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A stale decision must be rejected.');
+    }
+    $decide('erp',UpdAmountDecision::token($compare()),bin2hex(random_bytes(16)));
+    $expect($current($compare())['amount']==='11500.00' && $compare()['received']==='10000.00' && !isset($row()['token']),
+        'An accepted ERP amount must not bypass receipt and document preparation rules.');
+    $unpaid=UpdOnecCheck::compare('10000.00','10000.00','0.00');
+    $expect(UpdAmountDecision::token($unpaid)===null && UpdAmountDecision::paymentIssue($unpaid)==='Нет оплаты',
+        'A missing payment cannot be closed by choosing a charge amount.');
+    $db->prepare('UPDATE contract_terms SET amount=10000 WHERE contract_id=?')->execute([$contract]);
     $key=bin2hex(random_bytes(16));
     $save($partial['token'],$key);
     $save($partial['token'],$key);
@@ -119,13 +261,19 @@ try {
         && $fact['onec_comparison']['received']==='10000.00'
         && (int)$fact['actor_id']===(int)Auth::user()['id'],'Saved project must retain both amounts exactly.');
     $expect($row()['status']==='Проект сохранён','Saved project must be visible without a second preparation option.');
+    $_GET=['month'=>$month,'id'=>$invoice,'flag'=>'prepared'];
+    $basis=UpdCard::page();
+    $expect(str_contains($basis,'Строки УПД') && str_contains($basis,'Без НДС')
+        && str_contains($basis,'<th class="registry-ui-number">Сумма</th>'),
+        'The system basis dialog preserves the saved draft lines and their monetary columns.');
+    $_GET=[];
     $db->prepare('UPDATE payments SET amount=5000,version=version+1 WHERE id=?')->execute([$payment]);
     $db->prepare('UPDATE payment_allocations SET amount=5000 WHERE payment_id=? AND invoice_id=?')->execute([$payment,$invoice]);
     $db->prepare('UPDATE invoices SET paid=5000,version=version+1 WHERE id=?')->execute([$invoice]);
     $expect($row()['allocated_paid']==='5000.00'
         && UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month)['allocated_paid']==='4000.00',
         'Current allocation must remain visible beside the historical project snapshot.');
-    echo "PASS 1C archive and receipts, rejection without 1C proof, stale preview and idempotent project.\n";
+    echo "PASS amount decisions, role, stale preview and repeat, 1C receipts and idempotent UPD project.\n";
 } finally {
     $db->rollBack();
     foreach ($fixtureBlobs as $path) {
