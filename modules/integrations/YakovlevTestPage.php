@@ -20,10 +20,14 @@ final class YakovlevTestPage
         $actor = (int)Auth::user()['id'];
         $canEditEdo = $canEditOnec && PageView::canEdit('diadoc','integrations.write');
         $localEdo = $local && $canEditEdo && Auth::user()['role']==='admin';
-        $diadoc = $localEdo ? ($localApi??YakovlevDiadocApi::local()) : null;
         $sandbox = $environment==='test' ? YakovlevSandbox::configured() : null;
         $live = $sandbox && $canEditOnec && $actor===$sandbox->actor && Auth::user()['role']==='admin';
         $liveRun = $live ? new YakovlevSandboxRun($sandbox,$actor) : null;
+        $diadoc = match (true) {
+            $localEdo => $localApi??YakovlevDiadocApi::local(),
+            $live && $canEditEdo => YakovlevDiadocApi::workingSite($sandbox,$actor),
+            default => null,
+        };
         $run = $local ? ($_SESSION['yakovlev_testing'][$actor] ??= YakovlevTestRun::start()) : $liveRun?->read();
         $url = self::URL.'&environment='.$environment;
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
@@ -38,7 +42,7 @@ final class YakovlevTestPage
                 throw new \RuntimeException('Недействительная форма прогона.',400);
             }
             if (str_starts_with($action,'diadoc:')) {
-                if (!$diadoc) throw new \RuntimeException('Рабочий Диадок доступен назначенному локальному администратору с профилем API.',403);
+                if (!$diadoc) throw new \RuntimeException('Рабочий Диадок доступен назначенному администратору с профилем API.',403);
                 $command = static fn(?YakovlevTestProgress $progress): array=>self::diadocCommand($diadoc,$actor,substr($action,7),$progress);
             } else {
                 $command = static function (?YakovlevTestProgress $progress) use ($liveRun,$sandbox,$actor,$run,$canEditEdo,$local,$action,$runId,$revision): array {
@@ -140,8 +144,8 @@ final class YakovlevTestPage
         $diadocReceipts = $diadoc?->receipts()??[];
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
             $edo = in_array($slot,['invitation','draft'],true);
-            if ($local && $edo) {
-                $body .= self::diadocRow($slot,$group[0],$diadocReceipts,$diadoc!==null,$localEdo);
+            if ($edo && ($local || ($live && $canEditEdo))) {
+                $body .= self::diadocRow($slot,$group[0],$diadocReceipts,$diadoc!==null,$localEdo||$live);
                 continue;
             }
             $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true)
@@ -161,6 +165,16 @@ final class YakovlevTestPage
             $body .= self::confirm('yakovlev-diadoc-invite','Отправить приглашение','diadoc:invite',
                 'Приглашение уйдёт из рабочего ящика ИП Яковлева в Диадок ООО «ПЛАНЭКС».');
             $body .= self::diadocDraftDialog();
+            $invitation = $diadocReceipts['invitation']??[];
+            if (!empty($invitation['can_revoke'])) {
+                $body .= self::confirm('yakovlev-diadoc-revoke','Отозвать приглашение','diadoc:revoke:'.$invitation['task'],
+                    'Отозвать исходящее приглашение ООО «ПЛАНЭКС», которое ещё ожидает ответа?');
+            }
+            $draft = $diadocReceipts['drafts'][$diadocReceipts['last_draft']??'']??[];
+            if (isset($draft['message']) && empty($draft['removed'])) {
+                $body .= self::confirm('yakovlev-diadoc-remove-draft','Удалить черновик УПД','diadoc:remove-draft:'.$draft['message'],
+                    Support::e('Удалить из Диадока черновик УПД № '.$draft['number'].' от '.$draft['date'].'? Восстановить его будет нельзя.'));
+            }
         }
         $body .= '</form></div>'.self::progressDialog().'</section>';
         header('Vary: X-Requested-With',false);
@@ -175,7 +189,8 @@ final class YakovlevTestPage
 
     private static function diadocCommand(YakovlevDiadocApi $api,int $actor,string $action,?YakovlevTestProgress $progress): array
     {
-        if (!in_array($action,['invite','status','draft'],true)) throw new \RuntimeException('Неизвестная операция Диадока.',400);
+        [$action,$selection] = array_pad(explode(':',$action,2),2,null);
+        if (!in_array($action,['invite','status','draft','revoke','remove-draft'],true)) throw new \RuntimeException('Неизвестная операция Диадока.',400);
         try {
             $xml = null;
             if ($action==='draft') {
@@ -186,7 +201,7 @@ final class YakovlevTestPage
                 if ($xml===false) throw new \RuntimeException('DIADOC_LOCAL_XML');
             }
             $api->reportProgress($progress);
-            $receipt = $api->apply($action,$xml);
+            $receipt = $api->apply($action,$xml,$selection);
             $message = $receipt['status'];
             $failed = str_contains($message,'не подтвердил');
         } catch (\RuntimeException $error) {
@@ -202,7 +217,7 @@ final class YakovlevTestPage
         $draft = $slot==='draft';
         $receipt = $draft ? ($receipts['drafts'][$receipts['last_draft']??'']??[]) : ($receipts['invitation']??[]);
         $status = $receipt['status']??($enabled?'Не запущен':($admin?'Профиль API не настроен':'Доступно администратору'));
-        $id = $receipt[$draft?'message':'task']??'—';
+        $id = ($draft ? ($receipt['message']??null) : ($receipt['task']??$receipt['revoked_task']??null))??'—';
         $details = Support::e($id);
         if (isset($receipt['number'])) $details = Support::e('УПД № '.$receipt['number'].' от '.$receipt['date']).'<br>'.$details;
         $actions = '—';
@@ -211,6 +226,12 @@ final class YakovlevTestPage
                 ? '<button class="btn btn-primary" type="button" data-dialog="yakovlev-diadoc-draft">Сохранить УПД в черновиках</button>'
                 : self::button('diadoc:status','Проверить обмен','secondary')
                     .(empty($receipt['attempted']) ? '<button class="btn btn-primary" type="button" data-dialog="yakovlev-diadoc-invite">Отправить приглашение</button>' : '');
+            if ($draft && isset($receipt['message']) && empty($receipt['removed'])) {
+                $actions .= '<button class="btn btn-secondary" type="button" data-dialog="yakovlev-diadoc-remove-draft">Удалить черновик УПД</button>';
+            }
+            if (!$draft && !empty($receipt['can_revoke'])) {
+                $actions .= '<button class="btn btn-secondary" type="button" data-dialog="yakovlev-diadoc-revoke">Отозвать приглашение</button>';
+            }
         }
         return '<tr><th scope="row">'.Support::e($title).'</th><td>'.Support::e($status).'</td>'
             .'<td class="registry-ui-reason">'.$details.'</td><td><div class="demo-row">'.$actions.'</div></td></tr>';

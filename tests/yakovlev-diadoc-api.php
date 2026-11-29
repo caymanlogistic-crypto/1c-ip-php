@@ -42,9 +42,16 @@ $draftFails = true;
 $operationId = null;
 $accepted = false;
 $taskDone = false;
+$outgoing = false;
+$revokes = 0;
+$draftRemoved = false;
+$draftRemovals = 0;
+$extraAttachment = false;
+$draftIsLetter = false;
 $transport = static function(string $method,string $url,array $headers,?string $body) use
     (&$requests,&$invitationCount,&$draftPosts,&$buyerBoxes,&$authorizationAccepted,&$orgAvailable,&$invitationFails,
-    &$draftFails,&$operationId,&$accepted,&$taskDone,$buyer,$sellerEdo,$task,$message,$entity,$xml): array {
+    &$draftFails,&$operationId,&$accepted,&$taskDone,&$outgoing,&$revokes,&$draftRemoved,&$draftRemovals,
+    &$extraAttachment,&$draftIsLetter,$buyer,$sellerEdo,$task,$message,$entity,$xml): array {
     $requests[] = $url;
     $path = parse_url($url,PHP_URL_PATH);
     parse_str(parse_url($url,PHP_URL_QUERY)??'',$query);
@@ -65,7 +72,8 @@ $transport = static function(string $method,string $url,array $headers,?string $
     }
     if ($path==='/V3/GetCounteragent') {
         need($method==='GET' && $query===['myBoxId'=>Api::SELLER_BOX,'counteragentBoxId'=>$buyer],'Read exact relation');
-        return $accepted ? [200,['CurrentStatus'=>'IsMyCounteragent']] : [404,[]];
+        if ($accepted) return [200,['CurrentStatus'=>'IsMyCounteragent']];
+        return $outgoing ? [200,['CurrentStatus'=>'IsInvitedByMe','LastEventTimestampTicks'=>638585445988979088]] : [404,[]];
     }
     if ($path==='/V3/AcquireCounteragent') {
         need($method==='POST' && $query===['myBoxId'=>Api::SELLER_BOX] && json_decode($body,true)===['BoxId'=>$buyer],'Only approved addressee, without attachments');
@@ -76,6 +84,13 @@ $transport = static function(string $method,string $url,array $headers,?string $
     if ($path==='/V3/AcquireCounteragentResult') {
         need($query===['myBoxId'=>Api::SELLER_BOX,'taskId'=>$task],'Reconcile by receipt without sending another invitation');
         return $taskDone ? [200,['BoxId'=>$buyer]] : [204,null];
+    }
+    if ($path==='/V2/BreakWithCounteragent') {
+        need($method==='POST' && $outgoing && !$accepted && $query===['myBoxId'=>Api::SELLER_BOX,'counteragentBoxId'=>$buyer],
+            'Only current outgoing invitation can be revoked');
+        $revokes++;
+        $outgoing = false;
+        return [200,null];
     }
     if ($path==='/V3/PostMessage') {
         $payload = json_decode($body,true);
@@ -90,6 +105,21 @@ $transport = static function(string $method,string $url,array $headers,?string $
         return [200,['IsDraft'=>true,'FromBoxId'=>Api::SELLER_BOX,'ToBoxId'=>$buyer,'MessageId'=>$message,'Entities'=>[
             ['EntityType'=>'Attachment','DocumentInfo'=>['TypeNamedId'=>'UniversalTransferDocument'],'EntityId'=>$entity]
         ]]];
+    }
+    if ($path==='/V6/GetMessage') {
+        need($method==='GET' && $query===['boxId'=>Api::SELLER_BOX,'messageId'=>$message],'Read exact draft');
+        if ($draftRemoved) return [404,null];
+        $attachments = [['EntityType'=>'Attachment','EntityId'=>$entity]];
+        if ($extraAttachment) $attachments[] = ['EntityType'=>'Attachment','EntityId'=>$task];
+        return [200,['IsDraft'=>!$draftIsLetter,'DraftIsRecycled'=>false,'FromBoxId'=>Api::SELLER_BOX,'ToBoxId'=>$buyer,
+            'MessageId'=>$message,'Entities'=>$attachments]];
+    }
+    if ($path==='/RecycleDraft') {
+        need($method==='POST' && $query===['boxId'=>Api::SELLER_BOX,'draftId'=>$message] && !$extraAttachment && !$draftIsLetter,
+            'Recycle only the selected draft from this run');
+        $draftRemovals++;
+        $draftRemoved = true;
+        return [200,null];
     }
     throw new RuntimeException('Unexpected endpoint '.$path);
 };
@@ -115,11 +145,33 @@ try {
     need($api->apply('invite')['status']==='Диадок обрабатывает приглашение' && $invitationCount===1,'Do not repeat pending POST');
     $taskDone=true;
     need($api->apply('status')['status']==='Диадок подтвердил приглашение','Read confirmed task');
+    $outgoing = true;
+    need($api->apply('status')['can_revoke']===true,'Expose revoke after observing own outgoing request');
+    $accepted = true;
+    rejects(fn()=> $api->apply('revoke',selection:$task),'DIADOC_LOCAL_INVITE_STALE');
+    need($revokes===0,'Keep established relation');
+    $accepted = false;
+    rejects(fn()=> $api->apply('revoke',selection:$entity),'DIADOC_LOCAL_INVITE_STALE');
+    need($api->apply('revoke',selection:$task)['status']==='Приглашение отозвано' && $revokes===1,'Revoke and reconcile');
+    rejects(fn()=> $api->apply('revoke',selection:$task),'DIADOC_LOCAL_INVITE_STALE');
     rejects(fn()=> $api->apply('draft',$xml),'DIADOC_LOCAL_NETWORK');
     $draftFails=false;
     need($api->apply('draft',$xml)['message']===$message && $draftPosts===2,'Retry uses the same operation after timeout');
     need($api->apply('draft',$xml)['entity']===$entity && $draftPosts===2,'Cached successful draft prevents a second POST');
     rejects(fn()=> $api->apply('draft',$xml."\n"),'DIADOC_LOCAL_DRAFT_CHANGED');
+    rejects(fn()=> $api->apply('remove-draft',selection:$task),'DIADOC_LOCAL_DRAFT_STALE');
+    $extraAttachment = true;
+    rejects(fn()=> $api->apply('remove-draft',selection:$message),'DIADOC_LOCAL_DRAFT_STALE');
+    $extraAttachment = false;
+    $draftIsLetter = true;
+    rejects(fn()=> $api->apply('remove-draft',selection:$message),'DIADOC_LOCAL_DRAFT_STALE');
+    $draftIsLetter = false;
+    need($api->apply('remove-draft',selection:$message)['removed'] && $draftRemovals===1,'Remove after read and confirm absence');
+    need($api->apply('remove-draft',selection:$message)['removed'] && $draftRemovals===1,'Repeated removal never sends again');
+    $priorOperation = $operationId;
+    $operationId = null;
+    $api->apply('draft',$xml);
+    need($operationId!==$priorOperation && $draftPosts===3,'A new draft after confirmed removal uses a fresh operation key');
 
     unlink($journal);
     $invitationFails=true;
