@@ -250,9 +250,9 @@
     }
     host.querySelector('.alert-body-title').textContent=message;
   }
-  async function finishRental(value,savedInvoice){
+  async function finishRental(value,savedInvoice,response){
     const applied=await window.RentalRegistry.load(value,{
-      completion:true,savedInvoice
+      completion:true,savedInvoice,response,preserve:!!response
     });
     if(!applied)return;
     if(activeRental){
@@ -293,7 +293,8 @@
       response=await fetch(requestURL,{
         method,body:method==='GET'?undefined:data,headers:{
           'X-Requested-With':'ERP-Fetch',
-          'X-Rental-Workspace-URL':workspaceURL
+          'X-Rental-Workspace-URL':workspaceURL,
+          'X-Rental-Completion-Fragment':'1'
         }
       });
       const type=response.headers.get('content-type')||'',completion=response.headers.get('X-Rental-Completion-URL');
@@ -310,7 +311,8 @@
         return;
       }
       if(response.ok&&completion&&!type.includes('application/json')){
-        await finishRental(completion,savedInvoice);
+        const fragment=response.headers.get('X-Rental-Completion-Fragment')==='1';
+        await finishRental(completion,savedInvoice,fragment?response:undefined);
         return;
       }
       if(type.includes('application/json')){
