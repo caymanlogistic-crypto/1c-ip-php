@@ -220,7 +220,7 @@
     const key = pending?.dataset.yakovlevPending;
     if (!key || checked.has(key) || needsRefresh) return;
     statusTimer = setTimeout(() => {
-      if (busy || dialog.open || document.hidden) {
+      if (busy || dialog.open || content.querySelector('#yakovlev-upd-retry[open]') || document.hidden) {
         scheduleStatusCheck();
         return;
       }

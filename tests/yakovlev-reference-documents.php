@@ -101,6 +101,16 @@ $retryRun=$run;
 $retryRun['records']['sale']+=['owned'=>true,'run'=>$run['id'],'posted'=>true];
 $retryRun['upd_intent']=$ids['sale'];
 $retryRun['pending']=['operation'=>'upd-create','kind'=>'upd','id'=>$ids['upd']];
+$retryRun['records']['sale']['number']='АЯИП-001207';
+$retryPanel=\Modules\Integrations\YakovlevTestPage::pendingPanel($retryRun,true);
+verify(str_contains($retryPanel,'type="button" class="btn btn-primary" data-dialog="yakovlev-upd-retry"')
+    && str_contains($retryPanel,'<dialog id="yakovlev-upd-retry"') && substr_count($retryPanel,'value="retry:upd"')===1
+    && str_contains($retryPanel,'АЯИП-001207 в боевой 1С'),'Production retry opens confirmation for the current shipment');
+$pendingPost=$retryRun;
+$pendingPost['pending']['operation']='upd-post';
+verify(!YakovlevSandboxRun::canRetryUpd($pendingPost)
+    && !str_contains(\Modules\Integrations\YakovlevTestPage::pendingPanel($pendingPost,true),'retry:upd'),
+    'A pending posting does not expose the create retry');
 $retrySale=$sale+['ЭтоУниверсальныйДокумент'=>true];
 $retryFile=tempnam(sys_get_temp_dir(),'yakovlev-upd-retry-');
 $existing=null;
@@ -110,6 +120,7 @@ $retryClient=new YakovlevSandbox([],$ids['item'],1,$ids['sale'],
     static function(string $method,string $url,array $headers,?array $body) use (
         $ids,$retrySale,$issued,&$existing,&$rejectCreate,&$createCount,&$postCount
     ): array {
+        verify(str_starts_with($url,YakovlevSandbox::PRODUCTION_BASE),'Use the fixed production endpoint on retry');
         $path=rawurldecode(parse_url($url,PHP_URL_PATH));
         if (str_contains($path,'Document_РеализацияТоваровУслуг')) {
             verify($method==='GET' && str_contains($path,$ids['sale']),'Retry checks the sale without rewriting it');
@@ -134,7 +145,7 @@ $retryClient=new YakovlevSandbox([],$ids['item'],1,$ids['sale'],
         if ($rejectCreate) return [500,[]];
         $existing=array_replace($issued,['Posted'=>false]);
         return [201,$existing];
-    },reference:$data);
+    },reference:$data,production:true);
 $retryService=new YakovlevSandboxRun($retryClient,1);
 (new ReflectionProperty($retryService,'file'))->setValue($retryService,$retryFile);
 try {
