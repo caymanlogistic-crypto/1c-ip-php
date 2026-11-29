@@ -8,8 +8,7 @@ use RuntimeException;
 
 final class UpdCard
 {
-    public const MENU_KEY='upd';
-    public const ROUTE='/rental/'.self::MENU_KEY;
+    public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
 
     public static function page(): string
@@ -39,7 +38,7 @@ final class UpdCard
         return isset($_GET['id']) ? self::detail($month,(int)$_GET['id']) : self::listing($month);
     }
 
-    private static function route(string $month,int $id=0): string
+    public static function route(string $month,int $id=0): string
     {
         return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'id'=>$id]));
     }
@@ -106,7 +105,8 @@ final class UpdCard
         ]);
         $reconciliation='<a class="btn btn-secondary" href="'.View::e($reconciliation).'">Помесячная сверка</a>';
         $toolbar='<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
-            .'<div class="inline-actions"><label for="upd-month">Месяц начислений</label>'
+            .'<div class="inline-actions"><a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">К графику</a>'
+            .'<label for="upd-month">Месяц начислений</label>'
             .'<input class="toolbar-select" type="month" name="month" id="upd-month" value="'.View::e($month).'" required>'
             .'<button class="btn btn-secondary" type="submit">Показать УПД</button>'.$reconciliation.'</div>'
             .'<div class="found-label">Строки <b>'.count($rows).'</b></div></form>';
@@ -120,7 +120,7 @@ final class UpdCard
         $title='УПД · '.MonthlyRentReconciliationPage::monthLabel($month);
         $body=View::heading($title).RentalUI::notice().$form
             .'<section class="table-card registry-ui-card">'.$toolbar.$actions.$table.'</section>';
-        return View::page($title,$body,self::MENU_KEY);
+        return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
 
     private static function detail(string $month,int $id): string
@@ -171,7 +171,7 @@ final class UpdCard
         ];
         if ($lines) $body.=Controller::table(['Строка','Без НДС','НДС','Сумма'],$lines);
         $back='<a class="btn btn-secondary" href="'.View::e(self::route($month)).'">К списку за месяц</a>';
-        return RentalUI::modal('Основание УПД',$body,$back,self::MENU_KEY);
+        return RentalUI::modal('Основание УПД',$body,$back,DocumentSchedulePage::MENU_KEY);
     }
 
     private static function timestamp(string $value): string

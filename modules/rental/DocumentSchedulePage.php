@@ -1,0 +1,95 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Rental;
+
+use App\{Auth, PagePolicy, View};
+use DateTimeImmutable;
+use RuntimeException;
+
+final class DocumentSchedulePage
+{
+    public const MENU_KEY = 'document-schedule';
+    public const ROUTE = '/rental/'.self::MENU_KEY;
+    private const TITLE = 'График выставления';
+    private const ENTRIES = [
+        'variable-1' => ['Переменные расходы · часть 1', 5, 'Данные не настроены'],
+        'variable-2' => ['Переменные расходы · часть 2', 15, 'Данные не настроены'],
+        'rent' => ['Счета за аренду', 20, 'Доступен расчёт счетов'],
+        'upd' => ['УПД за аренду', null, 'Доступна сверка УПД'],
+    ];
+
+    public static function page(): string
+    {
+        RegularInvoice::requireAccess(1);
+        $month = UpdRegister::month($_GET['month'] ?? date('Y-m'));
+        $type = $_GET['type'] ?? '';
+        if ($type === '') return self::listing($month);
+        if (!is_string($type) || !isset(self::ENTRIES[$type]) || $type === 'upd') {
+            throw new RuntimeException('Выпуск не найден.',404);
+        }
+        return self::detail($month,$type);
+    }
+
+    public static function route(string $month,string $type = ''): string
+    {
+        return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'type'=>$type]));
+    }
+
+    private static function listing(string $month): string
+    {
+        $rows = [];
+        foreach (self::ENTRIES as $type => [$title,$day,$status]) {
+            [$reviewDate,$issueDate] = self::dates($month,$day);
+            $url = $type === 'upd' ? UpdCard::route($month) : self::route($month,$type);
+            if ($type === 'rent' && !self::canOpenInvoiceBatch()) $status = 'Доступна сверка счетов';
+            $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
+                .'<div><a class="btn btn-secondary" href="'.View::e($url).'" aria-label="'.View::e('Открыть: '.$title).'">Открыть</a></div>';
+            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status)];
+        }
+
+        $toolbar = '<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
+            .'<div class="inline-actions"><label for="schedule-month">Месяц графика</label>'
+            .'<input class="toolbar-select" type="month" name="month" id="schedule-month" value="'.View::e($month).'" required>'
+            .'<button class="btn btn-secondary" type="submit">Показать график</button></div></form>';
+        $table = Controller::table(['Документы','Проверка','Плановый выпуск','Состояние'],$rows,
+            ['long','code','code','flex'],inferRowLinks:false);
+        $body = View::heading(self::TITLE,MonthlyRentReconciliationPage::monthLabel($month))
+            .'<section class="table-card registry-ui-card">'.$toolbar.$table.'</section>';
+        return View::page(self::TITLE,$body,self::MENU_KEY);
+    }
+
+    private static function detail(string $month,string $type): string
+    {
+        [$title,$day] = self::ENTRIES[$type];
+        [$reviewDate,$issueDate] = self::dates($month,$day);
+        $body = View::heading($title,MonthlyRentReconciliationPage::monthLabel($month))
+            .'<section class="table-card registry-ui-card"><div class="table-toolbar registry-ui-toolbar">'
+            .'<div class="inline-actions"><a class="btn btn-secondary" href="'.View::e(self::route($month)).'">К графику</a>';
+        if ($type === 'rent') {
+            $reconciliation = MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$month,'last'=>$month]);
+            if (self::canOpenInvoiceBatch()) {
+                $body .= RentalUI::button('Открыть расчёт счетов',InvoiceBatchCard::ROUTE.'?'.http_build_query(['period'=>$month]));
+            }
+            $body .= '<a class="btn btn-secondary" href="'.View::e($reconciliation).'">Помесячная сверка</a>';
+        }
+        $body .= '</div></div><section class="panel-section">'
+            .RentalUI::pairs([['Дата проверки',$reviewDate],['Плановая дата выставления',$issueDate]]);
+        if ($type !== 'rent') {
+            $body .= RentalUI::alert('Данные не настроены','Для этой части пока не задан источник начислений.','warning');
+        }
+        return View::page($title,$body.'</section></section>',self::MENU_KEY);
+    }
+
+    private static function dates(string $month,?int $day): array
+    {
+        $date = new DateTimeImmutable($day === null ? InvoicePeriods::bounds($month)[1] : sprintf('%s-%02d',$month,$day));
+        return [$date->modify('-1 day')->format('d.m.Y'),$date->format('d.m.Y')];
+    }
+
+    private static function canOpenInvoiceBatch(): bool
+    {
+        $user = Auth::user();
+        return PagePolicy::level('rental.invoice-list',$user)>=2 || PagePolicy::level('rental.invoices',$user)>=2;
+    }
+}
