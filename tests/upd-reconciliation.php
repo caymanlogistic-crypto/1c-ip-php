@@ -71,7 +71,7 @@ try {
     $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
         && str_contains($withoutArchive,'Нет данных о счёте 1С'),
         'The common discrepancies filter also includes a row without data from 1C.');
-    $expect(!str_contains($withoutArchive,'Выставить УПД и сохранить в черновики'),
+    $expect(!str_contains($withoutArchive,'Выставить УПД и сохранить в черновики Контур.Диадока'),
         'Open discrepancies hide the draft action.');
     $_GET=['month'=>$month,'flag'=>'figures','view'=>'prepare'];
     $blockedPreview=UpdCard::page();
@@ -265,6 +265,40 @@ try {
         && !str_contains($resolved,'name="flag" value="ready"')
         && !str_contains($resolved,'name="flag" value="prepared"'),
         'The main list keeps access to resolved decisions without the former tabs.');
+    $_GET=['month'=>$month,'flag'=>'review'];
+    $review=UpdCard::page();
+    $reviewRows=array_filter(explode('</tr>',$review),static fn(string $html): bool=>
+        str_contains($html,'&amp;id='.$invoice.'&amp;flag=review'));
+    $expect(count($reviewRows)===1 && preg_match('/<tr data-upd-group="resolved"[^>]* hidden>/',reset($reviewRows))===0
+        && str_contains($review,'data-upd-totals="review">'),'Resolved invoices and their totals are visible in the review tab.');
+    $db->exec('SAVEPOINT upd_reopen');
+    $reopen=static fn(string $key): array=>Service::command(UpdAmountDecision::REOPEN,[
+        'month'=>$month,'id'=>$invoice,'context'=>'amount','token'=>UpdAmountDecision::reopenToken($amountDecision),
+        'command_key'=>$key,
+    ]);
+    try {
+        $_SESSION=$manager;
+        $reopen(bin2hex(random_bytes(16)));
+        throw new LogicException('Manager reopened a financial decision.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===403,'Managers cannot reopen financial decisions.');
+    } finally {
+        $_SESSION=$accountant;
+    }
+    $reopenKey=bin2hex(random_bytes(16));
+    $reopen($reopenKey);
+    $reopen($reopenKey);
+    $expect($current($compare())===[] && $compare()===$comparison,'Reopening removes the decision from current reconciliation only.');
+    $audit->execute([UpdAmountDecision::REOPEN,$contract]);
+    $expect((int)$audit->fetchColumn()===1,'Reopening has one audit record after a retry.');
+    $decide('onec',$token,bin2hex(random_bytes(16)));
+    try {
+        $reopen(bin2hex(random_bytes(16)));
+        throw new LogicException('The previous form reopened a newly saved decision.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409 && $current($compare())!==[],'A stale reopen must preserve a newer decision.');
+    }
+    $db->exec('ROLLBACK TO SAVEPOINT upd_reopen');
     $_GET=[];
     try {
         $decide('erp',$token,bin2hex(random_bytes(16)));
@@ -308,6 +342,32 @@ try {
     $expect($row()['allocated_paid']==='5000.00'
         && UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month)['allocated_paid']==='4000.00',
         'Current allocation must remain visible beside the historical project snapshot.');
+    $_GET=['month'=>$month];
+    $issuedTotals=static function(): array {
+        preg_match('~data-upd-totals="all">.*?Выставлено УПД <b>(\d+)</b>.*?Сумма УПД <b>([^<]+)</b>~s',UpdCard::page(),$values);
+        $amount=preg_replace('/[^\d,.-]/u','',html_entity_decode($values[2],ENT_QUOTES,'UTF-8'));
+        return [(int)$values[1],$amount==='' ? null : str_replace(',','.',$amount)];
+    };
+    [$issuedBefore,$sumBefore]=$issuedTotals();
+    $db->prepare("UPDATE invoices SET source_json=JSON_SET(source_json,'$.Ref_Key',?) WHERE id=?")->execute([$invoiceRef,$invoice]);
+    $sourceRow=$db->prepare('INSERT INTO aux_source_records(collection,source_key,kind,title,number,record_date,amount)
+        VALUES(?,?,?,?,?,?,?)');
+    $sourceRow->execute([\Modules\Integrations\OnecMapping::COLLECTIONS['customer_invoice'],$invoiceRef,'invoice',
+        'Учебный счёт','LOCAL-UPD-'.$suffix,'2026-11-20','10000.00']);
+    $sourceInvoice=(int)$db->lastInsertId();
+    $sourceRow->execute(['Document_РеализацияТоваровУслуг',Support::uuid(),'realization',
+        'Учебный УПД','LOCAL-ISSUED-'.$suffix,'2026-11-30','10000.00']);
+    $sourceUpd=(int)$db->lastInsertId();
+    $db->prepare("INSERT INTO aux_import_batches(sha256,kind,filename,archive_path) VALUES(?,'fixture','fixture','fixture')")
+        ->execute([hash('sha256','upd-total-batch:'.$suffix)]);
+    $batch=(int)$db->lastInsertId();
+    $db->prepare('INSERT INTO aux_source_snapshots(batch_id,record_id,sha256,raw_evidence) VALUES(?,?,?,?)')
+        ->execute([$batch,$sourceUpd,hash('sha256','upd-total:'.$suffix),Support::json(['documentKind'=>'upd'])]);
+    $db->prepare("INSERT INTO aux_source_lines(record_id,section,position,description,amount,invoice_id,raw_evidence)
+        VALUES(?,'Услуги',1,'Учебная аренда',10000,?,?)")->execute([$sourceUpd,$sourceInvoice,Support::json(['rentalPeriod'=>$month])]);
+    [$issuedAfter,$sumAfter]=$issuedTotals();
+    $expect($issuedAfter===$issuedBefore+1 && $sumAfter===($sumBefore===null ? null : bcadd($sumBefore,'10000',2)),
+        'A linked 1C original counts once and increases the issued total, unlike the earlier local draft.');
     echo "PASS amount decisions, role, stale preview and repeat, 1C receipts and idempotent UPD project.\n";
 } finally {
     $db->rollBack();

@@ -10,7 +10,7 @@ final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
-    private const DRAFT_ACTION='Выставить УПД и сохранить в черновики';
+    private const DRAFT_ACTION='Выставить УПД и сохранить в черновики Контур.Диадока';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -23,10 +23,15 @@ final class UpdCard
             unset($input['_csrf']);
             $month=UpdRegister::month($input['month'] ?? null);
             $filter=self::filter($input['flag'] ?? null);
-            $action=($input['action'] ?? null)===UpdAmountDecision::SAVE ? UpdAmountDecision::SAVE : UpdRegister::SAVE;
+            $action=match ($input['action'] ?? null) {
+                UpdAmountDecision::SAVE=>UpdAmountDecision::SAVE,
+                UpdAmountDecision::REOPEN=>UpdAmountDecision::REOPEN,
+                default=>UpdRegister::SAVE,
+            };
             unset($input['flag'],$input['action']);
             try {
                 $result=Service::command($action,$input);
+                if ($action===UpdAmountDecision::REOPEN) $filter='figures';
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                 if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
@@ -70,6 +75,7 @@ final class UpdCard
         $rows=[];
         $priorityIssues=[];
         $counts=array_fill_keys([...array_keys(self::FILTERS),'resolved','ready','prepared'],0);
+        $totals=array_fill_keys(array_keys(self::FILTERS),['invoices'=>[],'upd'=>[]]);
         $matched=[];
         $rentAmounts=[];
         $onec=UpdOnecCheck::load($db,$month);
@@ -99,7 +105,13 @@ final class UpdCard
             if (($amountDecision && $paymentIssue===null) || $issueDecision) $group='resolved';
             $counts['all']++;
             $counts[$group]++;
-            $visible=$filter==='all' || $filter===$group;
+            if ($group==='resolved') $counts['review']++;
+            $visible=$filter==='all' || $filter===$group || ($filter==='review' && $group==='resolved');
+            $bucket=$group==='resolved' ? 'review' : $group;
+            foreach (isset($totals[$bucket]) ? ['all',$bucket] : ['all'] as $key) {
+                $totals[$key]['invoices'][(int)$invoice['id']]=UpdEvidence::money($invoice['amount']);
+                if (isset($row['original'])) $totals[$key]['upd'][$row['original']['record']['id']]=$row['amount'];
+            }
             if ($canPrepare) {
                 $ready[]=['invoice'=>$invoice,'token'=>$row['token'],'amount'=>$row['amount']];
             } elseif (!empty($row['draft'])) {
@@ -182,7 +194,9 @@ final class UpdCard
             $draftAction='<div class="inline-actions"><a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
                 .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a></div>';
         }
-        $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary">'.$draftAction.'<div class="toolbar-right">'
+        $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"'
+            .($draftAction!==''?' data-upd-toolbar-with-draft':'').'>'.$draftAction
+            .self::totalsMarkup($totals,$filter).'<div class="toolbar-right">'
             .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
             .'Вернуться к графику</a></div></div></div>';
         $title='УПД · '.MonthlyRentReconciliationPage::monthLabel($month);
@@ -195,6 +209,25 @@ final class UpdCard
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list>'.$toolbar.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
         return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
+    }
+
+    private static function totalsMarkup(array $totals,string $filter): string
+    {
+        $body='';
+        foreach ($totals as $key=>['invoices'=>$invoices,'upd'=>$upd]) {
+            $body.='<div class="registry-ui-toolbar-summary" data-upd-totals="'.$key.'"'.($key===$filter?'':' hidden').'>'
+                .'<span>Счетов <b>'.count($invoices).'</b></span>'
+                .'<span title="Полные суммы счетов ERP">Сумма счетов <b>'.self::totalMoney($invoices).'</b></span>'
+                .'<span title="Подтверждённые УПД в 1С">Выставлено УПД <b>'.count($upd).'</b></span>'
+                .'<span>Сумма УПД <b>'.self::totalMoney($upd).'</b></span></div>';
+        }
+        return $body;
+    }
+
+    private static function totalMoney(array $amounts): string
+    {
+        if (in_array(null,$amounts,true)) return '—';
+        return self::money(array_reduce($amounts,static fn(string $sum,string $amount): string=>bcadd($sum,$amount,2),'0.00'));
     }
 
     private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts): string
@@ -320,6 +353,10 @@ final class UpdCard
         if ($decision) {
             $body.=RentalUI::reviewSection(self::decisionTitle($decision),RentalUI::pairs([
                 ['По УПД',UpdAmountDecision::PAYMENT_CHOICES[$decision['source']]],['Сохранено',self::timestamp($decision['created_at'])]]));
+            if (UpdAmountDecision::canDecide()) {
+                $body.=self::reopenForm($invoice,$month,$filter,'basis',$decision);
+                $actions=self::reopenButton();
+            }
         } elseif ($token!==null && UpdAmountDecision::canDecide()) {
             $body.='<form id="upd-basis-decision" method="post" action="'.self::ROUTE.'" hidden>';
             foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::SAVE,'month'=>$month,'flag'=>$filter,'id'=>$id,
@@ -332,7 +369,8 @@ final class UpdCard
             }
         }
         return RentalUI::modal('Основание УПД',$body.'</div>',$actions,DocumentSchedulePage::MENU_KEY,
-            wide:true,closeLabel:$actions==='' ? 'К списку за месяц' : '',returnUrl:self::route($month,filter:$filter));
+            wide:true,closeLabel:$decision ? 'Закрыть' : ($actions==='' ? 'К списку за месяц' : ''),
+            returnUrl:self::route($month,filter:$filter));
     }
 
     private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string
@@ -386,8 +424,29 @@ final class UpdCard
         } elseif (!$paymentDecision && $paymentIssue!==null) {
             $body.=RentalUI::alert($paymentIssue,'Проверьте поступления в 1С.','warning');
         }
+        if (($amountDecision || $paymentDecision) && $invoice['status']==='active' && empty($row['draft'])
+            && !isset($row['original']) && $row['status']!=='Исключён' && UpdAmountDecision::canDecide()) {
+            $body.=self::reopenForm($invoice,$month,$filter,'amount',$amountDecision,$paymentDecision);
+            $actions=self::reopenButton().$actions;
+        }
         return RentalUI::modal($title,$body.'</div>',$actions,DocumentSchedulePage::MENU_KEY,
             wide:true,closeLabel:$actions==='' ? 'Закрыть' : 'Отмена',returnUrl:self::route($month,filter:$filter));
+    }
+
+    private static function reopenForm(array $invoice,string $month,string $filter,string $context,array ...$decisions): string
+    {
+        $form='<form id="upd-reopen" method="post" action="'.self::ROUTE.'">';
+        foreach (['_csrf'=>Http::csrf(),'action'=>UpdAmountDecision::REOPEN,'month'=>$month,'flag'=>$filter,
+            'id'=>$invoice['id'],'context'=>$context,'token'=>UpdAmountDecision::reopenToken(...$decisions),
+            'command_key'=>bin2hex(random_bytes(16))] as $name=>$value) {
+            $form.=PremisesActsCard::hidden($name,(string)$value);
+        }
+        return $form.'</form><p class="registry-ui-modal-help">Возврат отменит принятое решение. Вопрос можно будет разобрать заново.</p>';
+    }
+
+    private static function reopenButton(): string
+    {
+        return '<button class="btn btn-danger" type="submit" form="upd-reopen">Вернуть в расхождения</button>';
     }
 
     private static function decisionTitle(array $decision): string
