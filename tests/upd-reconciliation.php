@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdOnecCheck,UpdReconciliation,UpdRegister};
+use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -229,6 +229,14 @@ try {
     $token=UpdAmountDecision::token($comparison);
     $expect($comparison['calculated']==='11000.00' && $comparison['billed']==='10000.00' && $token!==null,
         'Linked 1C invoice differs from the ERP charge.');
+    $attribution=UpdInvoiceDifference::breakdown($db,$contract,$month,$comparison);
+    $expect(($attribution[$invoice]['expected'] ?? null)==='11000.00'
+        && ($attribution[$invoice]['periods'][0]['difference'] ?? null)==='1000.00',
+        'The amount difference is attributed to the same period in the recorded invoice and the ERP calculation.');
+    $overlap=$comparison;
+    $overlap['bills'][]=$comparison['bills'][0];
+    $expect(UpdInvoiceDifference::breakdown($db,$contract,$month,$overlap)===[],
+        'An overlapping invoice range cannot be presented as a verified attribution.');
     try {
         $_SESSION=$manager;
         $decide('onec',$token,bin2hex(random_bytes(16)));

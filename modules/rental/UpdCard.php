@@ -144,7 +144,7 @@ final class UpdCard
                     'review'=>!empty($row['person_no_upd']) ? 'Суммы совпали' : 'На сверке · суммы совпали',
                     'figures'=>$moneyMismatch
                         ? (!$amountDecision && UpdAmountDecision::token($check)!==null
-                            ? ($multipleBills ? 'Разница по договору' : 'Расхождение сумм') : ($paymentIssue ?? 'Расхождение'))
+                            ? self::differenceLabel(bcsub($check['calculated'],$check['billed'],2),$multipleBills) : ($paymentIssue ?? 'Расхождение'))
                         : $statusLabel,
                     default=>$statusLabel,
                 }).'</span>';
@@ -382,15 +382,51 @@ final class UpdCard
             returnUrl:self::route($month,filter:$filter));
     }
 
-    private static function contractBills(array $check): string
+    private static function contractBills(array $check,array $breakdown=[]): string
     {
         if (($check['count'] ?? 0)<2) return '';
         $bills=[];
+        $periods='';
         foreach ($check['bills'] as $bill) {
-            $bills[]=[View::e($bill['number']),self::money($bill['amount']),self::money($bill['paid_from_1c'])];
+            $line=[View::e($bill['number']),self::money($bill['amount']),self::money($bill['paid_from_1c'])];
+            if ($breakdown) {
+                $entry=$breakdown[(int)$bill['invoice_id']];
+                $line=[View::e($bill['number']),self::money($entry['expected']),...array_slice($line,1),
+                    self::differenceMoney($entry['difference'])];
+                if ($entry['periods']) $periods.=self::differencePeriods($bill['number'],$entry['periods']);
+            }
+            $bills[]=$line;
         }
+        $headings=$breakdown ? ['Счёт','Расчёт ERP','Выставлено в 1С','Получено в 1С','ERP − 1С']
+            : ['Счёт','Выставлено за месяц','Получено за месяц'];
         return RentalUI::reviewSection('Счета по договору','<div class="registry-ui-review-terms">'
-            .Controller::table(['Счёт','Выставлено за месяц','Получено за месяц'],$bills,['flex','money','money']).'</div>');
+            .Controller::table($headings,$bills,['flex',...array_fill(0,count($headings)-1,'money')]).'</div>').$periods;
+    }
+
+    private static function differencePeriods(string $number,array $periods): string
+    {
+        $lines=[];
+        foreach ($periods as $period) {
+            $lines[]=[View::e(Documents::dateText($period['from']).' – '.Documents::dateText($period['to'])),
+                self::money($period['erp']),self::money($period['onec']),self::differenceMoney($period['difference'])];
+        }
+        return RentalUI::reviewSection('Начисления по счёту № '.$number,'<div class="registry-ui-review-terms">'
+            .Controller::table(['Период','Расчёт ERP','Выставлено в 1С','ERP − 1С'],$lines,['flex','money','money','money']).'</div>');
+    }
+
+    private static function differenceMoney(string $difference): string
+    {
+        if ($difference==='0.00') return self::money($difference);
+        $sign=str_starts_with($difference,'-') ? '−' : '+';
+        return '<strong class="registry-ui-error">'.$sign.self::money(ltrim($difference,'-')).'</strong>';
+    }
+
+    private static function differenceLabel(string $difference,bool $contract=false): string
+    {
+        $more=str_starts_with($difference,'-');
+        $amount=self::moneyText(ltrim($difference,'-'));
+        if ($contract) return '1С по договору '.($more ? '+' : '−').$amount;
+        return ($more ? '1С больше на ' : '1С меньше на ').$amount;
     }
 
     private static function amountDetail(\PDO $db,array $invoice,array $row,array $check,string $month,string $filter): string
@@ -402,15 +438,24 @@ final class UpdCard
         $paymentIssue=UpdAmountDecision::paymentIssue($check);
         $chooseAmount=$amountToken!==null && !$amountDecision;
         $choosePayment=!$chooseAmount && $paymentToken!==null && !$paymentDecision;
+        $multipleBills=($check['count'] ?? 0)>1;
+        $sums=[['Расчёт ERP',self::moneyText($check['calculated'])],
+            ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]];
+        $breakdown=[];
+        if ($amountToken!==null) {
+            $sums[]=['Разница',self::differenceLabel(bcsub($check['calculated'],$check['billed'],2))];
+            if ($multipleBills) {
+                $breakdown=UpdInvoiceDifference::breakdown($db,(int)$invoice['contract_id'],$month,$check);
+                if (!$breakdown) $sums[]=['Детализация','Разницу по отдельным счетам не удалось подтвердить.'];
+            }
+        }
         $title=$chooseAmount || $paymentIssue===null ? 'Расхождение по УПД' : 'Решение по оплате';
         if (!$chooseAmount && !$choosePayment && ($amountDecision || $paymentDecision)) $title='Решение по УПД';
         $body='<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
             .RentalUI::reviewSection('Договор',RentalUI::pairs([['Арендатор',$invoice['party_name']],
                 ['№ договора',$invoice['contract_number']],['Период',MonthlyRentReconciliationPage::monthLabel($month)]]))
-            .RentalUI::reviewSection(($check['count'] ?? 0)>1 ? 'Сверка по договору' : 'Сверка сумм',
-                RentalUI::pairs([['Расчёт ERP',self::moneyText($check['calculated'])],
-                ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]]),$paymentIssue ?? '')
-            .self::contractBills($check);
+            .RentalUI::reviewSection($multipleBills ? 'Сверка по договору' : 'Сверка сумм',RentalUI::pairs($sums),$paymentIssue ?? '')
+            .self::contractBills($check,$breakdown);
         if ($amountDecision) {
             $body.=RentalUI::reviewSection('Принятая сумма',RentalUI::pairs([
                 ['Источник',UpdAmountDecision::SOURCES[$amountDecision['source']]],['Сумма',self::moneyText($amountDecision['amount'])]]));
