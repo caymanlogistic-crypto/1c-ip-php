@@ -4,6 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
+use Modules\Integrations\{Config,Support,YakovlevImport};
 use Modules\Rental\{InvoiceReport,Service,UpdEvidence,UpdRegister};
 
 $db=DB::pdo();
@@ -17,6 +18,7 @@ $expect=static function(bool $valid,string $reason): void {
     if (!$valid) throw new RuntimeException($reason);
 };
 $month='2026-11';
+$fixtureBlobs=[];
 $db->beginTransaction();
 try {
     $suffix=bin2hex(random_bytes(4));
@@ -25,7 +27,13 @@ try {
     $contract=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM contracts')->fetchColumn();
     $invoice=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM invoices')->fetchColumn();
     $payment=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM payments')->fetchColumn();
-    $db->prepare("INSERT INTO parties(id,name,source_json) VALUES(?,'Локальная сверка УПД','{}')")->execute([$party]);
+    $partyRef=Support::uuid();
+    $contractRef=Support::uuid();
+    $invoiceRef=Support::uuid();
+    $bankRef=Support::uuid();
+    $currency=Support::uuid();
+    $db->prepare("INSERT INTO parties(id,name,source_json) VALUES(?,'Локальная сверка УПД',?)")
+        ->execute([$party,Support::json(['Ref_Key'=>$partyRef])]);
     $db->prepare("INSERT INTO rental_objects(id,name,type,source_json) VALUES(?,'Локальный объект УПД','Офис','{}')")->execute([$object]);
     $db->prepare("INSERT INTO contracts(id,number,party_id,document_date,start_date,end_date,amount,status,signed,template_type,source_json)
         VALUES(?,?,?,'2026-11-01','2026-11-01','2026-11-30',10000,'active',1,'office','{}')")
@@ -72,12 +80,43 @@ try {
     $expect(!isset($wrongPayment['token']) && isset($wrongPayment['payment_question']),'Allocation discrepancy must block preparation.');
     $db->prepare('UPDATE invoices SET paid=4000 WHERE id=?')->execute([$invoice]);
 
+    try {
+        $save($partial['token'],bin2hex(random_bytes(16)));
+        throw new LogicException('A project without 1C evidence was accepted.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409 && str_contains($error->getMessage(),'в 1С'),'A missing 1C comparison must block the command.');
+    }
+    $binding=$db->prepare("INSERT INTO rental_source_bindings(namespace,collection,source_id,entity_type,entity_id,relation_kind,evidence_json,mapping_hash)
+        VALUES('local-upd-test',?,?,?,?,?,'{}',?)");
+    $mapping=hash('sha256',$suffix);
+    $binding->execute(['Catalog_ДоговорыКонтрагентов',$contractRef,'contract',$contract,'rental_contract',$mapping]);
+    $binding->execute(['Document_СчетНаОплатуПокупателю',$invoiceRef,'invoice',$invoice,'invoice_control',$mapping]);
+    $archive=static function(string $kind,string $ref,string $date,array $record) use ($db,$suffix,&$fixtureBlobs): void {
+        $raw=Support::json(['fields'=>['record'=>['Ref_Key'=>$ref]+$record]]);
+        $path=Config::store()->put('records',$raw);
+        $fixtureBlobs[]=$path;
+        $db->prepare("INSERT INTO external_documents(id,provider,source_id,account_id,document_date,number,title,amount,status,raw_sha256,raw_path,batch_id)
+            VALUES(?,?,?,?,?,?,?,10000,'Проведён',?,?,?)")
+            ->execute([Support::uuid(),YakovlevImport::PROVIDER,$kind.':'.$ref,$kind,$date,'LOCAL-UPD-'.$suffix,
+                'Локальная сверка УПД',hash('sha256',$raw),$path,Support::uuid()]);
+    };
+    $archive('invoices',$invoiceRef,'2026-11-20',[
+        'Контрагент_Key'=>$partyRef,'ДоговорКонтрагента_Key'=>$contractRef,'ВалютаДокумента_Key'=>$currency,
+        'СуммаВключаетНДС'=>true,'Услуги'=>[['Содержание'=>'Аренда офиса за ноябрь 2026 г.','Сумма'=>'10000.00']],
+    ]);
+    $archive('bank_in',$bankRef,'2026-11-21',[
+        'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
+        'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,
+        'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'10000.00',
+            'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'10000.00']],
+    ]);
     $key=bin2hex(random_bytes(16));
     $save($partial['token'],$key);
     $save($partial['token'],$key);
     $save($partial['token'],bin2hex(random_bytes(16)));
     $fact=UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month);
     $expect($fact['amount']==='10000.00' && $fact['allocated_paid']==='4000.00'
+        && $fact['onec_comparison']['received']==='10000.00'
         && (int)$fact['actor_id']===(int)Auth::user()['id'],'Saved project must retain both amounts exactly.');
     $expect($row()['status']==='Проект сохранён','Saved project must be visible without a second preparation option.');
     $db->prepare('UPDATE payments SET amount=5000,version=version+1 WHERE id=?')->execute([$payment]);
@@ -86,7 +125,10 @@ try {
     $expect($row()['allocated_paid']==='5000.00'
         && UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month)['allocated_paid']==='4000.00',
         'Current allocation must remain visible beside the historical project snapshot.');
-    echo "PASS company UPD, partial payment, stale preview, two mismatch guards and idempotent project.\n";
+    echo "PASS 1C archive and receipts, rejection without 1C proof, stale preview and idempotent project.\n";
 } finally {
     $db->rollBack();
+    foreach ($fixtureBlobs as $path) {
+        if (preg_match('/^records\/[a-f0-9]{64}$/D',$path)) unlink(APP_ROOT.'/private/integrations/blobs/'.$path);
+    }
 }
