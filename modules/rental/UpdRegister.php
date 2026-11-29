@@ -12,6 +12,7 @@ final class UpdRegister
 {
     public const SAVE='upd.prepare';
     public const DRAFT='rental_upd_draft';
+    public const MAX_DRAFTS=100;
     public const CREDIT='rental_upd_credit';
     public const PERSON_NOTICE='ФИЗ. ЛИЦО — УПД НЕ ВЫСТАВЛЯЕТСЯ';
     private const SERVICE='rental_upd_service_coverage';
@@ -187,7 +188,7 @@ final class UpdRegister
         RegularInvoice::requireAccess(2);
         $month=self::month($input['month'] ?? null);
         $choices=$input['choices'] ?? null;
-        if (($input['confirmed'] ?? '')!=='1' || !is_array($choices) || !$choices || count($choices)>100)
+        if (($input['confirmed'] ?? '')!=='1' || !is_array($choices) || !$choices || count($choices)>self::MAX_DRAFTS)
             throw new RuntimeException('Выберите до 100 счетов и подтвердите сохранение проектов.',422);
         $saved=0;
         $onec=null;

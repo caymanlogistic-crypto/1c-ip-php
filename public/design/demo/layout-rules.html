@@ -1,5 +1,5 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Правила вёрстки · Демостенд</title>
-<link rel="stylesheet" href="../system/palette.css"><link rel="stylesheet" href="../system/css/erp-ui.css"><link rel="stylesheet" href="../system/css/registry-components.css"><link rel="stylesheet" href="../system/css/ui-controls.css"><link rel="stylesheet" href="../system/css/ui-shell.css"><link rel="stylesheet" href="../system/css/registry-viewport.css"><link rel="stylesheet" href="../system/css/notification-icons.css"><link rel="stylesheet" href="demo_geometry.css"><script defer src="../system/palette-runtime.js"></script><script defer src="/assets/source-described-files.js"></script></head><body>
+<link rel="stylesheet" href="../system/palette.css"><link rel="stylesheet" href="../system/css/erp-ui.css"><link rel="stylesheet" href="../system/css/registry-components.css"><link rel="stylesheet" href="../system/css/ui-controls.css"><link rel="stylesheet" href="../system/css/ui-shell.css"><link rel="stylesheet" href="../system/css/registry-viewport.css"><link rel="stylesheet" href="../system/css/notification-icons.css"><link rel="stylesheet" href="demo_geometry.css"><script defer src="../system/palette-runtime.js"></script><script defer src="/assets/source-described-files.js"></script><script defer src="/assets/rental-registry.js?v=4"></script></head><body>
 <div class="app app--workspace"><aside class="sidebar" aria-label="Демостенд"><div class="sidebar-brand"><span class="logo-mark" aria-hidden="true"></span><span class="brand-name">ДЕМОСТЕНД</span></div><nav><a class="nav-item" href="/"><span class="nav-label">В приложение</span></a><div class="nav-group"><a class="nav-item" href="index.html"><span class="nav-label">Рабочий эталон</span></a><a class="nav-item is-active" href="layout-rules.html" aria-current="page"><span class="nav-label">Правила вёрстки</span></a></div></nav></aside>
 <main class="content ui-detail-card"><section class="demo-page demo-stack"><div class="page-head registry-ui-head"><div class="page-head-left"><span class="rp-head-text"><h1 class="page-title">Правила вёрстки</h1><span class="page-summary">Обязательные правила для всех страниц и модулей</span></span></div><a class="btn btn-primary" href="index.html">Открыть рабочий эталон</a></div>
 <section class="table-card registry-ui-card"><section class="panel-section"><h2 class="section-title">Единый источник оформления</h2><p class="registry-ui-primary">Все замечания владельца исправляются в общем эталоне и правилах, затем применяются в системе. Новая страница использует существующие компоненты целиком вместе с их контейнером.</p><p class="registry-ui-secondary">Проверяется фактический стиль в браузере. Одного совпадения названия класса недостаточно. Новые локальные CSS, шрифты, inline-оформление и оформление из JavaScript запрещены.</p><p class="registry-ui-secondary">Заголовок реестра и его подпись выровнены по левому краю при переносе действий в узком окне. Пример — шапка этой страницы.</p></section></section>
@@ -321,4 +321,22 @@
 </div></div>
 <div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-secondary">Вернуться</button></div></div>
 </form></dialog>
+<section id="upd-draft-example" class="table-card registry-ui-card">
+<section class="panel-section"><h2 class="section-title">Сохранение УПД в черновики</h2></section>
+<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"><div class="inline-actions"><button type="button" class="btn btn-success-solid" data-open-upd-draft>Выставить УПД и сохранить в черновики</button></div><div class="toolbar-right"><a class="btn btn-secondary registry-ui-return-link" href="#document-schedule">Вернуться к графику</a></div></div></div>
+</section>
+<dialog class="modal demo-dialog registry-ui-modal registry-ui-modal--reading" id="upd-draft-dialog" aria-labelledby="upd-draft-title">
+<div class="registry-ui-modal-form">
+<div class="modal-head"><h2 class="modal-title" id="upd-draft-title">Выставить УПД и сохранить в черновики</h2><button form="upd-draft-demo" value="close" class="modal-close" aria-label="Закрыть">×</button></div>
+<div class="modal-body"><div class="registry-ui-modal-grid">
+<form id="upd-draft-demo" method="dialog" data-upd-draft-limit="100">
+<p class="registry-ui-modal-help">Снимите отметку со счетов, которые хотите отложить. Документы сохранятся в черновики ERP.</p>
+<div class="registry-ui-review-terms"><div class="table-scroll"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-upd-drafts">
+<colgroup><col class="registry-column-text"><col class="registry-column-flex"><col class="registry-column-money"></colgroup>
+<thead><tr><th scope="col">Счёт</th><th scope="col">Арендатор</th><th scope="col" class="registry-ui-number">Сумма УПД</th></tr></thead>
+<tbody><tr><td class="registry-column-text"><label class="registry-ui-checkbox"><input type="checkbox" checked> УЧ-0001</label></td><td class="registry-column-text">ООО «Учебная компания»</td><td class="registry-ui-number">24&nbsp;150,00&nbsp;₽</td></tr></tbody>
+</table></div></div></form>
+</div></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button form="upd-draft-demo" class="btn btn-secondary">Отмена</button><button form="upd-draft-demo" class="btn btn-success-solid" data-upd-draft-save>Сохранить в черновики</button></div></div>
+</div></dialog>
 </body></html>

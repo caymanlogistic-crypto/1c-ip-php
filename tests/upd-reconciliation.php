@@ -71,6 +71,12 @@ try {
     $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
         && str_contains($withoutArchive,'Нет данных о счёте 1С'),
         'The common discrepancies filter also includes a row without data from 1C.');
+    $expect(!str_contains($withoutArchive,'Выставить УПД и сохранить в черновики'),
+        'Open discrepancies hide the draft action.');
+    $_GET=['month'=>$month,'flag'=>'figures','view'=>'prepare'];
+    $blockedPreview=UpdCard::page();
+    $expect(str_contains($blockedPreview,'В списке снова есть открытые расхождения.')
+        && !str_contains($blockedPreview,'data-upd-draft-save'),'A direct preview URL also checks for open discrepancies.');
     $basisToken=static function() use ($db,$month,$row): ?string {
         $current=$row();
         $bill=$current['invoice'];
