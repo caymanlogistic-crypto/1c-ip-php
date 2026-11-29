@@ -254,12 +254,14 @@ final class YakovlevTestPage
         $html .= '<div class="demo-row">';
         if ($addProblem===null) {
             if ($slot==='sale') $add = isset($run['records']['sale'])?'Провести реализацию':'Создать и провести';
+            if ($live && $slot==='party' && isset($run['reference']['rent'])) $add = 'Создать учебную карточку ПЛАНЭКС';
             if ($slot==='invoice' && isset($run['reference'])) {
                 $add = isset($run['records']['invoice'])?'Провести счёт':'Создать и провести счёт';
             }
             $html .= self::button('add:'.$slot,$add,'primary');
         }
         if ($undoProblem===null && !($slot==='invoice' && $addProblem===null)) {
+            if ($live && $slot==='party' && YakovlevSandboxRun::hasBorrowedParty($run)) $undo = 'Убрать карточку из прогона';
             $html .= self::button('undo:'.$slot,$undo,'secondary');
         }
         if ($saleCanDelete) {
@@ -344,6 +346,9 @@ final class YakovlevTestPage
         $summary = self::resultTitle($summary);
         if ($code===YakovlevSandbox::NETWORK_TIMEOUT) {
             return rtrim($summary,'.').'. '.YakovlevSandbox::TIMEOUT_MESSAGE.' ('.$code.')';
+        }
+        if ($code==='ONEC_SANDBOX_FOREIGN_DEPENDENCY') {
+            return 'Запись осталась в 1С, потому что с ней связан другой документ.';
         }
         $accessFailure = $code!==null ? YakovlevSandbox::accessFailure($code) : null;
         if ($accessFailure!==null) return $accessFailure;
