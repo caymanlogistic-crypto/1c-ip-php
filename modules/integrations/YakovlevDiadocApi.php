@@ -88,7 +88,7 @@ final class YakovlevDiadocApi
             'DIADOC_LOCAL_AUTH','DIADOC_LOCAL_HTTP_401' => 'Контур не подтвердил вход по профилю API.',
             'DIADOC_LOCAL_SELLER' => 'В API не найден рабочий ящик ИП Яковлева для этой учётной записи.',
             'DIADOC_LOCAL_BUYER' => 'Диадок не подтвердил один ящик ООО «ПЛАНЭКС» с заданным ИНН, КПП и ID ЭДО.',
-            'DIADOC_LOCAL_XML','DIADOC_LOCAL_XML_BOXES' => 'Выберите XML титула продавца УПД 5.03 от ИП Яковлева для ООО «ПЛАНЭКС».',
+            'DIADOC_LOCAL_XML','DIADOC_LOCAL_XML_BOXES' => 'XML УПД из прогона не соответствует формату или ящикам ИП Яковлева и ООО «ПЛАНЭКС».',
             'DIADOC_LOCAL_DRAFT_CHANGED' => 'Для этого номера и даты уже использован другой XML. Сверьте черновик в Диадоке.',
             'DIADOC_LOCAL_DRAFT_STALE' => 'Указанный черновик изменился или не принадлежит этому прогону.',
             'DIADOC_LOCAL_INVITE_STALE' => 'Диадок не подтвердил, что исходящее приглашение этого прогона ещё ожидает ответа.',
@@ -269,7 +269,7 @@ final class YakovlevDiadocApi
         if ($receipt['sha256']!==$digest) throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
         if (isset($receipt['message'])) return $receipt;
         $externalOperation = isset($receipt['generation']) ? hash('sha256',$operation.':'.$receipt['generation']) : $operation;
-        $receipt['status'] = 'Сохранение пока не подтверждено. Для сверки выберите тот же XML';
+        $receipt['status'] = 'Сохранение пока не подтверждено. Повторите сохранение для того же УПД';
         $state['drafts'][$operation] = $receipt;
         $state['last_draft'] = $operation;
         $this->save($state);

@@ -149,4 +149,32 @@ verify($path->evaluate('string(//СвПокуп//СвЮЛУч/@ИННЮЛ)')===Y
 verify($path->evaluate('string(//СведТов/@НаимТов)')===$rentDescription
     && $path->evaluate('string(//СведТов/@ОКЕИ_Тов)')==='362','UPD uses the same rent description and unit');
 verify(str_contains($result['name'],$fixture['rent']['buyer']['edo'].'_'.$fixture['rent']['seller']['edo']),'UPD names both participants');
+$stateFile = tempnam(sys_get_temp_dir(),'yakovlev-draft-source-');
+(new ReflectionProperty($service,'file'))->setValue($service,$stateFile);
+try {
+    file_put_contents($stateFile,Support::json($run));
+    verify($service->draftUpd($run['id'],$run['revision'])===$result,'Draft uses the same bytes as the download');
+    try {
+        $service->draftUpd($run['id'],$run['revision']+1);
+        verify(false,'A stale confirmation must fail');
+    } catch (RuntimeException $error) {
+        verify($error->getCode()===409,'A stale confirmation requires a fresh decision');
+    }
+    $pending = $run+['pending'=>['operation'=>'delete','kind'=>'upd','id'=>$ids['upd']]];
+    $noUpd = $run;
+    unset($noUpd['records']['upd']);
+    foreach ([$pending,$noUpd] as $unavailable) {
+        verify(!YakovlevSandboxRun::hasRentalUpd($unavailable),'The draft action needs a completed rental UPD');
+        file_put_contents($stateFile,Support::json($unavailable));
+        try {
+            $service->draftUpd($run['id'],$run['revision']);
+            verify(false,'An unavailable UPD cannot be used for a draft');
+        } catch (RuntimeException $error) {
+            verify($error->getCode()===409,'An unavailable UPD is rejected before transport');
+        }
+    }
+} finally {
+    unlink($stateFile);
+    unlink($stateFile.'.lock');
+}
 echo "Yakovlev reference documents OK\n";
