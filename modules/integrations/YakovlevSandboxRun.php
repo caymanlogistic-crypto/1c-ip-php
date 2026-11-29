@@ -5,7 +5,7 @@ namespace Modules\Integrations;
 
 final class YakovlevSandboxRun
 {
-    public const GROUPS = ['party','invoice'];
+    public const GROUPS = ['party','invoice','sale'];
     private string $file;
 
     public function __construct(private YakovlevSandbox $client,int $actor)
@@ -27,7 +27,9 @@ final class YakovlevSandboxRun
 
     public function apply(string $group,bool $add,string $id,int $revision): array
     {
-        if (!in_array($group,self::GROUPS,true)) throw new \RuntimeException('Действие для демобазы ещё недоступно.',403);
+        if (!in_array($group,self::GROUPS,true) || ($group==='sale' && $this->client->saleSample===null)) {
+            throw new \RuntimeException('Действие для демобазы ещё недоступно.',403);
+        }
         $handle = fopen($this->file.'.lock','c');
         if (!$handle || !flock($handle,LOCK_EX)) throw new \RuntimeException('ONEC_SANDBOX_LOCK');
         try {
@@ -38,7 +40,8 @@ final class YakovlevSandboxRun
             if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
             $run['revision']++;
             try {
-                $result = $add ? $this->create($run,$group) : $this->remove($run,$group);
+                $result = $group==='sale' ? $this->changeSale($run,$add)
+                    : ($add ? $this->create($run,$group) : $this->remove($run,$group));
                 $run['results'][$group] = $result;
             } catch (\Throwable $error) {
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_STEP_FAILED';
@@ -72,6 +75,10 @@ final class YakovlevSandboxRun
                     && $this->matchesPending($pending,$row)) {
                     $result = $this->confirmCreated($run,$group,$row);
                     $status = $result['status'];
+                    unset($run['pending']);
+                } elseif (($pending['operation']==='post' || $pending['operation']==='unpost')
+                    && $row && ($row['Posted']??null)===($pending['operation']==='post')) {
+                    $result = $this->confirmCreated($run,$group,$row);
                     unset($run['pending']);
                 } elseif ($pending['operation']==='delete' && $row===null) {
                     if ($group==='contract') unset($run['contract']);
@@ -110,11 +117,59 @@ final class YakovlevSandboxRun
         if (!in_array($group,self::GROUPS,true)) return 'Действие для демобазы ещё недоступно.';
         if (isset($run['pending'])) return 'Есть запрос с неопределённым исходом. Нужна сверка записи в 1С.';
         if (!$add && $group==='party' && isset($run['contract'])) return 'Сначала удалите счёт и его учебный договор.';
+        if (!$add && $group==='invoice' && isset($run['records']['sale'])) return 'К счёту привязана реализация.';
         if (!$add && $group==='invoice' && isset($run['contract']) && !isset($run['records']['invoice'])) return null;
         if (!$add && isset($run['records'][$group]) && empty($run['records'][$group]['owned'])) {
             return 'Используется существующая карточка. Удаление недоступно.';
         }
         return YakovlevTestRun::problem($run,$group,$add);
+    }
+
+    private function changeSale(array &$run,bool $post): array
+    {
+        $draft = $run['records']['sale']??null;
+        $row = null;
+        if ($draft===null) {
+            $id = OnecMapping::guid($run['records']['invoice']['id']??null);
+            $linked = $this->client->lookup('sale',"СчетНаОплатуПокупателю_Key eq guid'$id' and DeletionMark eq false",['Ref_Key']);
+            if ($linked) throw new \RuntimeException('ONEC_SANDBOX_SALE_ALREADY_LINKED');
+
+            $invoice = $this->client->get('invoice',$id);
+            if (!$invoice || ($invoice['DeletionMark']??null)!==false
+                || ($invoice['Number']??null)!==($run['records']['invoice']['number']??null)
+                || ($invoice['Контрагент_Key']??null)!==($run['records']['party']['id']??null)
+                || ($invoice['ДоговорКонтрагента_Key']??null)!==($run['contract']['id']??null)
+                || ($invoice['Комментарий']??null)!=='Тест ERP '.$run['id']
+                || bccomp((string)($invoice['СуммаДокумента']??'0'),$run['records']['invoice']['gross'],2)!==0
+                || bccomp((string)($invoice['Товары'][0]['СуммаНДС']??'0'),$run['records']['invoice']['vat'],2)!==0) {
+                throw new \RuntimeException('ONEC_SANDBOX_SALE_INVOICE_CHANGED');
+            }
+            $sample = $this->client->get('sale',$this->client->saleSample);
+            $body = YakovlevSandboxSale::build($invoice,$sample??[],$this->client->item,Support::uuid(),date('Y-m-d'));
+            $this->createConfirmed($run,'sale',$body,YakovlevSandboxSale::MATCH,$row);
+            $draft = $this->confirmCreated($run,'sale',$row);
+            unset($run['pending']);
+            $this->save($run);
+        }
+        $id = $draft['id'];
+        $row ??= $this->client->get('sale',$id);
+        if (!$row || !YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
+            throw new \RuntimeException('ONEC_SANDBOX_SALE_CHANGED');
+        }
+        if ($row['Posted']!==$post) {
+            $run['pending'] = ['operation'=>$post?'post':'unpost','kind'=>'sale','id'=>$id];
+            $this->save($run);
+            try {
+                $this->client->setSalePosted($id,$post);
+            } catch (\RuntimeException $error) {
+                if (!str_starts_with($error->getMessage(),'ONEC_SANDBOX_NETWORK_')) throw $error;
+            }
+            $row = $this->client->get('sale',$id);
+        }
+        if (($row['Posted']??null)!==$post) throw new \RuntimeException('ONEC_SANDBOX_SALE_POSTING_READBACK');
+        $result = $this->confirmCreated($run,'sale',$row);
+        unset($run['pending']);
+        return $result;
     }
 
     private function create(array &$run,string $group): array
@@ -194,6 +249,19 @@ final class YakovlevSandboxRun
         if ($group==='contract') {
             $run['contract'] = ['id'=>$row['Ref_Key'],'description'=>$row['Description']];
             return array_replace($receipt,['status'=>'Учебный договор подтверждён. Можно создать счёт.']);
+        }
+        if ($group==='sale') {
+            if (!YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
+                throw new \RuntimeException('ONEC_SANDBOX_SALE_READBACK');
+            }
+            $status = $row['Posted']?'Проведена в демобазе':
+                (($run['records']['sale']['posted']??false)?'Проведение снято':'Создана, ожидает проведения');
+            $sale = $this->receipt($row['Ref_Key'],$run['id'],$status);
+            $sale['date'] = substr($row['Date'],0,10);
+            return $run['records']['sale'] = $sale + YakovlevTestRun::TOTALS + [
+                'owned'=>true,'posted'=>$row['Posted'],'number'=>$row['Number'],'basis'=>$row['СчетНаОплатуПокупателю_Key'],
+                'basis_number'=>$run['records']['invoice']['number'],
+            ];
         }
         if (trim($row['Number']??'')==='' || bccomp((string)($row['СуммаДокумента']??'0'),YakovlevTestRun::TOTALS['gross'],2)!==0
             || ($row['Posted']??null)!==false || bccomp((string)($row['Товары'][0]['СуммаНДС']??'0'),YakovlevTestRun::TOTALS['vat'],2)!==0) {

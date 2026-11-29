@@ -13,9 +13,15 @@ final class YakovlevSandbox
         'item'=>'Catalog_Номенклатура',
         'organization'=>'Catalog_Организации',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
+        'sale'=>'Document_РеализацияТоваровУслуг',
     ];
 
-    public function __construct(private array $profile, public readonly string $item,public readonly int $actor) {}
+    public function __construct(
+        private array $profile,
+        public readonly string $item,
+        public readonly int $actor,
+        public readonly ?string $saleSample=null
+    ) {}
 
     public static function configured(): ?self
     {
@@ -31,7 +37,8 @@ final class YakovlevSandbox
         }
         $profile = Config::profile('onec',$data['profile']);
         if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
-        return new self($profile,OnecMapping::guid($data['item']??null),$data['actor']);
+        $sale = isset($data['sale_sample']) ? OnecMapping::guid($data['sale_sample']) : null;
+        return new self($profile,OnecMapping::guid($data['item']??null),$data['actor'],$sale);
     }
 
     public function lookup(string $group,string $filter,array $fields): array
@@ -69,14 +76,26 @@ final class YakovlevSandbox
         if ($this->get($group,$id)!==null) throw new \RuntimeException('ONEC_SANDBOX_DELETE_READBACK');
     }
 
+    public function setSalePosted(string $id,bool $posted): void
+    {
+        [$status] = $this->request('POST','sale',$id,posting:$posted);
+        if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_POSTING_HTTP_'.$status);
+    }
+
     private function request(
-        string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null
+        string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null
     ): array {
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
-        if ($method!=='GET' && !in_array($group,['party','invoice','contract'],true)) {
+        $saleWrite = $group==='sale' && $method==='POST' && $this->saleSample!==null;
+        if ($method!=='GET' && !$saleWrite && !in_array($group,['party','invoice','contract'],true)) {
             throw new \InvalidArgumentException('ONEC_SANDBOX_READ_ONLY_COLLECTION');
         }
         $resource = rawurlencode($collection).($id!==null?"(guid'".OnecMapping::guid($id)."')":'');
+        if ($posting!==null) {
+            if (!$saleWrite || $id===null) throw new \InvalidArgumentException('ONEC_SANDBOX_POSTING_SCOPE');
+            $resource .= $posting ? '/Post' : '/Unpost';
+            if ($posting) $query['PostingModeOperational'] = 'false';
+        }
         $url = self::BASE.$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
         $headers = ['Accept: application/json'];
         if ($body!==null) $headers[] = 'Content-Type: application/json';
@@ -99,6 +118,7 @@ final class YakovlevSandbox
             },
         ];
         if ($body!==null) $opts[CURLOPT_POSTFIELDS] = OnecMapping::json($body);
+        if ($posting!==null) $opts[CURLOPT_POSTFIELDS] = '';
         if ($ca=Support::caFile()) $opts[CURLOPT_CAINFO] = $ca;
         curl_setopt_array($ch,$opts);
         if (!curl_exec($ch) || curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32') {
