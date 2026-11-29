@@ -140,13 +140,7 @@ final class YakovlevTestPage
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
         if ($liveRun && isset($run['pending'])) {
-            $pending = $run['pending'];
-            $checkKey = implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
-            $body .= '<section class="table-card registry-ui-card panel-section demo-stack" data-yakovlev-pending="'.Support::e($checkKey).'">'
-                .'<h2 class="section-title">Подтверждение от 1С</h2>'
-                .'<p class="registry-ui-secondary">ERP проверяет результат по записи в 1С. Повтор действия доступен после подтверждения.</p>'
-                .'<div class="demo-row"><button type="submit" name="test_action" value="reconcile" class="btn btn-secondary">Проверить статус сейчас</button></div>'
-                .'</section>';
+            $body .= self::pendingPanel($run);
         }
         $body .= '<section class="table-card registry-ui-card">'
             .'<div class="table-toolbar registry-ui-toolbar"><h2 id="yakovlev-test-results" class="section-title" tabindex="-1">Результаты тестирования</h2>'
@@ -208,6 +202,21 @@ final class YakovlevTestPage
     private static function draftOpen(array $draft): bool
     {
         return empty($draft['removed']) && (isset($draft['message']) || isset($draft['sha256']));
+    }
+
+    public static function pendingPanel(array $run): string
+    {
+        $pending=$run['pending'];
+        $checkKey=implode('/',[$run['id'],$pending['kind'],$pending['operation'],$pending['id']]);
+        $retry=YakovlevSandboxRun::canRetryUpd($run);
+        return '<section class="table-card registry-ui-card panel-section demo-stack" data-yakovlev-pending="'.Support::e($checkKey).'">'
+            .'<h2 class="section-title">Подтверждение от 1С</h2>'
+            .'<p class="registry-ui-secondary">'.($retry
+                ? 'Перед повтором ERP проверит, есть ли УПД в 1С. Если документа нет, ERP повторит создание с тем же ID.'
+                : 'ERP проверяет результат по записи в 1С. Повтор действия доступен после подтверждения.').'</p>'
+            .'<div class="demo-row">'.self::button('reconcile','Проверить статус сейчас','secondary')
+            .($retry?self::button('retry:upd','Повторить создание УПД','primary'):'').'</div>'
+            .'</section>';
     }
 
     private static function productionCommand(
@@ -313,6 +322,12 @@ final class YakovlevTestPage
             if (!$progress) return ['',false];
             $current = $liveRun->read();
             return [$current['results'][$slot]['status'],isset($current['pending'])];
+        }
+        if ($liveRun && $action==='retry:upd') {
+            $current=$liveRun->apply('upd',true,$runId,$revision,retry:true);
+            $_SESSION['yakovlev_test_notice'][$actor]='upd';
+            $status=$current['results']['upd']['status'];
+            return [self::explain($status),isset($current['pending']) || str_contains($status,' · ONEC_')];
         }
         if ($action==='cleanup' || $action==='delete:sale') {
             $saleOnly = $action==='delete:sale';
@@ -505,6 +520,12 @@ final class YakovlevTestPage
         }
         if ($code==='ONEC_SANDBOX_FOREIGN_DEPENDENCY') {
             return 'Запись осталась в 1С, потому что с ней связан другой документ.';
+        }
+        if ($code==='ONEC_SANDBOX_UPD_ALREADY_LINKED') {
+            return 'С реализацией связан другой УПД. Проверьте его в 1С.';
+        }
+        if ($code!==null && preg_match('/\AONEC_SANDBOX_CREATE_HTTP_([45]\d\d)\z/D',$code,$http)) {
+            return $summary.' 1С вернула HTTP '.$http[1].' при создании документа.';
         }
         $accessFailure = $code!==null ? YakovlevSandbox::accessFailure($code) : null;
         if ($accessFailure!==null) return $accessFailure;

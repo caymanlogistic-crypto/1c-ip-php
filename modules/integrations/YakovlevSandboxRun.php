@@ -82,7 +82,16 @@ final class YakovlevSandboxRun
         }
     }
 
-    public function apply(string $group,bool $add,string $id,int $revision): array
+    public static function canRetryUpd(array $run): bool
+    {
+        $pending=$run['pending']??[];
+        $saleId=$run['records']['sale']['id']??null;
+        return ($pending['kind']??null)==='upd' && ($pending['operation']??null)==='upd-create'
+            && isset($pending['id'],$run['reference']) && !isset($run['records']['upd'])
+            && $saleId!==null && ($run['upd_intent']??null)===$saleId;
+    }
+
+    public function apply(string $group,bool $add,string $id,int $revision,bool $retry=false): array
     {
         if (!in_array($group,self::GROUPS,true) || (in_array($group,['sale','upd'],true) && $this->client->saleSample===null)) {
             throw new \RuntimeException('Действие для демобазы ещё недоступно.',403);
@@ -94,7 +103,13 @@ final class YakovlevSandboxRun
             if ($id!==$run['id'] || $revision!==$run['revision']) {
                 throw new \RuntimeException('Состояние прогона изменилось. Обновите страницу.',409);
             }
-            if ($reason=self::problem($run,$group,$add)) throw new \RuntimeException($reason,409);
+            if ($retry) {
+                if ($group!=='upd' || !$add || $this->client->reference===null || !self::canRetryUpd($run))
+                    throw new \RuntimeException('Повтор создания УПД для этого прогона недоступен.',409);
+                $retryId=OnecMapping::guid($run['pending']['id']);
+            } elseif ($reason=self::problem($run,$group,$add)) {
+                throw new \RuntimeException($reason,409);
+            }
             if ($group==='upd' && $add && isset($run['reference']['rent']) && !isset($run['upd_intent'])) {
                 $rent = &$run['reference']['rent'];
                 $configured = $this->client->reference['rent']??[];
@@ -117,13 +132,14 @@ final class YakovlevSandboxRun
                 if (!$detachParty) $this->client->checkAccess();
                 $result = match ($group) {
                     'sale' => $this->changeSale($run,$add),
-                    'upd' => $this->issueUpd($run),
+                    'upd' => $this->issueUpd($run,$retryId??null),
                     default => $add ? $this->create($run,$group) : $this->remove($run,$group),
                 };
                 $run['results'][$group] = $result;
             } catch (\Throwable $error) {
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_STEP_FAILED';
                 $attempt = $run['pending']??null;
+                if (($attempt['kind']??null)==='upd') $run['pending']['failure_code']=$code;
                 $run['results'][$group] = $this->receipt($attempt['id']??'—',$run['id'],isset($run['pending'])
                     ? self::UNCONFIRMED.' · '.$code : 'Ошибка проверки · '.$code);
                 if ($attempt) $this->confirmUnknown($run);
@@ -265,13 +281,16 @@ final class YakovlevSandboxRun
         return array_replace($record,['status'=>'Удалена из демобазы','posted'=>false]);
     }
 
-    private function issueUpd(array &$run): array
+    private function issueUpd(array &$run,?string $retryId=null): array
     {
         $sale = $this->verifiedSale($run);
         if (!$sale['Posted']) throw new \RuntimeException('ONEC_SANDBOX_UPD_REQUIRES_POSTED_SALE');
         $links = $this->issuedFor($run,$sale['Ref_Key']);
         $ownedIntent = ($run['upd_intent']??null)===$sale['Ref_Key'];
-        if ($ownedIntent && isset($run['reference'])) return $this->issueReference($run,$sale,$links);
+        if ($retryId!==null && (!$ownedIntent || ($sale['ЭтоУниверсальныйДокумент']??null)!==true)) {
+            throw new \RuntimeException('ONEC_SANDBOX_UPD_CHANGED');
+        }
+        if ($ownedIntent && isset($run['reference'])) return $this->issueReference($run,$sale,$links,$retryId);
         if ($links && $ownedIntent) {
             $result = $this->confirmIssued($run,$links);
             unset($run['pending']);
@@ -296,15 +315,19 @@ final class YakovlevSandboxRun
         return $result;
     }
 
-    private function issueReference(array &$run,array $sale,array $links): array
+    private function issueReference(array &$run,array $sale,array $links,?string $retryId=null): array
     {
         if (count($links)>1) throw new \RuntimeException('ONEC_SANDBOX_UPD_LINK_NOT_UNIQUE');
         $linked = $links[0]??null;
+        if ($retryId!==null) {
+            if ($linked && $linked['Ref_Key']!==$retryId) throw new \RuntimeException('ONEC_SANDBOX_UPD_ALREADY_LINKED');
+            $linked=$this->client->get('upd',$retryId) ?? $linked;
+        }
         if (isset($run['upd_draft']) && (!$linked || $linked['Ref_Key']!==$run['upd_draft'])) {
             throw new \RuntimeException('ONEC_SANDBOX_UPD_CHANGED');
         }
         if (!$linked) {
-            $key = Support::uuid();
+            $key = $retryId ?? Support::uuid();
             $body = YakovlevSandboxUpd::body($sale,$run['records']['invoice'],$key);
             if ($this->client->get('upd',$key)!==null) throw new \RuntimeException('ONEC_SANDBOX_ID_EXISTS');
             $run['pending'] = ['operation'=>'upd-create','kind'=>'upd','id'=>$key];
@@ -537,6 +560,7 @@ final class YakovlevSandboxRun
                 ?? ($error->getMessage()===YakovlevSandbox::NETWORK_TIMEOUT ? YakovlevSandbox::TIMEOUT_MESSAGE : self::UNCONFIRMED);
         }
         if (!isset($result)) {
+            if (isset($pending['failure_code'])) $status.=' · '.$pending['failure_code'];
             $receipt = $this->receipt($pending['id'],$run['id'],$status);
             $result = array_replace($record??[],$receipt);
         }
