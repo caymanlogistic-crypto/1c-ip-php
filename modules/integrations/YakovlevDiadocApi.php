@@ -15,12 +15,13 @@ final class YakovlevDiadocApi
     public const SELLER_BOX = 'cab10074-32a5-404b-8805-593b0081513c';
     public const BUYER_EDO = '2BM-5406854242-540601001-202605201042487471553';
     public const XML_LIMIT = 1048576;
+    private const PRODUCTION_JOURNAL = '/private/integrations/yakovlev-diadoc-production-planex.json';
     private const API = 'https://diadoc-api.kontur.ru';
     private const IDENTITY = 'https://identity.kontur.ru/connect/token';
     private string $accessToken;
     private ?YakovlevTestProgress $progress = null;
 
-    private function __construct(private array $profile, private readonly string $journal, private readonly Closure $exchange) {}
+    private function __construct(private array $profile, private readonly string $journal, private readonly Closure $exchange, private readonly bool $draftOnly=false) {}
 
     public static function local(?Closure $exchange=null, ?string $journal=null, ?array $profile=null): ?self
     {
@@ -31,14 +32,16 @@ final class YakovlevDiadocApi
 
     public static function workingSite(YakovlevSandbox $sandbox,int $actor): ?self
     {
-        return getenv('APP_STAND')==='ui' && $sandbox->actor===$actor ? self::configured() : null;
+        if (getenv('APP_STAND')!=='ui' || $sandbox->actor!==$actor) return null;
+        if (!$sandbox->production) return self::configured();
+        return self::configured(journal:APP_ROOT.self::PRODUCTION_JOURNAL,draftOnly:true);
     }
 
-    private static function configured(?array $profile=null,?string $journal=null,?Closure $exchange=null): ?self
+    private static function configured(?array $profile=null,?string $journal=null,?Closure $exchange=null,bool $draftOnly=false): ?self
     {
         $profile ??= Config::profile('diadoc',self::PROFILE);
         if (!self::acceptsProfile($profile)) return null;
-        return new self($profile,$journal??APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json',$exchange??self::http(...));
+        return new self($profile,$journal??APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json',$exchange??self::http(...),$draftOnly);
     }
 
     public static function acceptsProfile(array $profile): bool
@@ -54,9 +57,19 @@ final class YakovlevDiadocApi
 
     public function receipts(): array
     {
-        if (!is_file($this->journal)) return [];
-        if (is_link($this->journal)) throw new RuntimeException('DIADOC_LOCAL_STATE');
-        $state = json_decode(file_get_contents($this->journal),true,12,JSON_THROW_ON_ERROR);
+        return self::readJournal($this->journal);
+    }
+
+    public static function productionReceipts(): array
+    {
+        return self::readJournal(APP_ROOT.self::PRODUCTION_JOURNAL);
+    }
+
+    private static function readJournal(string $path): array
+    {
+        if (is_link($path)) throw new RuntimeException('DIADOC_LOCAL_STATE');
+        if (!is_file($path)) return [];
+        $state = json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
         if (!is_array($state)) throw new RuntimeException('DIADOC_LOCAL_STATE');
         return $state;
     }
@@ -64,7 +77,11 @@ final class YakovlevDiadocApi
     public function apply(string $action,?string $xml=null,?string $selection=null): array
     {
         if (!in_array($action,['invite','status','draft','revoke','remove-draft'],true)) throw new RuntimeException('DIADOC_LOCAL_ACTION');
-        $lock = fopen($this->journal.'.lock','c');
+        if ($this->draftOnly && !in_array($action,['draft','remove-draft'],true)) {
+            throw new RuntimeException('Для боевого учебного прогона доступны только действия с черновиком.',403);
+        }
+        $lockPath = $this->draftOnly ? APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json' : $this->journal;
+        $lock = fopen($lockPath.'.lock','c');
         if (!$lock) throw new RuntimeException('DIADOC_LOCAL_STATE');
         try {
             if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
@@ -262,7 +279,7 @@ final class YakovlevDiadocApi
         if (!str_starts_with($document['file'],'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$from['edo'].'_')) {
             throw new RuntimeException('DIADOC_LOCAL_XML_BOXES');
         }
-        $operation = hash('sha256',implode('|',[$from['box'],$buyer['box'],$document['number'],$document['date']]));
+        $operation = hash('sha256',implode('|',[$from['box'],$buyer['box'],$document['number'],$document['date']]).($this->draftOnly?'|production-planex':''));
         $digest = hash('sha256',$xml);
         $previous = $state['drafts'][$operation]??[];
         if (!empty($previous['removed'])) $previous = ['generation'=>($previous['generation']??0)+1];
