@@ -28,21 +28,25 @@ final class UpdCard
                 UpdAmountDecision::REOPEN=>UpdAmountDecision::REOPEN,
                 default=>UpdRegister::SAVE,
             };
+            $fetch=($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch';
             unset($input['flag'],$input['action']);
             try {
                 $result=Service::command($action,$input);
-                if ($action===UpdAmountDecision::REOPEN) $filter='figures';
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
-                if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
+                if ($fetch) {
                     http_response_code($error->getCode());
                     return RentalUI::alert($error->getMessage(),'','error');
                 }
                 $result=['message'=>$error->getMessage()];
             }
             $_SESSION['rental_notice']=$result['message'];
-            if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')!=='ERP-Fetch') Http::redirect(self::route($month,filter:$filter));
+            if (!$fetch) Http::redirect(self::route($month,filter:$filter));
             header('X-Rental-Completion-URL: '.self::route($month,filter:$filter));
+            if ($action!==UpdRegister::SAVE && ($_SERVER['HTTP_X_RENTAL_COMPLETION_FRAGMENT'] ?? '')==='1') {
+                header('X-Rental-Completion-Fragment: 1');
+                return self::listing($month,$filter,fragment:true);
+            }
             return '';
         }
         $month=UpdRegister::month($_GET['month'] ?? date('Y-m'));
@@ -67,7 +71,7 @@ final class UpdCard
         return is_string($value) && isset(self::FILTERS[$value]) ? $value : 'all';
     }
 
-    private static function listing(string $month,string $filter,bool $prepare=false): string
+    private static function listing(string $month,string $filter,bool $prepare=false,bool $fragment=false): string
     {
         $db=DB::pdo();
         $ready=[];
@@ -208,7 +212,7 @@ final class UpdCard
         $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list>'.$toolbar.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
-        return View::page($title,$body,DocumentSchedulePage::MENU_KEY);
+        return $fragment ? View::workspaceFragment($body) : View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
 
     private static function totalsMarkup(array $totals,string $filter): string

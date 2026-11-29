@@ -286,12 +286,34 @@ try {
         $_SESSION=$accountant;
     }
     $reopenKey=bin2hex(random_bytes(16));
-    $reopen($reopenKey);
+    $postDecision=static function(string $flag,array $input) use ($month,$invoice): string {
+        $server=$_SERVER;
+        $post=$_POST;
+        try {
+            $_SERVER['REQUEST_METHOD']='POST';
+            $_SERVER['HTTP_X_REQUESTED_WITH']='ERP-Fetch';
+            $_SERVER['HTTP_X_RENTAL_COMPLETION_FRAGMENT']='1';
+            $_POST=['month'=>$month,'id'=>$invoice]+$input+['flag'=>$flag,'_csrf'=>\App\Http::csrf()];
+            return UpdCard::page();
+        } finally {
+            $_SERVER=$server;
+            $_POST=$post;
+        }
+    };
+    $fragment=$postDecision('review',['action'=>UpdAmountDecision::REOPEN,'context'=>'amount',
+        'token'=>UpdAmountDecision::reopenToken($amountDecision),'command_key'=>$reopenKey]);
+    $expect(str_starts_with($fragment,'<main id="workspace">') && str_contains($fragment,'data-upd-totals="review">')
+        && str_contains($fragment,'&amp;id='.$invoice.'&amp;flag=review&amp;view=amount'),
+        'Reopen returns the refreshed current review tab in the same response.');
     $reopen($reopenKey);
     $expect($current($compare())===[] && $compare()===$comparison,'Reopening removes the decision from current reconciliation only.');
     $audit->execute([UpdAmountDecision::REOPEN,$contract]);
     $expect((int)$audit->fetchColumn()===1,'Reopening has one audit record after a retry.');
-    $decide('onec',$token,bin2hex(random_bytes(16)));
+    $fragment=$postDecision('figures',['action'=>UpdAmountDecision::SAVE,'source'=>'onec',
+        'token'=>$token,'command_key'=>bin2hex(random_bytes(16))]);
+    $expect(str_starts_with($fragment,'<main id="workspace">') && str_contains($fragment,'data-upd-totals="figures">')
+        && str_contains($fragment,'Сумма принята'),
+        'Accepting the amount updates the current discrepancies tab in the same response.');
     try {
         $reopen(bin2hex(random_bytes(16)));
         throw new LogicException('The previous form reopened a newly saved decision.');
