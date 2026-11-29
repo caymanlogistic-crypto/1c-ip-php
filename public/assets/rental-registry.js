@@ -136,11 +136,15 @@
     let visible = 0;
     const empty = tbody.querySelector('[data-registry-empty]');
     for (const row of rows) {
-      row.hidden = flag!=='all' && row.dataset.updGroup!==flag;
+      const group = row.dataset.updGroup;
+      row.hidden = flag!=='all' && group!==flag && !(flag==='review' && group==='resolved');
       if (!row.hidden) visible++;
       tbody.insertBefore(row,empty);
     }
     empty.hidden = visible!==0;
+    for (const summary of list.querySelectorAll('[data-upd-totals]')) {
+      summary.hidden = summary.dataset.updTotals!==flag;
+    }
     for (const link of list.querySelectorAll('a[data-rental-open]')) {
       const url = localURL(link.href);
       if (url.pathname!=='/rental/upd') continue;

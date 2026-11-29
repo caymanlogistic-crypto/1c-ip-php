@@ -136,7 +136,7 @@ final class PagePolicy {
         if(str_starts_with($action,'workspace.'))return 'core.zero-point';
         if (in_array($action, ['operation.retry', 'operation.manual', \Modules\Rental\StaffHandoff::PACKET], true))return 'rental.operations';
         if (str_starts_with($action, 'payment.'))return 'rental.invoices';
-        if (in_array($action,[\Modules\Rental\UpdRegister::SAVE,\Modules\Rental\UpdAmountDecision::SAVE],true))return 'rental.invoice-list';
+        if (in_array($action,[\Modules\Rental\UpdRegister::SAVE,\Modules\Rental\UpdAmountDecision::SAVE,\Modules\Rental\UpdAmountDecision::REOPEN],true))return 'rental.invoice-list';
         if (str_starts_with($action, 'invoice.'))return 'rental.invoice-list';
         if (str_starts_with($action, 'party.'))return 'rental.parties';
         if (str_starts_with($action, 'organization.'))return 'rental.organization';

@@ -59,6 +59,15 @@ table.registry-ui-data[data-column-profile="rental-issue-schedule"] td:last-chil
 .registry-ui-review-terms .registry-ui-data[data-column-profile="rental-upd-drafts"] col:nth-child(3){width:20%}
 .registry-ui-review-terms .registry-ui-data[data-column-profile="rental-upd-drafts"] col:last-child{width:25%}
 .registry-ui-review-terms .registry-ui-data[data-column-profile="rental-upd-drafts"] .registry-ui-checkbox{white-space:normal}
+.registry-ui-toolbar-summary[data-upd-totals]{gap:6px 16px}
+.registry-ui-toolbar-summary[data-upd-totals][hidden]{display:none}
+.registry-ui-toolbar-summary[data-upd-totals] span{white-space:nowrap}
+@media(max-width:1100px){
+  .registry-ui-toolbar-summary[data-upd-toolbar-with-draft]{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px}
+  [data-upd-toolbar-with-draft]>[data-upd-totals]{grid-area:2 / 1 / auto / -1}
+  [data-upd-toolbar-with-draft]>.toolbar-right{grid-area:1 / 2;width:auto;margin-left:0}
+  [data-upd-toolbar-with-draft]>.inline-actions .btn{display:inline-flex;align-items:center;min-height:30px;height:auto;white-space:normal;text-align:center}
+}
 .registry-ui-card table.registry-ui-data[data-column-profile="rental-amount-comparison"]{min-width:852px}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(1){width:auto}
 table.registry-ui-data[data-column-profile="rental-amount-comparison"] col:nth-child(2){width:90px}

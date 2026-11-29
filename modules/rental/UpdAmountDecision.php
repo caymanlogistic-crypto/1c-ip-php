@@ -10,6 +10,7 @@ use RuntimeException;
 final class UpdAmountDecision
 {
     public const SAVE='upd.resolve-amount';
+    public const REOPEN='upd.reopen-discrepancy';
     public const SOURCES=['erp'=>'ERP','onec'=>'1С'];
     public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД'];
     private const NS='rental_upd_amount_decision';
@@ -126,13 +127,59 @@ final class UpdAmountDecision
         $record=['token'=>$token,'source'=>$source,'amount'=>$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'],
             'erp'=>$check['calculated'],'onec'=>$check['billed'],'received'=>$check['received'],
             'invoice_id'=>$id,'contract_id'=>(int)$invoice['contract_id'],'month'=>$month,'actor_id'=>(int)$actor['id'],
-            'actor_role'=>$actor['role'],
+            'actor_role'=>$actor['role'],'decision_key'=>$input['command_key'],
             'created_at'=>(new \DateTimeImmutable())->format(DATE_ATOM)];
         $json=Importer::json($record);
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
             ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([$namespace,$key,$json,$json]);
         Audit::record(self::SAVE,'contract',$record['contract_id'],$previous ?: null,$record);
         return compact('message');
+    }
+
+    public static function reopenToken(array ...$decisions): ?string
+    {
+        $current=array_filter($decisions);
+        return $current ? hash('sha256',Importer::canonicalJson($current)) : null;
+    }
+
+    public static function reopen(PDO $db,array $actor,array $input): array
+    {
+        $month=UpdRegister::month($input['month'] ?? null);
+        $id=filter_var($input['id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        $context=$input['context'] ?? null;
+        $submitted=$input['token'] ?? null;
+        if (!$id || !in_array($context,['basis','amount'],true) || !is_string($submitted))
+            throw new RuntimeException('Откройте решение заново.',422);
+
+        $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
+        $amounts=[];
+        $archived=UpdOnecCheck::load($db,$month)[$id] ?? null;
+        $row=UpdRegister::row($db,$invoice,$month,$amounts,$archived['party_type'] ?? null);
+        if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён')
+            throw new RuntimeException('По этому счёту решение уже нельзя вернуть на сверку.',409);
+
+        if ($context==='basis') {
+            $check=$archived ?? UpdOnecCheck::compare(UpdReconciliation::amounts($db,$invoice,$row,$month,$amounts)['charge'],null,null);
+            $decisions=[self::BASIS_NS=>self::basisDecision($db,$invoice,$month,self::basisToken($invoice,$row,$check))];
+            $key=$id.':'.$month;
+        } else {
+            $check=$archived ?? UpdOnecCheck::compare(null,null,null);
+            $decisions=[self::NS=>self::current($db,$invoice,$month,$check),
+                self::PAYMENT_NS=>self::current($db,$invoice,$month,$check,payment:true)];
+            $key=self::key($invoice,$month);
+        }
+        $token=self::reopenToken(...array_values($decisions));
+        if ($token===null || !hash_equals($token,$submitted))
+            throw new RuntimeException('Решение изменилось. Откройте его заново.',409);
+
+        $disable=$db->prepare('UPDATE rental_facts SET operative=0 WHERE namespace=? AND source_key=? AND operative=1');
+        foreach (array_filter($decisions) as $namespace=>$decision) {
+            $disable->execute([$namespace,$key]);
+            Audit::record(self::REOPEN,'contract',(int)$invoice['contract_id'],$decision,[
+                'namespace'=>$namespace,'month'=>$month,'invoice_id'=>$id,'actor_id'=>(int)$actor['id'],
+            ]);
+        }
+        return ['message'=>'Решение отменено. Строка возвращена в расхождения.'];
     }
 
     private static function key(array $invoice,string $month): string

@@ -247,7 +247,7 @@
 <script defer src="/assets/source-registry-components.js"></script>
 <section id="amount-comparison" class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll">
 <section class="panel-section"><h2 class="section-title">Сравнение трёх сумм</h2><p class="registry-ui-secondary">Реестр занимает ширину рабочей области. Три суммы стоят рядом и выровнены вправо. На широком экране реквизиты счёта вынесены в отдельную колонку. Номер договора и статус находятся в отдельных колонках. На узком они остаются под суммой, прокручивается только таблица.</p></section>
-<div class="table-toolbar registry-ui-toolbar"><div class="toolbar-right"><a class="btn btn-secondary registry-ui-return-link" href="#document-schedule">Вернуться к графику</a></div></div><div class="table-scroll" data-registry-scroll-x="true"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-amount-comparison">
+<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"><div class="registry-ui-toolbar-summary" data-upd-totals="all"><span>Счетов <b>3</b></span><span title="Полные суммы счетов ERP">Сумма счетов <b>140&nbsp;729,99&nbsp;₽</b></span><span title="Подтверждённые УПД в 1С">Выставлено УПД <b>0</b></span><span>Сумма УПД <b>0,00&nbsp;₽</b></span></div><div class="toolbar-right"><a class="btn btn-secondary registry-ui-return-link" href="#document-schedule">Вернуться к графику</a></div></div></div><div class="table-scroll" data-registry-scroll-x="true"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-amount-comparison">
 <colgroup><col class="registry-column-text"><col class="registry-column-text"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-money"><col class="registry-column-text"><col class="registry-column-text"><col class="registry-column-text"></colgroup>
 <thead><tr><th scope="col">Арендатор</th><th scope="col">№ договора</th><th scope="col" class="registry-ui-number">Расчёт ERP</th><th scope="col" class="registry-ui-number">Выставлено в 1С</th><th scope="col" class="registry-ui-number">Получено в 1С</th><th scope="col">Счёт 1С</th><th scope="col">Статус</th><th scope="col">Действия</th></tr></thead>
 <tbody>
@@ -259,7 +259,17 @@
 <section class="panel-section"><h2 class="section-title">Решение по УПД</h2><div class="demo-row">
 <button class="btn btn-secondary" type="button" data-open-upd-amount>Разобрать расхождение</button>
 <button class="btn btn-secondary" type="button" data-open-upd-payment>Разобрать отсутствие оплаты</button>
-<button class="btn btn-secondary" type="button" data-open-upd-basis>Показать основание УПД</button></div></section></section>
+<button class="btn btn-secondary" type="button" data-open-upd-basis>Показать основание УПД</button>
+<button class="btn btn-secondary" type="button" data-open-upd-reopen>Решение</button></div></section></section>
+<dialog class="modal registry-ui-modal registry-ui-modal--probe demo-dialog" id="upd-reopen-example" aria-labelledby="upd-reopen-title">
+<form class="registry-ui-modal-form" method="dialog">
+<div class="modal-head"><h2 class="modal-title" id="upd-reopen-title">Решение по УПД</h2><button class="modal-close" type="submit" aria-label="Закрыть">×</button></div>
+<div class="modal-body"><div class="registry-ui-modal-grid"><div class="registry-ui-form-sections registry-ui-form-sections--compact">
+<section class="registry-ui-form-section registry-ui-review-section"><div class="registry-ui-form-section-heading"><h3 class="modal-title">Принятая сумма</h3></div><div class="demo-value-pair"><span class="registry-ui-secondary">Источник</span><span class="registry-ui-modal-text">1С</span><span class="registry-ui-secondary">Сумма</span><span class="registry-ui-modal-text">44&nbsp;279,99&nbsp;₽</span></div></section>
+<p class="registry-ui-modal-help">Возврат отменит принятое решение. Вопрос можно будет разобрать заново.</p>
+</div></div></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-secondary">Отмена</button><button class="btn btn-danger">Вернуть в расхождения</button></div></div>
+</form></dialog>
 <dialog class="modal registry-ui-modal registry-ui-modal--probe demo-dialog" id="upd-amount-example" aria-labelledby="upd-amount-title">
 <form class="registry-ui-modal-form" method="dialog">
 <div class="modal-head"><h2 class="modal-title" id="upd-amount-title">Расхождение по УПД</h2><button class="modal-close" type="submit" formnovalidate aria-label="Закрыть">×</button></div>
@@ -323,7 +333,7 @@
 </form></dialog>
 <section id="upd-draft-example" class="table-card registry-ui-card">
 <section class="panel-section"><h2 class="section-title">Сохранение УПД в черновики</h2></section>
-<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"><div class="inline-actions"><button type="button" class="btn btn-success-solid" data-open-upd-draft>Выставить УПД и сохранить в черновики</button></div><div class="toolbar-right"><a class="btn btn-secondary registry-ui-return-link" href="#document-schedule">Вернуться к графику</a></div></div></div>
+<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary" data-upd-toolbar-with-draft><div class="inline-actions"><button type="button" class="btn btn-success-solid" data-open-upd-draft>Выставить УПД и сохранить в черновики</button></div><div class="registry-ui-toolbar-summary" data-upd-totals="all"><span>Счетов <b>2</b></span><span>Сумма счетов <b>42&nbsp;650,00&nbsp;₽</b></span><span>Выставлено УПД <b>0</b></span><span>Сумма УПД <b>0,00&nbsp;₽</b></span></div><div class="toolbar-right"><a class="btn btn-secondary registry-ui-return-link" href="#document-schedule">Вернуться к графику</a></div></div></div>
 </section>
 <dialog class="modal demo-dialog registry-ui-modal registry-ui-modal--reading" id="upd-draft-dialog" aria-labelledby="upd-draft-title">
 <div class="registry-ui-modal-form">

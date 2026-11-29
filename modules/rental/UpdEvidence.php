@@ -36,7 +36,7 @@ final class UpdEvidence
         $identity=$sourceId ? 'id=?' : 'source_key=? AND collection=?';
         $q=$db->prepare("SELECT id,number,record_date,amount FROM aux_source_records
             WHERE $identity AND kind='invoice' AND present=1 AND deleted=0 AND folder=0");
-        $q->execute($sourceId ? [$sourceId] : [$key,\Modules\Integrations\OnecMapping::COLLECTIONS['invoice']]);
+        $q->execute($sourceId ? [$sourceId] : [$key,\Modules\Integrations\OnecMapping::COLLECTIONS['customer_invoice']]);
         $source=$q->fetch();
         if (!$source) return ['question'=>'Нужна сохранённая проверка уже выставленных УПД в 1С по этому счёту.'];
         if ($source['number']!==$invoice['number'] || substr((string)$source['record_date'],0,10)!==$invoice['issued']
