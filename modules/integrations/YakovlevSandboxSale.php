@@ -77,6 +77,7 @@ final class YakovlevSandboxSale
                 && bccomp((string)($line['Сумма']??'0'),$invoice['gross']??'0',2)===0
                 && bccomp((string)($line['СуммаНДС']??'0'),$invoice['vat']??'0',2)===0;
         return trim($row['Number']??'')!=='' && is_bool($row['Posted']??null)
+            && (!isset($run['reference']['rent']) || substr($row['Date']??'',0,10)===(new \DateTimeImmutable($run['reference']['rent']['period']))->format('Y-m-t'))
             && ($row['DeletionMark']??null)===false && ($row['ВидОперации']??null)==='Услуги'
             && ($row['Организация_Key']??null)===OnecMapping::ORGANIZATION
             && ($row['СчетНаОплатуПокупателю_Key']??null)===($invoice['id']??null)

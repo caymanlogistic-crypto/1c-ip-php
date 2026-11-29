@@ -108,4 +108,45 @@ verify($path->evaluate('string(//ОснПер/@РеквНомерДок)')===$da
 verify($path->evaluate('string(//СведТов[2]/@КолТов)')==='1.01','Keep XML quantity rounding separate from amounts');
 verify($path->evaluate('string(//СведТов[2]/@СтТовБезНДС)')==='100.55','XML retains saved net amount at rounded display quantity');
 verify($path->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')===$totals['gross'],'XML retains saved total');
+
+$fixture = [
+    'contract_number'=>'Т-АРЕНДА-301','contract_date'=>'2026-10-01',
+    'rent'=>[
+        'office'=>'405','period'=>'2026-10-01','gross'=>'500000.00','item_code'=>'АРЕНДА-1',
+        'invoice_header'=>Support::uuid(),
+        'seller'=>['name'=>'ИП Яковлев Андрей Анатольевич','inn'=>'390613939405','address'=>'Адрес образца',
+            'surname'=>'Яковлев','given'=>'Андрей','patronymic'=>'Анатольевич','ogrnip'=>'319774600645470',
+            'registration'=>'08.11.2019','edo'=>'2BM-390613939405-20201115011142246842400000000',
+            'bank'=>['name'=>'Банк образца','bik'=>'999999999','account'=>str_repeat('1',20),'correspondent'=>str_repeat('2',20)]],
+        'buyer'=>YakovlevTestRun::PARTY+['address'=>'Адрес покупателя','edo'=>'2BM-5406854242-540601001-202010200000000000001'],
+    ],
+];
+$fixtureFile = tempnam(sys_get_temp_dir(),'yakovlev-office-rent-');
+try {
+    file_put_contents($fixtureFile,Support::json($fixture));
+    $reference = YakovlevRentalExample::load($fixtureFile);
+} finally {
+    unlink($fixtureFile);
+}
+$line = $reference['lines'][0];
+verify(count($reference['lines'])===1 && $line['unit']==='362' && $line['price']==='476190.48',
+    'Fixed office rent is one month with the agreed VAT-inclusive total');
+$rentDescription = str_replace('{договор}',YakovlevRentalExample::contractCaption($reference),$line['description']);
+verify(str_contains($rentDescription,'Аренда офиса №405') && str_contains($rentDescription,'за октябрь 2026 г.'),
+    'Rent refers to the premises, agreement and billing period');
+$rentTotals = ['net'=>'476190.48','vat'=>'23809.52','gross'=>'500000.00'];
+$run['reference'] = $reference;
+$run['records']['invoice']['lines'] = [[
+    'description'=>$rentDescription,'unit'=>'362','quantity'=>'1.000','price'=>$line['price'],'net'=>$rentTotals['net'],'tax'=>$rentTotals['vat'],
+]];
+$run['records']['upd'] = array_replace($run['records']['upd'],$rentTotals,['date'=>'2026-10-31']);
+$result = YakovlevReferenceDocuments::upd($run);
+verify($doc->loadXML($result['xml'],LIBXML_NONET),'Rental UPD parses');
+if (isset($argv[1])) verify($doc->schemaValidate($argv[1]),'Rental UPD passes seller XSD');
+$path = new DOMXPath($doc);
+verify($path->evaluate('string(//СвПрод//СвИП/@ИННФЛ)')==='390613939405','UPD uses the supplier from the rent case');
+verify($path->evaluate('string(//СвПокуп//СвЮЛУч/@ИННЮЛ)')===YakovlevTestRun::PARTY['inn'],'UPD uses the confirmed buyer');
+verify($path->evaluate('string(//СведТов/@НаимТов)')===$rentDescription
+    && $path->evaluate('string(//СведТов/@ОКЕИ_Тов)')==='362','UPD uses the same rent description and unit');
+verify(str_contains($result['name'],$fixture['rent']['buyer']['edo'].'_'.$fixture['rent']['seller']['edo']),'UPD names both participants');
 echo "Yakovlev reference documents OK\n";

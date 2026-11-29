@@ -11,7 +11,8 @@ final class YakovlevSandboxRun
 
     public function __construct(private YakovlevSandbox $client,int $actor)
     {
-        $this->file = APP_ROOT.'/private/integrations/yakovlev-sandbox-'.$actor.'.json';
+        $suffix = isset($client->reference['rent']) ? '-rent' : '';
+        $this->file = APP_ROOT.'/private/integrations/yakovlev-sandbox-'.$actor.$suffix.'.json';
     }
 
     public function read(): array
@@ -542,7 +543,9 @@ final class YakovlevSandboxRun
                 throw new \RuntimeException('ONEC_SANDBOX_SALE_INVOICE_CHANGED');
             }
             $sample = $this->client->get('sale',$this->client->saleSample);
-            $body = YakovlevSandboxSale::build($invoice,$sample??[],$this->client->item,Support::uuid(),date('Y-m-d'),isset($run['reference']));
+            $period = $run['reference']['rent']['period']??null;
+            $saleDate = $period ? (new \DateTimeImmutable($period))->format('Y-m-t') : date('Y-m-d');
+            $body = YakovlevSandboxSale::build($invoice,$sample??[],$this->client->item,Support::uuid(),$saleDate,isset($run['reference']));
             $this->createConfirmed($run,'sale',$body,YakovlevSandboxSale::MATCH,$row);
             $draft = $this->confirmCreated($run,'sale',$row);
             unset($run['pending']);
@@ -625,6 +628,10 @@ final class YakovlevSandboxRun
                     $body['Дата'] = $reference['contract_date'].'T00:00:00';
                     $match[] = 'Номер';
                     $match[] = 'Дата';
+                    if (isset($reference['rent'])) {
+                        $body['Комментарий'] = YakovlevRentalExample::rentTerms($reference['rent']);
+                        $match[] = 'Комментарий';
+                    }
                 }
                 $this->createConfirmed($run,$group,$body,$match,$row);
             } else {
@@ -648,10 +655,20 @@ final class YakovlevSandboxRun
                 $body = OnecMapping::build('customer_invoice',[
                     'organization'=>$this->reference('organization',$org),'counterparty'=>$this->reference('counterparty',$party),
                     'contract'=>$this->reference('contract',$contract)+['organization_key'=>$org['Ref_Key'],'counterparty_key'=>$party['Ref_Key']],
-                    'currency'=>$this->reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>$reference===null,
+                    'currency'=>$this->reference('currency',$currency),
+                    'date'=>$reference['rent']['period']??date('Y-m-d'),'prices_include_vat'=>$reference===null,
                     'comment'=>'Тест ERP '.$run['id'],'lines'=>$lines,
                 ],Support::uuid(),OnecMapping::profile([$currency['Ref_Key']=>['rate'=>'1','multiplicity'=>'1']]));
-                $this->createConfirmed($run,$group,$body,['Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','Комментарий'],$row);
+                $match = ['Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','Комментарий'];
+                if (isset($reference['rent'])) {
+                    $header = $this->client->get('invoice_header',$reference['rent']['invoice_header']);
+                    if (!$header || ($header['DeletionMark']??null)!==false) {
+                        throw new \RuntimeException('ONEC_SANDBOX_RENT_INVOICE_HEADER');
+                    }
+                    $body['ЗаголовокСчета_Key'] = $header['Ref_Key'];
+                    $match[] = 'ЗаголовокСчета_Key';
+                }
+                $this->createConfirmed($run,$group,$body,$match,$row);
             }
         }
         $record = $this->confirmCreated($run,$group,$row);
@@ -699,7 +716,8 @@ final class YakovlevSandboxRun
                 $receipt['date'] = substr($row['Дата'],0,10);
                 $receipt['number'] = $row['Номер'];
             }
-            return $run['contract'] = $receipt + ['description'=>$row['Description'],'basis'=>$row['Owner_Key'],'owned'=>true];
+            return $run['contract'] = $receipt + ['description'=>$row['Description'],'basis'=>$row['Owner_Key'],'owned'=>true]
+                + (isset($run['reference']['rent']) ? ['terms'=>$row['Комментарий']] : []);
         }
         if ($group==='sale') {
             if (!YakovlevSandboxSale::verified($run,$row,$this->client->item)) {
@@ -716,6 +734,7 @@ final class YakovlevSandboxRun
         }
         if (isset($run['reference'])) {
             $data = $run['reference'];
+            $rent = $data['rent']??null;
             $rows = $row['Товары']??[];
             if (trim($row['Number']??'')==='' || count($rows)!==count($data['lines'])
                 || ($row['СуммаВключаетНДС']??null)!==false || !is_bool($row['Posted']??null)
@@ -723,6 +742,8 @@ final class YakovlevSandboxRun
                 || ($row['Контрагент_Key']??null)!==($run['records']['party']['id']??null)
                 || ($row['ДоговорКонтрагента_Key']??null)!==($run['contract']['id']??null)
                 || (isset($run['records']['invoice']) && $row['Number']!==$run['records']['invoice']['number'])
+                || ($rent && (substr($row['Date']??'',0,10)!==$rent['period']
+                    || ($row['ЗаголовокСчета_Key']??null)!==$rent['invoice_header']))
                 || ($row['Комментарий']??null)!=='Тест ERP '.$run['id']) {
                 throw new \RuntimeException('ONEC_SANDBOX_INVOICE_READBACK');
             }

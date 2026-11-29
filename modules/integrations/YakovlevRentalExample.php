@@ -13,8 +13,11 @@ final class YakovlevRentalExample
         $data = json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
         if (!is_array($data) || !preg_match('/\A[А-ЯA-Z0-9-]{3,24}\z/uD',$data['contract_number']??'')
             || !preg_match('/\A\d{4}-\d{2}-\d{2}\z/D',$data['contract_date']??'')
-            || (new \DateTimeImmutable($data['contract_date']))->format('Y-m-d')!==$data['contract_date']
-            || !is_array($data['lines']??null) || !array_is_list($data['lines'])
+            || (new \DateTimeImmutable($data['contract_date']))->format('Y-m-d')!==$data['contract_date']) {
+            throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_DATA');
+        }
+        if (isset($data['rent'])) $data['lines'] = self::fixedRent($data);
+        if (!is_array($data['lines']??null) || !array_is_list($data['lines'])
             || !$data['lines'] || count($data['lines'])>20) {
             throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_DATA');
         }
@@ -29,6 +32,59 @@ final class YakovlevRentalExample
             }
         }
         return $data;
+    }
+
+    private static function fixedRent(array $data): array
+    {
+        $rent = $data['rent'];
+        $seller = $rent['seller']??[];
+        $buyer = $rent['buyer']??[];
+        $bank = $seller['bank']??[];
+        if (!preg_match('/\A[А-Яа-яA-Za-z0-9\x{2116} .\/-]{1,48}\z/uD',$rent['office']??'')
+            || !preg_match('/\A\d{4}-(?:0[1-9]|1[0-2])-01\z/D',$rent['period']??'')
+            || $data['contract_date']>$rent['period']
+            || !preg_match('/\A[1-9]\d{0,7}\.\d{2}\z/D',$rent['gross']??'')
+            || ($seller['inn']??null)!=='390613939405'
+            || ($buyer['inn']??null)!==YakovlevTestRun::PARTY['inn']
+            || ($buyer['kpp']??null)!==YakovlevTestRun::PARTY['kpp']
+            || !preg_match('/\A\d{15}\z/D',$seller['ogrnip']??'')
+            || !preg_match('/\A\d{2}\.\d{2}\.\d{4}\z/D',$seller['registration']??'')
+            || !preg_match('/\A(?!0{9})\d{9}\z/D',$bank['bik']??'')
+            || !preg_match('/\A(?!0{20})\d{20}\z/D',$bank['account']??'')
+            || !preg_match('/\A(?!0{20})\d{20}\z/D',$bank['correspondent']??'')
+            || !str_starts_with($seller['edo']??'','2BM-'.$seller['inn'].'-')
+            || !str_starts_with($buyer['edo']??'','2BM-'.$buyer['inn'].'-'.$buyer['kpp'].'-')) {
+            throw new \RuntimeException('ONEC_SANDBOX_RENT_DATA');
+        }
+        foreach ([$seller['name']??null,$seller['surname']??null,$seller['given']??null,$seller['patronymic']??null,
+            $seller['address']??null,$buyer['name']??null,$buyer['address']??null,$bank['name']??null] as $text) {
+            if (!is_string($text) || trim($text)==='' || mb_strlen($text)>255) {
+                throw new \RuntimeException('ONEC_SANDBOX_RENT_DATA');
+            }
+        }
+        foreach ([$seller['edo'],$buyer['edo']] as $participant) {
+            if (!preg_match('/\A2BM-[0-9-]{15,60}\z/D',$participant)) throw new \RuntimeException('ONEC_SANDBOX_RENT_DATA');
+        }
+        OnecMapping::guid($rent['invoice_header']??null);
+        $net = bcadd(bcdiv($rent['gross'],'1.05',5),'0.005',2);
+        if (bcadd($net,bcadd(bcmul($net,'0.05',4),'0.005',2),2)!==$rent['gross']) {
+            throw new \RuntimeException('ONEC_SANDBOX_RENT_TOTAL');
+        }
+        return [['code'=>$rent['item_code']??null,'quantity'=>'1','price'=>$net,'unit'=>'362',
+            'description'=>'Аренда офиса №'.$rent['office'].' по Договору аренды нежилых помещений {договор} за '
+                .self::month($rent['period']).'.']];
+    }
+
+    public static function month(string $period): string
+    {
+        return (new \IntlDateFormatter('ru_RU',\IntlDateFormatter::NONE,\IntlDateFormatter::NONE,
+            'Europe/Moscow',pattern:"LLLL yyyy 'г'"))->format(new \DateTimeImmutable($period));
+    }
+
+    public static function rentTerms(array $rent): string
+    {
+        return 'Офис №'.$rent['office'].', аренда за '.self::month($rent['period']).'. '
+            .RegistryView::money($rent['gross']).' ₽ в месяц, включая НДС 5%.';
     }
 
     public static function contractName(array $data): string

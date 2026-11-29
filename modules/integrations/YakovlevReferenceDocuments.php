@@ -23,6 +23,10 @@ final class YakovlevReferenceDocuments
         $seller = $xpath->query('./СвСчФакт/СвПрод/ИдСв/СвИП',$title)->item(0);
         $seller->setAttribute('ОГРНИП','326990000000010');
         $seller->setAttribute('ДатаОГРНИП','01.01.2026');
+        if (isset($run['reference']['rent'])) {
+            $rent = $run['reference']['rent'];
+            $render['name'] = self::rentParties($document,$xpath,$rent,$record);
+        }
         $invoice = $xpath->query('/Файл/Документ/СвСчФакт')->item(0);
         $buyer = $xpath->query('./СвПокуп',$invoice)->item(0);
         $basis = $xpath->query('/Файл/Документ/СвПродПер/СвПер/ОснПер')->item(0);
@@ -61,6 +65,11 @@ final class YakovlevReferenceDocuments
         $bill = $run['records']['invoice'];
         $escape = Support::e(...);
         $title = 'Счет на оплату № '.InvoiceDocument::number($bill['number']).' от '.self::date($bill['date']);
+        $rent = $run['reference']['rent']??null;
+        $seller = $rent['seller']??['name'=>'ИП Тестов Иван Иванович','inn'=>'990000710203','address'=>'Учебный адрес поставщика',
+            'bank'=>['name'=>'Тестовый банк','bik'=>'000000000','account'=>'00000000000000000000','correspondent'=>'00000000000000000000']];
+        $buyer = $rent['buyer']??(YakovlevTestRun::PARTY+['address'=>'Учебный адрес покупателя']);
+        $bank = $seller['bank'];
         $html = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>'
             .'@page{margin:15mm 17mm}body{font-family:"DejaVu Sans";font-size:7.7pt;line-height:1.16;color:#111}'
             .'h1{font-size:14pt;border-bottom:1.5px solid #111;padding-bottom:3px;margin:10px 0}'
@@ -71,15 +80,16 @@ final class YakovlevReferenceDocuments
             .'.lines th,.lines td{padding:1.6px 2px;line-height:1.12}.lines th{white-space:nowrap}'
             .'.number{text-align:right;white-space:nowrap}.totals{text-align:right;font-weight:bold}'
             .'.signature{margin-top:10px;border-top:1.5px solid #111;padding-top:5px}'
-            .'</style></head><body><p class="notice">Тестовые реквизиты. Счет для проверки печатной формы.<br>Оплата по этому счету не предусмотрена.</p>'
-            .'<table><tr><td colspan="2" rowspan="2">Тестовый банк<br><br>Банк получателя</td><td>БИК</td><td>000000000</td></tr>'
-            .'<tr><td>Сч. №</td><td>00000000000000000000</td></tr>'
-            .'<tr><td>ИНН 990000710203</td><td>КПП</td><td rowspan="2">Сч. №</td><td rowspan="2">00000000000000000000</td></tr>'
-            .'<tr><td colspan="2">ИП Тестов Иван Иванович<br><br>Получатель</td></tr></table>'
+            .'</style></head><body><p class="notice">Сформировано в демобазе 1С. Для проверки.</p>'
+            .'<table><tr><td colspan="2" rowspan="2">'.$escape($bank['name']).'<br><br>Банк получателя</td>'
+            .'<td>БИК</td><td>'.$escape($bank['bik']).'</td></tr>'
+            .'<tr><td>Сч. №</td><td>'.$escape($bank['correspondent']).'</td></tr>'
+            .'<tr><td>ИНН '.$escape($seller['inn']).'</td><td>КПП</td><td rowspan="2">Сч. №</td>'
+            .'<td rowspan="2">'.$escape($bank['account']).'</td></tr>'
+            .'<tr><td colspan="2">'.$escape($seller['name']).'<br><br>Получатель</td></tr></table>'
             .'<h1>'.$escape($title).'</h1>'
-            .'<table class="parties"><tr><td>Поставщик:</td><td><strong>ИП Тестов Иван Иванович, ИНН 990000710203</strong><br>'
-            .'Учебный адрес поставщика</td></tr><tr><td>Покупатель:</td><td><strong>'.$escape(YakovlevTestRun::PARTY['name']).', ИНН '
-            .YakovlevTestRun::PARTY['inn'].', КПП '.YakovlevTestRun::PARTY['kpp'].'</strong><br>Учебный адрес покупателя</td></tr></table>'
+            .'<table class="parties"><tr><td>Поставщик:</td><td>'.InvoiceDocument::details($seller,true)
+            .'</td></tr><tr><td>Покупатель:</td><td>'.InvoiceDocument::details($buyer).'</td></tr></table>'
             .'<table class="lines"><colgroup><col style="width:5%"><col style="width:11%"><col style="width:43%">'
             .'<col style="width:8%"><col style="width:6%"><col style="width:11%"><col style="width:16%"></colgroup>'
             .'<thead><tr><th>№</th><th>Артикул</th><th>Товары (работы, услуги)</th>'
@@ -98,6 +108,34 @@ final class YakovlevReferenceDocuments
             .'<p><strong>'.$escape(InvoiceDocument::words($bill['gross'])).'</strong></p>'
             .'<p class="signature">Руководитель ____________________________</p></body></html>';
         return Documents::renderPdf($html);
+    }
+
+    private static function rentParties(\DOMDocument $document,\DOMXPath $xpath,array $rent,array $record): string
+    {
+        $seller = $rent['seller'];
+        $buyer = $rent['buyer'];
+        $name = 'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$seller['edo'].'_'
+            .(new \DateTimeImmutable($record['date']))->format('Ymd').'_'.$record['id'].'_0_0_0_0_0_00';
+        $document->documentElement->setAttribute('ИдФайл',$name);
+        $xpath->query('/Файл/Документ')->item(0)->setAttribute('НаимЭконСубСост',$seller['name']);
+        $prefix = '/Файл/Документ/СвСчФакт/';
+        $ip = $xpath->query($prefix.'СвПрод/ИдСв/СвИП')->item(0);
+        foreach (['ИННФЛ'=>'inn','ОГРНИП'=>'ogrnip','ДатаОГРНИП'=>'registration'] as $attribute=>$key) {
+            $ip->setAttribute($attribute,$seller[$key]);
+        }
+        foreach ([$ip->firstElementChild,$xpath->query('/Файл/Документ/Подписант/ФИО')->item(0)] as $person) {
+            foreach (['Фамилия'=>'surname','Имя'=>'given','Отчество'=>'patronymic'] as $attribute=>$key) {
+                $person->setAttribute($attribute,$seller[$key]);
+            }
+        }
+        $organization = $xpath->query($prefix.'СвПокуп/ИдСв/СвЮЛУч')->item(0);
+        foreach (['НаимОрг'=>'name','ИННЮЛ'=>'inn','КПП'=>'kpp'] as $attribute=>$key) {
+            $organization->setAttribute($attribute,$buyer[$key]);
+        }
+        foreach (['СвПрод'=>$seller,'СвПокуп'=>$buyer] as $element=>$party) {
+            $xpath->query($prefix.$element.'/Адрес/АдрИнф')->item(0)->setAttribute('АдрТекст',$party['address']);
+        }
+        return $name.'.xml';
     }
 
     private static function unit(string $code): string

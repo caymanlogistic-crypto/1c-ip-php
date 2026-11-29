@@ -32,6 +32,7 @@ final class YakovlevSandboxUpd
     {
         $sale = $run['records']['sale']??null;
         if (!$sale || ($issued['Организация_Key']??null)!==OnecMapping::ORGANIZATION
+            || (isset($run['reference']['rent']) && substr($issued['Date']??'',0,10)!==($sale['date']??null))
             || ($issued['DeletionMark']??false)!==false
             || ($issued['Контрагент_Key']??null)!==($run['records']['party']['id']??null)
             || ($issued['ДоговорКонтрагента_Key']??null)!==($run['contract']['id']??null)

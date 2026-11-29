@@ -17,6 +17,7 @@ final class YakovlevSandbox
         'item'=>'Catalog_Номенклатура',
         'organization'=>'Catalog_Организации',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
+        'invoice_header'=>'Catalog_ЗаголовкиСчетовПокупателям',
         'sale'=>'Document_РеализацияТоваровУслуг',
         'upd'=>'Document_СчетФактураВыданный',
         'upd_basis'=>'Document_СчетФактураВыданный_ДокументыОснования',
@@ -224,6 +225,7 @@ final class YakovlevSandbox
             'party'=>'контрагента', 'contract'=>'договора', 'invoice'=>'счёта', 'sale'=>'реализации',
             'upd'=>'счёта-фактуры', 'upd_basis'=>'оснований счёта-фактуры',
             'currency'=>'валюты', 'item'=>'номенклатуры', 'organization'=>'организации',
+            'invoice_header'=>'заголовка счёта',
         };
         return match (true) {
             $posting===true=>'Проведение '.$name,
