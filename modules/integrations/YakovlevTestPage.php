@@ -30,15 +30,19 @@ final class YakovlevTestPage
                 throw new \RuntimeException('Запуск доступен в демобазе назначенному администратору.',403);
             }
             $action = $_POST['test_action'] ?? null;
+            $runId = $_POST['run'] ?? null;
+            $revision = filter_var($_POST['revision'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
+            if (!is_string($runId) || $revision === false) throw new \RuntimeException('Недействительная форма прогона.',400);
+            if ($liveRun && $action==='reconcile') {
+                $_SESSION['yakovlev_test_notice'][$actor] = $liveRun->reconcile($runId,$revision);
+                Http::redirect($url);
+            }
             if (!is_string($action) || !preg_match('/\A(add|undo):(party|invoice|sale|upd|invitation|draft)\z/D',$action,$parts)) {
                 throw new \RuntimeException('Неизвестная операция.',400);
             }
             if (in_array($parts[2],['invitation','draft'],true) && !$canEditEdo) {
                 throw new \RuntimeException('Недостаточно прав для действий с Диадоком.',403);
             }
-            $runId = $_POST['run'] ?? null;
-            $revision = filter_var($_POST['revision'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
-            if (!is_string($runId) || $revision === false) throw new \RuntimeException('Недействительная форма прогона.',400);
             if ($liveRun) {
                 $liveRun->apply($parts[2],$parts[1]==='add',$runId,$revision);
             } else {
@@ -85,6 +89,13 @@ final class YakovlevTestPage
             .'<input type="hidden" name="environment" value="'.$environment.'">'
             .'<input type="hidden" name="run" value="'.Support::e($run['id'] ?? '').'">'
             .'<input type="hidden" name="revision" value="'.($run['revision'] ?? 0).'">';
+        if ($liveRun && isset($run['pending'])) {
+            $body .= '<section class="table-card registry-ui-card panel-section">'
+                .'<h2 class="section-title">Сверка результата</h2>'
+                .'<p class="registry-ui-secondary">'.Support::e('ID в 1С '.$run['pending']['id']).'</p>'
+                .'<button type="submit" name="test_action" value="reconcile" class="btn btn-secondary">Сверить в 1С</button>'
+                .'</section>';
+        }
         foreach (YakovlevTestRun::GROUPS as $slot=>$group) {
             $canEdit = in_array($slot,['invitation','draft'],true) ? $canEditEdo : $canEditOnec;
             $body .= self::operation($run,$slot,$group,$canEdit,$live);
