@@ -13,10 +13,10 @@ final class DocumentSchedulePage
     public const ROUTE = '/rental/'.self::MENU_KEY;
     private const TITLE = 'График выставления';
     private const ENTRIES = [
+        'upd' => ['Выставление УПД за аренду', null, 'Доступна сверка УПД'],
         'variable-1' => ['Переменные расходы · часть 1', 5, 'Данные не настроены'],
         'variable-2' => ['Переменные расходы · часть 2', 15, 'Данные не настроены'],
         'rent' => ['Счета за аренду', 20, 'Доступен расчёт счетов'],
-        'upd' => ['УПД за аренду', null, 'Доступна сверка УПД'],
     ];
 
     public static function page(): string
@@ -39,37 +39,46 @@ final class DocumentSchedulePage
     private static function listing(string $month): string
     {
         $rows = [];
+        $nextMonth = self::nextMonth($month);
         foreach (self::ENTRIES as $type => [$title,$day,$status]) {
-            [$reviewDate,$issueDate] = self::dates($month,$day);
-            $url = $type === 'upd' ? UpdCard::route($month) : self::route($month,$type);
+            $period = $day === null ? $month : $nextMonth;
+            [$reviewDate,$issueDate] = self::dates($period,$day);
+            $url = $type === 'upd' ? UpdCard::route($period) : self::route($month,$type);
             if ($type === 'rent' && !self::canOpenInvoiceBatch()) $status = 'Доступна сверка счетов';
+            $action = $type === 'upd' ? 'Сверить УПД' : 'Подробности';
+            $button = $type === 'upd' ? 'btn-primary' : 'btn-secondary';
             $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
-                .'<div><a class="btn btn-secondary" href="'.View::e($url).'" aria-label="'.View::e('Открыть: '.$title).'">Открыть</a></div>';
+                .'<div class="registry-ui-reason">'.View::e(MonthlyRentReconciliationPage::monthLabel($period)).'</div>'
+                .'<div><a class="btn '.$button.'" href="'.View::e($url).'" aria-label="'.View::e($action.': '.$title).'">'
+                .View::e($action).'</a></div>';
             $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status)];
         }
 
         $toolbar = '<form method="get" action="'.self::ROUTE.'" class="table-toolbar registry-ui-toolbar">'
-            .'<div class="inline-actions"><label for="schedule-month">Месяц графика</label>'
+            .'<div class="inline-actions"><label for="schedule-month">Месяц УПД</label>'
             .'<input class="toolbar-select" type="month" name="month" id="schedule-month" value="'.View::e($month).'" required>'
             .'<button class="btn btn-secondary" type="submit">Показать график</button></div></form>';
         $table = Controller::table(['Документы','Проверка','Плановый выпуск','Состояние'],$rows,
-            ['long','code','code','flex'],inferRowLinks:false);
-        $body = View::heading(self::TITLE,MonthlyRentReconciliationPage::monthLabel($month))
-            .'<section class="table-card registry-ui-card">'.$toolbar.$table.'</section>';
+            ['text','text','text','text'],inferRowLinks:false,profile:'rental-issue-schedule');
+        $cycle = MonthlyRentReconciliationPage::monthLabel($month).' — '
+            .MonthlyRentReconciliationPage::monthLabel($nextMonth);
+        $body = View::heading(self::TITLE,$cycle)
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$toolbar.$table.'</section>';
         return View::page(self::TITLE,$body,self::MENU_KEY);
     }
 
     private static function detail(string $month,string $type): string
     {
         [$title,$day] = self::ENTRIES[$type];
-        [$reviewDate,$issueDate] = self::dates($month,$day);
-        $body = View::heading($title,MonthlyRentReconciliationPage::monthLabel($month))
+        $period = self::nextMonth($month);
+        [$reviewDate,$issueDate] = self::dates($period,$day);
+        $body = View::heading($title,MonthlyRentReconciliationPage::monthLabel($period))
             .'<section class="table-card registry-ui-card"><div class="table-toolbar registry-ui-toolbar">'
             .'<div class="inline-actions"><a class="btn btn-secondary" href="'.View::e(self::route($month)).'">К графику</a>';
         if ($type === 'rent') {
-            $reconciliation = MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$month,'last'=>$month]);
+            $reconciliation = MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$period,'last'=>$period]);
             if (self::canOpenInvoiceBatch()) {
-                $body .= RentalUI::button('Открыть расчёт счетов',InvoiceBatchCard::ROUTE.'?'.http_build_query(['period'=>$month]));
+                $body .= RentalUI::button('Открыть расчёт счетов',InvoiceBatchCard::ROUTE.'?'.http_build_query(['period'=>$period]));
             }
             $body .= '<a class="btn btn-secondary" href="'.View::e($reconciliation).'">Помесячная сверка</a>';
         }
@@ -79,6 +88,11 @@ final class DocumentSchedulePage
             $body .= RentalUI::alert('Данные не настроены','Для этой части пока не задан источник начислений.','warning');
         }
         return View::page($title,$body.'</section></section>',self::MENU_KEY);
+    }
+
+    private static function nextMonth(string $month): string
+    {
+        return (new DateTimeImmutable($month.'-01'))->modify('+1 month')->format('Y-m');
     }
 
     private static function dates(string $month,?int $day): array
