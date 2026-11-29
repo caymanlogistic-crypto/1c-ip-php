@@ -1,0 +1,437 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Integrations;
+
+use Closure;
+use DOMDocument;
+use DOMXPath;
+use RuntimeException;
+
+final class YakovlevDiadocApi
+{
+    public const PROFILE = 'yakovlev-api';
+    public const CLIENT = 'ci_Yakovlev-Andrej-Anatolevich';
+    public const SELLER_BOX = 'cab10074-32a5-404b-8805-593b0081513c';
+    public const BUYER_EDO = '2BM-5406854242-540601001-202605201042487471553';
+    public const XML_LIMIT = 1048576;
+    private const API = 'https://diadoc-api.kontur.ru';
+    private const IDENTITY = 'https://identity.kontur.ru/connect/token';
+    private string $accessToken;
+    private ?YakovlevTestProgress $progress = null;
+
+    private function __construct(private array $profile, private readonly string $journal, private readonly Closure $exchange) {}
+
+    public static function local(?Closure $exchange=null, ?string $journal=null, ?array $profile=null): ?self
+    {
+        if (getenv('APP_STAND') || (PHP_SAPI!=='cli' && (PHP_SAPI!=='cli-server'
+            || !in_array($_SERVER['REMOTE_ADDR']??'', ['127.0.0.1','::1'], true)))) return null;
+        return self::configured($profile,$journal,$exchange);
+    }
+
+    public static function workingSite(YakovlevSandbox $sandbox,int $actor): ?self
+    {
+        return getenv('APP_STAND')==='ui' && $sandbox->actor===$actor ? self::configured() : null;
+    }
+
+    private static function configured(?array $profile=null,?string $journal=null,?Closure $exchange=null): ?self
+    {
+        $profile ??= Config::profile('diadoc',self::PROFILE);
+        if (!self::acceptsProfile($profile)) return null;
+        return new self($profile,$journal??APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json',$exchange??self::http(...));
+    }
+
+    public static function acceptsProfile(array $profile): bool
+    {
+        return ($profile['client_id']??null)===self::CLIENT
+            && self::credential($profile['client_secret']??null) && self::credential($profile['refresh_token']??null);
+    }
+
+    public function reportProgress(?YakovlevTestProgress $progress): void
+    {
+        $this->progress = $progress;
+    }
+
+    public function receipts(): array
+    {
+        if (!is_file($this->journal)) return [];
+        if (is_link($this->journal)) throw new RuntimeException('DIADOC_LOCAL_STATE');
+        $state = json_decode(file_get_contents($this->journal),true,12,JSON_THROW_ON_ERROR);
+        if (!is_array($state)) throw new RuntimeException('DIADOC_LOCAL_STATE');
+        return $state;
+    }
+
+    public function apply(string $action,?string $xml=null,?string $selection=null): array
+    {
+        if (!in_array($action,['invite','status','draft','revoke','remove-draft'],true)) throw new RuntimeException('DIADOC_LOCAL_ACTION');
+        $lock = fopen($this->journal.'.lock','c');
+        if (!$lock) throw new RuntimeException('DIADOC_LOCAL_STATE');
+        try {
+            if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
+            $state = $this->receipts();
+            $document = $action==='draft' ? self::validateXml($xml??'') : null;
+            $this->measure('Авторизация в API Диадока',fn()=> $this->authorize());
+            [$from,$buyer] = $this->measure('Проверка ящиков ИП Яковлева и ПЛАНЭКС',fn()=> $this->boxes());
+            return match ($action) {
+                'draft'=>$this->draft($state,$from,$buyer,$document,$xml),
+                'remove-draft'=>$this->removeDraft($state,$from,$buyer,$selection),
+                default=>$this->invitation($state,$buyer,$action,$selection),
+            };
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    public static function describe(RuntimeException $error): string
+    {
+        return match ($error->getMessage()) {
+            'DIADOC_LOCAL_AUTH','DIADOC_LOCAL_HTTP_401' => 'Контур не подтвердил вход по локальному профилю API.',
+            'DIADOC_LOCAL_SELLER' => 'В API не найден рабочий ящик ИП Яковлева для этой учётной записи.',
+            'DIADOC_LOCAL_BUYER' => 'Диадок не подтвердил один ящик ООО «ПЛАНЭКС» с заданным ИНН, КПП и ID ЭДО.',
+            'DIADOC_LOCAL_XML','DIADOC_LOCAL_XML_BOXES' => 'Выберите XML титула продавца УПД 5.03 от ИП Яковлева для ООО «ПЛАНЭКС».',
+            'DIADOC_LOCAL_DRAFT_CHANGED' => 'Для этого номера и даты уже использован другой XML. Сверьте черновик в Диадоке.',
+            'DIADOC_LOCAL_DRAFT_STALE' => 'Указанный черновик изменился или не принадлежит этому прогону.',
+            'DIADOC_LOCAL_INVITE_STALE' => 'Диадок не подтвердил, что исходящее приглашение этого прогона ещё ожидает ответа.',
+            'DIADOC_LOCAL_HTTP_400' => 'Диадок отклонил данные запроса.',
+            'DIADOC_LOCAL_HTTP_402' => 'Диадок сообщил, что ящику недоступна подписка API.',
+            'DIADOC_LOCAL_HTTP_403' => 'Учётной записи не хватает прав в ящике Диадока.',
+            'DIADOC_LOCAL_HTTP_409' => 'Диадок сообщил о конфликте. Сверьте состояние обмена.',
+            'DIADOC_LOCAL_HTTP_429' => 'Диадок ограничил частоту запросов. Проверьте статус позже.',
+            'DIADOC_LOCAL_NETWORK','DIADOC_LOCAL_RECEIPT' => 'Диадок не подтвердил результат. Проверьте сохранённый статус операции.',
+            'DIADOC_LOCAL_BUSY' => 'Другая операция Диадока ещё выполняется.',
+            default => 'Проверка Диадока завершилась ошибкой.',
+        };
+    }
+
+    private function authorize(): void
+    {
+        [$code,$reply] = ($this->exchange)('POST',self::IDENTITY,['Accept: application/json','Content-Type: application/x-www-form-urlencoded'],
+            http_build_query(['grant_type'=>'refresh_token']+array_intersect_key($this->profile,array_flip(['client_id','client_secret','refresh_token'])),
+                '', '&', PHP_QUERY_RFC3986));
+        if ($code!==200 || ($reply['token_type']??null)!=='Bearer' || !self::credential($reply['access_token']??null)) {
+            throw new RuntimeException('DIADOC_LOCAL_AUTH');
+        }
+        if (self::credential($reply['refresh_token']??null) && $reply['refresh_token']!==$this->profile['refresh_token']) {
+            $this->profile['refresh_token'] = $reply['refresh_token'];
+            Config::saveProfile('diadoc',self::PROFILE,$this->profile);
+        }
+        $this->accessToken = $reply['access_token'];
+    }
+
+    private function boxes(): array
+    {
+        $organizations = $this->request('GET','/GetMyOrganizations',['autoRegister'=>'false'])['Organizations']??[];
+        $from = null;
+        foreach ($organizations as $org) {
+            if (($org['Inn']??null)!=='390613939405' || ($org['IsTest']??false)) continue;
+            foreach ($org['Boxes']??[] as $box) {
+                if (self::boxId($box['BoxIdGuid']??$box['BoxId']??'')===self::SELLER_BOX) {
+                    $from = ['edo'=>$org['FnsParticipantId']??'','box'=>self::SELLER_BOX];
+                }
+            }
+        }
+        if (!$from || !preg_match('/\A2BM-390613939405-[0-9-]{15,60}\z/D',$from['edo'])) throw new RuntimeException('DIADOC_LOCAL_SELLER');
+        $org = $this->request('GET','/GetOrganization',['fnsParticipantId'=>self::BUYER_EDO]);
+        $boxes = $org['Boxes']??[];
+        if (($org['FnsParticipantId']??null)!==self::BUYER_EDO || ($org['Inn']??null)!==YakovlevTestRun::PARTY['inn']
+            || ($org['Kpp']??null)!==YakovlevTestRun::PARTY['kpp'] || ($org['IsTest']??false)
+            || !($org['IsActive']??false) || count($boxes)!==1 || !array_is_list($boxes)) {
+            throw new RuntimeException('DIADOC_LOCAL_BUYER');
+        }
+        $box = self::boxId($boxes[0]['BoxIdGuid']??$boxes[0]['BoxId']??'');
+        if (!$box || $box===self::SELLER_BOX) throw new RuntimeException('DIADOC_LOCAL_BUYER');
+        return [$from,['box'=>$box,'edo'=>self::BUYER_EDO]];
+    }
+
+    private function invitation(array $state,array $buyer,string $action,?string $selection): array
+    {
+        $query = ['myBoxId'=>self::SELLER_BOX];
+        $previous = $state['invitation']??[];
+        if ($previous && ($previous['box']??null)!==$buyer['box']) throw new RuntimeException('DIADOC_LOCAL_BUYER');
+        $relation = $query+['counteragentBoxId'=>$buyer['box']];
+        $status = $this->relation($relation);
+        $current = $status ? ($status['CurrentStatus']??null) : 'NotInCounteragentList';
+        if ($action==='revoke') return $this->revoke($state,$relation,$status,$selection);
+        $label = match ($current) {
+            'IsMyCounteragent'=>'Обмен уже настроен',
+            'IsInvitedByMe'=>'Приглашение отправлено, ожидаем ответа',
+            'InvitesMe'=>'Получено входящее приглашение',
+            'RejectsMe','IsRejectedByMe'=>'Приглашение отклонено',
+            'NotInCounteragentList'=>null,
+            default=>throw new RuntimeException('DIADOC_LOCAL_STATUS'),
+        };
+        $receipt = $previous+['box'=>$buyer['box']];
+        if (!empty($receipt['revoking'])) {
+            if ($current==='NotInCounteragentList') return $this->revoked($state,$receipt);
+            $label = 'Диадок пока не подтвердил отзыв. Повторная отправка заблокирована';
+        }
+        $event = (string)($status['LastEventTimestampTicks']??'');
+        if ($current==='IsInvitedByMe' && isset($receipt['task']) && $event!=='' && empty($status['InvitationDocumentId'])
+            && empty($receipt['revoking'])) {
+            $reply = $this->invitationTask($query,$receipt['task']);
+            if (self::boxId($reply['BoxId']??'')===$buyer['box'] && empty($reply['InvitationDocumentId'])) {
+                $receipt['outgoing_event'] ??= $event;
+            }
+        }
+        $receipt['can_revoke'] = isset($receipt['outgoing_event']) && $receipt['outgoing_event']===$event
+            && $current==='IsInvitedByMe' && empty($receipt['revoking']) && empty($status['InvitationDocumentId']);
+        if ($label===null && isset($receipt['task'])) {
+            $reply = $this->invitationTask($query,$receipt['task']);
+            if ($reply && self::boxId($reply['BoxId']??'')!==$buyer['box']) throw new RuntimeException('DIADOC_LOCAL_BUYER');
+            $label = !$reply ? 'Диадок обрабатывает приглашение' : 'Диадок подтвердил приглашение';
+        }
+        if ($label===null && ($receipt['attempted']??false)) $label = 'Диадок пока не подтвердил исход. Повторная отправка заблокирована';
+        if ($label===null && $action==='invite') {
+            $receipt['attempted'] = true;
+            $receipt['status'] = 'Диадок пока не подтвердил исход. Повторная отправка заблокирована';
+            $state['invitation'] = $receipt;
+            $this->save($state);
+            try {
+                $reply = $this->measure('Отправка приглашения ПЛАНЭКС',fn()=> $this->request('POST','/V3/AcquireCounteragent',$query,
+                    ['BoxId'=>$buyer['box']]));
+            } catch (RuntimeException $error) {
+                if (self::refused($error)) {
+                    unset($state['invitation']['attempted']);
+                    $state['invitation']['status'] = 'Диадок отклонил запрос';
+                    $this->save($state);
+                }
+                throw $error;
+            }
+            $receipt['task'] = self::boxId($reply['TaskId']??'') ?: throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+            $label = 'Диадок принял запрос на приглашение';
+        }
+        $receipt['status'] = $label??'Обмен ещё не настроен';
+        $state['invitation'] = $receipt;
+        $this->save($state);
+        return $receipt;
+    }
+
+    private function invitationTask(array $query,string $task): array
+    {
+        return $this->measure('Чтение квитанции приглашения',fn()=> $this->request('GET','/V3/AcquireCounteragentResult',
+            $query+['taskId'=>$task],allowed:[200,204]));
+    }
+
+    private function relation(array $query): array
+    {
+        return $this->measure('Проверка статуса обмена',fn()=> $this->request('GET','/V3/GetCounteragent',$query,allowed:[200,404]));
+    }
+
+    private function revoke(array $state,array $relation,array $status,?string $selection): array
+    {
+        $receipt = $state['invitation']??[];
+        if (!$selection || ($receipt['task']??null)!==$selection || empty($receipt['can_revoke']) || !empty($receipt['revoking'])
+            || ($status['CurrentStatus']??null)!=='IsInvitedByMe' || !empty($status['InvitationDocumentId'])
+            || (string)($status['LastEventTimestampTicks']??'')!==($receipt['outgoing_event']??null)) {
+            throw new RuntimeException('DIADOC_LOCAL_INVITE_STALE');
+        }
+        $receipt['revoking'] = true;
+        $receipt['can_revoke'] = false;
+        $receipt['status'] = 'Диадок пока не подтвердил отзыв. Проверить обмен можно в таблице';
+        $state['invitation'] = $receipt;
+        $this->save($state);
+        try {
+            $this->measure('Отзыв исходящего приглашения',fn()=> $this->request('POST','/V2/BreakWithCounteragent',$relation,emptySuccess:true));
+        } catch (RuntimeException $error) {
+            if (self::refused($error)) {
+                unset($receipt['revoking']);
+                $receipt['can_revoke'] = true;
+                $receipt['status'] = 'Диадок отклонил запрос на отзыв';
+                $state['invitation'] = $receipt;
+                $this->save($state);
+            }
+            throw $error;
+        }
+        $after = $this->relation($relation);
+        if ($after && ($after['CurrentStatus']??null)!=='NotInCounteragentList') return $receipt;
+        return $this->revoked($state,$receipt);
+    }
+
+    private function revoked(array $state,array $receipt): array
+    {
+        $receipt = ['box'=>$receipt['box'],'revoked_task'=>$receipt['task'],'status'=>'Приглашение отозвано'];
+        $state['invitation'] = $receipt;
+        $this->save($state);
+        return $receipt;
+    }
+
+    private function draft(array $state,array $from,array $buyer,array $document,string $xml): array
+    {
+        if (!str_starts_with($document['file'],'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$from['edo'].'_')) {
+            throw new RuntimeException('DIADOC_LOCAL_XML_BOXES');
+        }
+        $operation = hash('sha256',implode('|',[$from['box'],$buyer['box'],$document['number'],$document['date']]));
+        $digest = hash('sha256',$xml);
+        $previous = $state['drafts'][$operation]??[];
+        if (!empty($previous['removed'])) $previous = ['generation'=>($previous['generation']??0)+1];
+        $receipt = $previous+['sha256'=>$digest,'number'=>$document['number'],'date'=>$document['date']];
+        if ($receipt['sha256']!==$digest) throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
+        if (isset($receipt['message'])) return $receipt;
+        $externalOperation = isset($receipt['generation']) ? hash('sha256',$operation.':'.$receipt['generation']) : $operation;
+        $receipt['status'] = 'Сохранение пока не подтверждено. Для сверки выберите тот же XML';
+        $state['drafts'][$operation] = $receipt;
+        $state['last_draft'] = $operation;
+        $this->save($state);
+        $payload = ['FromBoxId'=>$from['box'],'ToBoxId'=>$buyer['box'],'IsDraft'=>true,'StrictDraftValidation'=>true,
+            'DocumentAttachments'=>[['TypeNamedId'=>'UniversalTransferDocument','Function'=>'СЧФДОП','Version'=>'utd970_05_03_01',
+                'SignedContent'=>['Content'=>base64_encode($xml)]]]];
+        try {
+            $message = $this->measure('Сохранение УПД в черновиках',fn()=> $this->request('POST','/V3/PostMessage',
+                ['operationId'=>$externalOperation],$payload));
+        } catch (RuntimeException $error) {
+            if (self::refused($error) && !isset($previous['sha256'])) {
+                unset($receipt['sha256']);
+                $receipt['status'] = 'Диадок отклонил сохранение черновика';
+                $state['drafts'][$operation] = $receipt;
+                $this->save($state);
+            }
+            throw $error;
+        }
+        if (($message['IsDraft']??null)!==true || self::boxId($message['FromBoxId']??'')!==$from['box']
+            || self::boxId($message['ToBoxId']??'')!==$buyer['box']) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+        $receipt['message'] = self::boxId($message['MessageId']??'') ?: throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+        foreach ($message['Entities']??[] as $entity) {
+            if (($entity['EntityType']??null)==='Attachment'
+                && ($entity['DocumentInfo']['TypeNamedId']??$entity['AttachmentType']??null)==='UniversalTransferDocument') {
+                $receipt['entity'] = self::boxId($entity['EntityId']??'');
+            }
+        }
+        if (empty($receipt['entity'])) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+        $receipt['status'] = 'УПД сохранён в черновиках Диадока';
+        $state['drafts'][$operation] = $receipt;
+        $this->save($state);
+        return $receipt;
+    }
+
+    private function removeDraft(array $state,array $from,array $buyer,?string $selection): array
+    {
+        $operation = $state['last_draft']??'';
+        $receipt = $state['drafts'][$operation]??[];
+        if (!$selection || ($receipt['message']??null)!==$selection || empty($receipt['entity'])) {
+            throw new RuntimeException('DIADOC_LOCAL_DRAFT_STALE');
+        }
+        if (!empty($receipt['removed'])) return $receipt;
+        $query = ['boxId'=>$from['box'],'messageId'=>$selection];
+        $draft = $this->readDraft($query);
+        if (!$this->absentDraft($draft)) {
+            $attachments = array_values(array_filter($draft['Entities']??[],static fn(array $entity): bool=>($entity['EntityType']??null)==='Attachment'));
+            if (($draft['IsDraft']??null)!==true || self::boxId($draft['MessageId']??'')!==$selection
+                || self::boxId($draft['FromBoxId']??'')!==$from['box'] || self::boxId($draft['ToBoxId']??'')!==$buyer['box']
+                || count($attachments)!==1 || self::boxId($attachments[0]['EntityId']??'')!==$receipt['entity']) {
+                throw new RuntimeException('DIADOC_LOCAL_DRAFT_STALE');
+            }
+            $receipt['status'] = 'Диадок пока не подтвердил удаление черновика';
+            $state['drafts'][$operation] = $receipt;
+            $this->save($state);
+            $this->measure('Удаление черновика УПД',fn()=> $this->request('POST','/RecycleDraft',
+                ['boxId'=>$from['box'],'draftId'=>$selection],allowed:[200,404,409],emptySuccess:true));
+            if (!$this->absentDraft($this->readDraft($query))) return $receipt;
+        }
+        $receipt['status'] = 'Черновик УПД удалён из Диадока';
+        $receipt['removed'] = true;
+        $state['drafts'][$operation] = $receipt;
+        $this->save($state);
+        return $receipt;
+    }
+
+    private function readDraft(array $query): array
+    {
+        return $this->measure('Проверка черновика в Диадоке',fn()=> $this->request('GET','/V6/GetMessage',$query,allowed:[200,404]));
+    }
+
+    private function absentDraft(array $draft): bool
+    {
+        return !$draft || (($draft['IsDraft']??null)===true && ($draft['DraftIsRecycled']??null)===true);
+    }
+
+    private static function refused(RuntimeException $error): bool
+    {
+        return in_array($error->getCode(),[400,401,402,403,405,409,429],true);
+    }
+
+    private static function validateXml(string $xml): array
+    {
+        $dom = new DOMDocument();
+        if ($xml==='' || strlen($xml)>self::XML_LIMIT || !@$dom->loadXML($xml, LIBXML_NONET) || $dom->doctype) {
+            throw new RuntimeException('DIADOC_LOCAL_XML');
+        }
+        $path = new DOMXPath($dom);
+        $root = $dom->documentElement;
+        $titles = $path->query('/Файл/Документ');
+        $invoices = $path->query('/Файл/Документ/СвСчФакт');
+        if ($titles->length!==1 || $invoices->length!==1) throw new RuntimeException('DIADOC_LOCAL_XML');
+        $title = $titles->item(0);
+        $doc = $invoices->item(0);
+        $file = $root->getAttribute('ИдФайл');
+        $number = $doc->getAttribute('НомерДок');
+        $date = $doc->getAttribute('ДатаДок');
+        if ($root->getAttribute('ВерсФорм')!=='5.03' || $title->getAttribute('Функция')!=='СЧФДОП'
+            || $title->getAttribute('КНД')!=='1115131' || !preg_match('/\AON_NSCHFDOPPR_[A-Za-z0-9_-]{1,240}\z/D',$file)
+            || $number==='' || mb_strlen($number)>50 || !preg_match('/\A\d{2}\.\d{2}\.\d{4}\z/D',$date)
+            || $path->evaluate('string(СвПрод/ИдСв/СвИП/@ИННФЛ)',$doc)!=='390613939405'
+            || $path->evaluate('string(СвПокуп/ИдСв/СвЮЛУч/@ИННЮЛ)',$doc)!==YakovlevTestRun::PARTY['inn']
+            || $path->evaluate('string(СвПокуп/ИдСв/СвЮЛУч/@КПП)',$doc)!==YakovlevTestRun::PARTY['kpp']) {
+            throw new RuntimeException('DIADOC_LOCAL_XML');
+        }
+        return ['file'=>$file,'number'=>$number,'date'=>$date];
+    }
+
+    private function request(string $method,string $path,array $query=[],?array $body=null,array $allowed=[200],bool $emptySuccess=false): array
+    {
+        $headers = ['Accept: application/json','Authorization: Bearer '.$this->accessToken];
+        if ($body!==null) $headers[] = 'Content-Type: application/json; charset=utf-8';
+        $url = self::API.$path.($query ? '?'.http_build_query($query,'','&',PHP_QUERY_RFC3986) : '');
+        [$code,$reply] = ($this->exchange)($method,$url,$headers,$body===null ? null : Support::json($body));
+        if (!in_array($code,$allowed,true)) throw new RuntimeException('DIADOC_LOCAL_HTTP_'.$code,$code);
+        if ($emptySuccess || in_array($code,[204,404],true)) return [];
+        if (!is_array($reply) || !$reply) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+        return $reply;
+    }
+
+    private function save(array $state): void
+    {
+        $bytes = Support::json($state);
+        $tmp = $this->journal.'.tmp';
+        if (file_put_contents($tmp,$bytes)!==strlen($bytes) || !rename($tmp,$this->journal)) {
+            throw new RuntimeException('DIADOC_LOCAL_STATE');
+        }
+    }
+
+    private function measure(string $label,Closure $step): mixed
+    {
+        return $this->progress ? $this->progress->measure($label,$step) : $step();
+    }
+
+    private static function credential(mixed $value): bool
+    {
+        return is_string($value) && (bool)preg_match('/\A[\x21-\x7e]{1,4096}\z/D',$value);
+    }
+
+    private static function boxId(mixed $value): ?string
+    {
+        if (!is_string($value)) return null;
+        if (preg_match('/\A([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})@diadoc\.ru\z/iD',$value,$m)) {
+            $value = implode('-',array_slice($m,1));
+        }
+        return preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/iD',$value) ? strtolower($value) : null;
+    }
+
+    private static function http(string $method,string $url,array $headers,?string $body): array
+    {
+        $handle = curl_init($url);
+        $bytes = '';
+        $options = [CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPHEADER=>$headers,CURLOPT_CONNECTTIMEOUT=>8,
+            CURLOPT_TIMEOUT=>30,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,
+            CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
+            CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes): int {
+                if (strlen($bytes)+strlen($data)>4194304) return 0;
+                $bytes .= $data;
+                return strlen($data);
+            }];
+        if ($body!==null) $options[CURLOPT_POSTFIELDS] = $body;
+        if ($ca = Support::caFile()) $options[CURLOPT_CAINFO] = $ca;
+        curl_setopt_array($handle,$options);
+        if (!curl_exec($handle)) throw new RuntimeException('DIADOC_LOCAL_NETWORK');
+        return [curl_getinfo($handle,CURLINFO_RESPONSE_CODE),json_decode($bytes,true)];
+    }
+}
