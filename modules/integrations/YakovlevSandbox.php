@@ -111,21 +111,23 @@ final class YakovlevSandbox
         }
         $read = json_decode(file_get_contents($readPath),true,8,JSON_THROW_ON_ERROR);
         $reference = YakovlevRentalExample::load(APP_ROOT.'/.local/onec-yakovlev-production-reference.json');
-        self::assertProductionCase($settings,$read,$reference);
-        $profile = Config::profile('onec',$settings['profile']);
+        $profileReference = self::assertProductionCase($settings,$read,$reference);
+        $profile = Config::profile('onec',$profileReference);
         if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
         return new self($profile,OnecMapping::guid($settings['item']??null),$settings['actor'],
             OnecMapping::guid($settings['sale_sample']??null),reference:$reference,production:true);
     }
 
-    public static function assertProductionCase(array $settings,array $read,array $reference): void
+    public static function assertProductionCase(array $settings,array $read,array $reference): string
     {
         $rent = $reference['rent']??[];
+        $profile = array_key_exists('training_profile',$settings) ? $settings['training_profile'] : ($settings['profile']??null);
         if (($settings['scope']??null)!=='yakovlev-production-planex-training'
             || ($settings['base']??null)!==self::PRODUCTION_BASE
             || ($read['scope']??null)!=='yakovlev-get-only'
             || ($read['organization']??null)!==OnecMapping::ORGANIZATION
             || !is_string($settings['profile']??null) || $settings['profile']!==($read['profile']??null)
+            || !is_string($profile) || $profile===''
             || !is_int($settings['actor']??null) || $settings['actor']<1
             || ($reference['contract_number']??null)!=='Т-405-WEB-01'
             || ($reference['contract_date']??null)!=='2026-10-01'
@@ -137,6 +139,11 @@ final class YakovlevSandbox
             || ($rent['buyer']['edo']??null)!==YakovlevDiadocApi::BUYER_EDO
             || !YakovlevRentalExample::hasUpdDetails($rent)) {
             throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+        }
+        try {
+            return Config::reference($profile);
+        } catch (\InvalidArgumentException $error) {
+            throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG',0,$error);
         }
     }
 
