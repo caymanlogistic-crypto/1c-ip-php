@@ -23,7 +23,11 @@ final class MonthlyBankEvidence
             $links=array_column($record['lines'],'СчетНаОплату_Key');
             if (!array_intersect(array_keys($targets),$links)) continue;
             try {
-                $links=self::payment($header['amount'],$record,$invoices);
+                $conflict=[];
+                $links=self::payment($header['amount'],$record,$invoices,$conflict);
+                if ($choice=$this->purposeChoice($header,$record,$invoices,$conflict)) {
+                    if (!empty($choice['confirmed'])) $links=[$choice['invoice_ref']=>$choice['amount']];
+                }
                 foreach (array_intersect_key($links,$targets) as $ref=>$amount) {
                     $paid[$ref]=bcadd($paid[$ref] ?? '0.00',$amount,2);
                 }
@@ -52,6 +56,47 @@ final class MonthlyBankEvidence
             }
         }
         return $paid;
+    }
+
+    public function purposeConflicts(string $invoiceRef,string $through): array
+    {
+        $invoices=array_column((new MonthlyInvoiceArchive($this->db,$this->store))->rows(),null,'reference');
+        if (!isset($invoices[$invoiceRef])) return [];
+        $conflicts=[];
+        foreach ($this->records('bank_in',$through) as [$header,$record]) {
+            if (!in_array($invoiceRef,array_column($record['lines'],'СчетНаОплату_Key'),true)) continue;
+            $purposeConflict=[];
+            try {
+                self::payment($header['amount'],$record,$invoices,$purposeConflict);
+            } catch (DomainException) {
+                continue;
+            }
+            if (isset($purposeConflict['links'][$invoiceRef])) {
+                $conflicts[]=['amount'=>$purposeConflict['links'][$invoiceRef],'mentioned'=>$purposeConflict['mentioned'],
+                    'number'=>$header['number'],'date'=>$header['document_date']]
+                    +$this->purposeChoice($header,$record,$invoices,$purposeConflict);
+            }
+        }
+        return $conflicts;
+    }
+
+    private function purposeChoice(array $header,array $record,array $invoices,array $conflict): array
+    {
+        if (count($record['lines'])!==1 || count($conflict['links'] ?? [])!==1) return [];
+        $ref=array_key_first($conflict['links']);
+        $invoice=$invoices[$ref];
+        $basis=['source_id'=>$header['source_id'],'bank_sha'=>$header['raw_sha256'],'invoice_ref'=>$ref,
+            'invoice_sha'=>$invoice['raw_sha256'],'amount'=>$conflict['links'][$ref],'mentioned'=>$conflict['mentioned']];
+        $basis['token']=hash('sha256',Importer::canonicalJson($basis));
+        $choice=UpdEvidence::fact($this->db,UpdPaymentPurpose::FACT,$basis['source_id']);
+        if (($choice['token'] ?? null)===$basis['token']) {
+            $basis['revision']=$choice['revision'];
+            if ($choice['state']==='confirmed') {
+                $basis['confirmed']=true;
+                $basis['explanation']=$choice['explanation'];
+            }
+        }
+        return $basis;
     }
 
     private function confirmedThirdParty(array $targets,string $through): array
@@ -98,7 +143,7 @@ final class MonthlyBankEvidence
 
     private function records(string $kind,string $through): iterable
     {
-        $query=$this->db->prepare("SELECT source_id,amount,raw_path,raw_sha256 FROM external_documents
+        $query=$this->db->prepare("SELECT source_id,number,document_date,amount,raw_path,raw_sha256 FROM external_documents
             WHERE provider=? AND account_id=? AND status='Проведён' AND document_date<=?");
         $query->execute([YakovlevImport::PROVIDER,$kind,$through]);
         $path=APP_ROOT.'/runtime/monthly-rent-'.$kind.'-archive.json';
@@ -135,7 +180,7 @@ final class MonthlyBankEvidence
             'lines'=>array_map(static fn(array $line): array=>array_intersect_key($line,$fields),$record['РасшифровкаПлатежа'] ?? [])];
     }
 
-    private static function payment(string $amount,array $record,array $invoices): array
+    private static function payment(string $amount,array $record,array $invoices,?array &$purposeConflict=null): array
     {
         $links=$numbers=$seen=[];
         $sum='0.00';
@@ -159,9 +204,11 @@ final class MonthlyBankEvidence
                 || $invoice['currency_ref']!==$currency) continue;
             $links[$ref]=bcadd($links[$ref] ?? '0.00',$value,2);
         }
-        if (bccomp($sum,$amount,2)!==0
-            || !YakovlevRentalSync::purposeMatchesInvoiceNumbers($record['mentioned'],$numbers))
+        if (bccomp($sum,$amount,2)!==0) return [];
+        if (!YakovlevRentalSync::purposeMatchesInvoiceNumbers($record['mentioned'],$numbers)) {
+            if ($purposeConflict!==null) $purposeConflict=['links'=>$links,'mentioned'=>$record['mentioned']];
             return [];
+        }
         return $links;
     }
 }

@@ -1,0 +1,76 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__).'/app/bootstrap.php';
+
+use Modules\Integrations\{OnecMapping, Support};
+use Modules\Rental\{MonthlyBankEvidence, UpdReleaseBasis};
+
+function releaseExpect(mixed $actual, mixed $expected, string $case): void
+{
+    if ($actual !== $expected) throw new RuntimeException($case);
+    echo "PASS $case\n";
+}
+
+function releaseReject(callable $inspect, string $case): void
+{
+    try {
+        $inspect();
+    } catch (DomainException) {
+        echo "PASS $case\n";
+        return;
+    }
+    throw new RuntimeException($case);
+}
+
+$ref = 'aaaaaaaa-1111-2222-3333-aaaaaaaaaaaa';
+$party = 'bbbbbbbb-1111-2222-3333-bbbbbbbbbbbb';
+$contract = 'cccccccc-1111-2222-3333-cccccccccccc';
+$item = 'dddddddd-1111-2222-3333-dddddddddddd';
+$month = '2026-11';
+$invoice = ['id'=>12, 'number'=>'TEST-12', 'issued'=>'2026-10-15', 'amount'=>'315.00'];
+$bill = ['invoice_id'=>12, 'reference'=>$ref, 'amount'=>'105.00'];
+$november = ['Номенклатура'=>$item, 'Содержание'=>'Аренда офиса №20 за ноябрь 2026 г.', 'Количество'=>1,
+    'Цена'=>100, 'Сумма'=>100, 'СтавкаНДС'=>'НДС5', 'СуммаНДС'=>5];
+$december = array_replace($november, ['Содержание'=>'Аренда офиса №20 за декабрь 2026 г.', 'Цена'=>200,
+    'Сумма'=>200, 'СуммаНДС'=>10]);
+$record = ['Ref_Key'=>$ref, 'Организация_Key'=>OnecMapping::ORGANIZATION, 'Контрагент_Key'=>$party,
+    'ДоговорКонтрагента_Key'=>$contract, 'Posted'=>true, 'DeletionMark'=>false, 'Number'=>$invoice['number'],
+    'Date'=>$invoice['issued'].'T10:00:00', 'СуммаДокумента'=>315, 'СуммаВключаетНДС'=>false, 'Товары'=>[$november,$december]];
+$read = static fn(array $row, array $matched): array => UpdReleaseBasis::fromInvoice($row, $ref, $invoice, $matched, $month);
+$result = $read($record, $bill);
+releaseExpect([$result['amount'],$result['tax'],count($result['lines'])], ['105.00','5.00',1], 'only the selected month is closed');
+releaseExpect($result['lines'][0]['description'], $november['Содержание'], 'exact document line text');
+
+$included = array_replace($record, ['СуммаВключаетНДС'=>true, 'Товары'=>[
+    array_replace($november, ['Цена'=>105, 'Сумма'=>105]), array_replace($december, ['Цена'=>210, 'Сумма'=>210]),
+]]);
+$row = $read($included, $bill)['lines'][0];
+releaseExpect([$row['net'],$row['tax'],$row['gross']], ['100.00','5.00','105.00'], 'VAT already included in the invoice total');
+$decimalLine = Support::decode('{"Сумма":100.03,"СуммаНДС":5.00}');
+releaseExpect($decimalLine, ['Сумма'=>'100.03','СуммаНДС'=>'5.00'], 'source decimals keep exact precision');
+releaseReject(fn()=> $read(array_replace($record, ['Posted'=>false]), $bill), 'unposted originals are rejected');
+releaseReject(fn()=> $read($record, array_replace($bill, ['amount'=>'315.00'])), 'invoice total cannot replace the monthly amount');
+releaseReject(fn()=> $read($record, array_replace($bill, ['invoice_id'=>13])), 'a different ERP invoice cannot reuse this basis');
+
+$check = ['matched'=>false, 'all_linked'=>true, 'bank_confirmed'=>true, 'bills'=>[$bill],
+    'calculated'=>'106.00', 'billed'=>'105.00', 'received'=>'105.00'];
+$decision = ['source'=>'onec','amount'=>'105.00'];
+releaseExpect(UpdReleaseBasis::comparison($check, $decision), null, 'accepted 1C amount with verified payment');
+releaseExpect(UpdReleaseBasis::comparison($check, ['source'=>'erp','amount'=>'106.00']) !== null, true, 'a different approved amount needs evidence');
+releaseExpect(UpdReleaseBasis::comparison(array_replace($check, ['bank_confirmed'=>false]), $decision) !== null, true,
+    'accepted amount cannot override missing bank evidence');
+
+$bankPayment = new ReflectionMethod(MonthlyBankEvidence::class, 'payment');
+$originals = [$ref=>['number'=>'АЯИП-000012','party_ref'=>$party,'currency_ref'=>'RUB','status'=>'Проведён']];
+$incoming = ['party'=>$party, 'currency'=>'RUB', 'mentioned'=>[13], 'lines'=>[
+    ['СчетНаОплату_Key'=>$ref,'LineNumber'=>'1','СуммаПлатежа'=>'25.20','СуммаВозврата'=>'0','СуммаВзаиморасчетов'=>'25.20'],
+]];
+$conflict = [];
+$paid = $bankPayment->invokeArgs(null, ['25.20',$incoming,$originals,&$conflict]);
+releaseExpect($paid, [], 'a linked payment with conflicting purpose stays unconfirmed');
+releaseExpect($conflict, ['links'=>[$ref=>'25.20'],'mentioned'=>[13]], 'the journal can show the actual conflicting payment and invoice');
+$incoming['mentioned'] = [12];
+$conflict = [];
+$paid = $bankPayment->invokeArgs(null, ['25.20',$incoming,$originals,&$conflict]);
+releaseExpect([$paid,$conflict], [[$ref=>'25.20'],[]], 'after correcting the purpose the same payment confirms without an override');
