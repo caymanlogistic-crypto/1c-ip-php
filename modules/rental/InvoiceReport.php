@@ -140,9 +140,9 @@ final class InvoiceReport
                 Controller::money($line['net']),Controller::money($line['tax']).'<div class="registry-ui-reason">'.View::e($rate).'%</div>',
                 Controller::money($line['gross'])];
         }
-        return '<h3 class="registry-ui-modal-summary">Подтверждённые строки счёта</h3>'
-            .Controller::table(['Начисление','Период аренды','Предмет аренды','Без НДС','НДС','С НДС'],$rows,
-                ['flex','code','text','money','money','money'],profile:'rental-invoice-evidence');
+        return RentalUI::reviewSection('Подтверждённые строки счёта',
+            Controller::table(['Начисление','Период аренды','Предмет аренды','Без НДС','НДС','С НДС'],$rows,
+                ['flex','code','text','money','money','money'],profile:'rental-invoice-evidence'));
     }
 
     public static function page(): string
