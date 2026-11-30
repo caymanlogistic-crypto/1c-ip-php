@@ -141,6 +141,8 @@ try {
     $date=(string)$xml->Документ->СвСчФакт['ДатаДок'];
     closingCheck($description===$basis['lines'][0]['description'] && $date==='30.11.2026',
         'draft uses the original rental service and document date ('.$date.' · '.$description.')');
+    closingCheck((string)$xml->Документ['ДатаИнфПр']===(new DateTimeImmutable($intent['formed']))->format('d.m.Y'),
+        'XML formation date is assigned at generation and preserved after retry');
     $drafts[$intent['operation']]['DraftIsTransformedToMessageIdList']=[Support::uuid()];
     try {
         $provider->rollback($intent,$persist);

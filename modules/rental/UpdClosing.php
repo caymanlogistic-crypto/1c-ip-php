@@ -94,7 +94,7 @@ final class UpdClosing
             if (isset($proof['reason'])) continue;
             $intent=['month'=>$month,'date'=>$date,'invoice_id'=>$id,'actor'=>(int)$actor['id'],'basis'=>$proof,
                 'mode'=>$action===self::TRIAL ? 'trial' : 'batch','state'=>'queued','sale'=>Support::uuid(),'upd'=>Support::uuid(),
-                'operation'=>Support::uuid(),'formed'=>(new \DateTimeImmutable())->format(DATE_ATOM),'stage'=>'preflight'];
+                'operation'=>Support::uuid(),'stage'=>'preflight'];
             self::write($db,$intent,$journal[$id] ?? null);
             if (++$count>=UpdRegister::MAX_DRAFTS) break;
         }

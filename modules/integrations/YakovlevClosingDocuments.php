@@ -64,6 +64,7 @@ final class YakovlevClosingDocuments
 
         $intent['number']=$record['Number'];
         if (!isset($intent['xml_path'])) {
+            $intent['formed']=(new \DateTimeImmutable())->format(DATE_ATOM);
             $xml=YakovlevReferenceDocuments::closingUpd($intent,$record,$sale,$case);
             $intent['xml_path']=Config::store()->put('records',$xml);
             $intent['xml_sha']=hash('sha256',$xml);
