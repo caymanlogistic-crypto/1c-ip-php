@@ -17,6 +17,7 @@ final class YakovlevReferenceDocuments
             throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_XML');
         }
         $xpath = new \DOMXPath($document);
+        if (!empty($run['monthly'])) $document->documentElement->setAttribute('ВерсПрог','ERP');
         $title = $document->documentElement->firstElementChild;
         $title->setAttribute('ПоФактХЖ','Документ об отгрузке товаров (выполнении работ), передаче имущественных прав (документ об оказании услуг)');
         $xpath->query('./Подписант',$title)->item(0)->setAttribute('Должн','Индивидуальный предприниматель');
@@ -150,7 +151,8 @@ final class YakovlevReferenceDocuments
             $xpath->query($prefix.$element.'/Адрес/АдрИнф')->item(0)->setAttribute('АдрТекст',$party['address']);
         }
         if ($formedAt) {
-            foreach (['СвПрод'=>$seller['bank'],'СвПокуп'=>$buyer['bank']] as $element=>$bank) {
+            foreach (['СвПрод'=>$seller['bank'],'СвПокуп'=>$buyer['bank'] ?? null] as $element=>$bank) {
+                if ($bank===null) continue;
                 $party = $xpath->query($prefix.$element)->item(0);
                 $details = $party->appendChild($document->createElement('БанкРекв'));
                 $details->setAttribute('НомерСчета',$bank['account']);
@@ -170,6 +172,22 @@ final class YakovlevReferenceDocuments
     private static function unit(string $code): string
     {
         return ['055'=>'м2','113'=>'м3','245'=>'кВт.ч','0000'=>'Гкал','362'=>'мес','796'=>'шт'][$code];
+    }
+
+    public static function closingUpd(array $intent,array $doc,array $sale,array $details): string
+    {
+        $number=InvoiceDocument::number($doc['Number']);
+        $basisNumber=InvoiceDocument::number($sale['Number']);
+        if (!preg_match('/\A[0-9А-ЯA-Z-]{1,24}\z/uiD',$number) || !preg_match('/\A[0-9А-ЯA-Z-]{1,24}\z/uiD',$basisNumber)) {
+            throw new \RuntimeException('1С не подтвердила номер УПД или реализации.',409);
+        }
+        $lines=$details['lines'];
+        $metadata=$details['reference'];
+        $totals=['net'=>bcsub($intent['basis']['amount'],$intent['basis']['tax'],2),
+            'gross'=>$intent['basis']['amount'],'vat'=>$intent['basis']['tax']];
+        $record=['id'=>$intent['upd'],'xml_details'=>true,'xml_formed_at'=>$intent['formed'],'date'=>$intent['date'],
+            'number'=>$number,'basis_number'=>$basisNumber]+$totals;
+        return self::upd(['monthly'=>true,'records'=>['upd'=>$record,'invoice'=>['lines'=>$lines]],'reference'=>$metadata])['xml'];
     }
 
     private static function date(string $value): string

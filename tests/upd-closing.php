@@ -1,0 +1,157 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__).'/app/bootstrap.php';
+
+use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevSandbox};
+
+function closingCheck(bool $valid,string $case): void
+{
+    if (!$valid) throw new RuntimeException($case);
+    echo "PASS $case\n";
+}
+
+if (PHP_SAPI!=='cli' || getenv('APP_STAND')) throw new RuntimeException('Local closing fixture only.');
+$journal=APP_ROOT.'/private/integrations/yakovlev-diadoc-monthly-closing.json';
+if (is_file($journal)) throw new RuntimeException('Closing fixture needs an empty local journal.');
+\Modules\Integrations\Config::key();
+
+$basis=['ref'=>Support::uuid(),'party'=>Support::uuid(),'contract'=>Support::uuid(),'month'=>'2026-11',
+    'includesTax'=>false,'amount'=>'105.00','tax'=>'5.00','lines'=>[['description'=>'Аренда офиса № 10 за ноябрь 2026 г.',
+        'item'=>Support::uuid(),'quantity'=>'1.000','price'=>'100.00','net'=>'100.00','tax'=>'5.00','gross'=>'105.00']]];
+$intent=['basis'=>$basis,'month'=>'2026-11','date'=>'2026-11-30','sale'=>Support::uuid(),'upd'=>Support::uuid(),
+    'operation'=>Support::uuid(),'formed'=>'2026-11-30T17:00:00+03:00','state'=>'running'];
+$item=$basis['lines'][0]['item'];
+$currency=Support::uuid();
+$sample=['Posted'=>true,'DeletionMark'=>false,'Организация_Key'=>OnecMapping::ORGANIZATION,'ВалютаДокумента_Key'=>$currency,
+    'ВидОперации'=>'Услуги','СчетУчетаРасчетовСКонтрагентом_Key'=>Support::uuid(),'СчетУчетаРасчетовПоАвансам_Key'=>Support::uuid(),
+    'Услуги'=>[['Номенклатура_Key'=>$item,'СтавкаНДС'=>'НДС5','Субконто_Type'=>'StandardODATA.Catalog_НоменклатурныеГруппы',
+        'СчетДоходов_Key'=>Support::uuid(),'СчетРасходов_Key'=>Support::uuid(),'Субконто'=>Support::uuid(),
+        'СчетУчетаНДСПоРеализации_Key'=>Support::uuid()]]];
+$expected=YakovlevClosingSale::body($intent,$basis,['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
+$seller=['name'=>'ИП Пример','inn'=>'390613939405','surname'=>'Примеров','given'=>'Иван','patronymic'=>'Иванович',
+    'ogrnip'=>'326990000000010','registration'=>'01.01.2026','address'=>'Адрес магазина, д. 1','okpo'=>'1234567890','phone'=>'+70000000000',
+    'edo'=>'2BM-390613939405-202201010000000000001','bank'=>['name'=>'Учебный банк','bik'=>'111111111',
+        'account'=>'11111111111111111111','correspondent'=>'22222222222222222222']];
+$buyer=['name'=>'ООО «Арендатор»','inn'=>'9900007196','kpp'=>'990001001','address'=>'Адрес организации, д. 2',
+    'edo'=>'2BM-9900007196-990001001-202201010000000000002'];
+$sellerBox=['box'=>YakovlevDiadocApi::SELLER_BOX,'edo'=>$seller['edo']];
+$buyerBox=['box'=>Support::uuid(),'edo'=>$buyer['edo'],'inn'=>$buyer['inn'],'kpp'=>$buyer['kpp']];
+$intent['case']=['sale_body'=>OnecMapping::json($expected),'buyer'=>$buyer,'boxes'=>[$sellerBox,$buyerBox],
+    'lines'=>[array_replace($basis['lines'][0],['unit'=>'362'])],
+    'reference'=>['contract_number'=>'А-10','contract_date'=>'2025-01-01','lines'=>[['code'=>'TEST-SVC']], 'rent'=>compact('seller','buyer')]];
+
+$documents=[];
+$writes=[];
+$issueLost=true;
+$onecExchange=static function(string $method,string $url,array $headers,?array $body)use(&$documents,&$writes,&$issueLost):array {
+    $path=rawurldecode(parse_url($url,PHP_URL_PATH));
+    $kind=str_contains($path,'СчетФактураВыданный') ? 'upd' : 'sale';
+    preg_match("/guid'([a-f0-9-]{36})'/",$path,$match);
+    $key=$match[1] ?? $body['Ref_Key'] ?? null;
+    if ($method==='GET') {
+        if ($key) return isset($documents[$key]) ? [200,$documents[$key]] : [404,null];
+        $rows=array_values(array_filter($documents,static fn(array $row):bool=>$row['type']===$kind));
+        return [200,['odata.count'=>count($rows),'value'=>$rows]];
+    }
+    $writes[]=$method.' '.$path;
+    if ($method==='DELETE') {
+        unset($documents[$key]);
+        return [204,null];
+    }
+    if ($method==='PATCH') {
+        $documents[$key]=array_replace($documents[$key],$body);
+        return [204,null];
+    }
+    if (str_ends_with($path,'/Post') || str_ends_with($path,'/Unpost')) {
+        $documents[$key]['Posted']=str_ends_with($path,'/Post');
+        return [204,null];
+    }
+    if (isset($documents[$key])) throw new RuntimeException('Duplicate fake 1C creation.');
+    $record=Support::decode(OnecMapping::json($body));
+    $documents[$key]=$record+['type'=>$kind,'Posted'=>false,'DeletionMark'=>false,'Number'=>$kind==='sale' ? '1234':'1235','DataVersion'=>'WzE='];
+    if ($kind==='upd' && $issueLost) {
+        $issueLost=false;
+        throw new RuntimeException('ONEC_SANDBOX_NETWORK_28');
+    }
+    return [201,$documents[$key]];
+};
+$drafts=[];
+$draftLost=true;
+$diadocExchange=static function(string $method,string $url,array $headers,?string $body)use(&$drafts,&$draftLost,$seller,$buyer,$sellerBox,$buyerBox):array {
+    $path=parse_url($url,PHP_URL_PATH);
+    parse_str(parse_url($url,PHP_URL_QUERY) ?? '',$query);
+    return match ($path) {
+        '/connect/token'=>[200,['token_type'=>'Bearer','access_token'=>str_repeat('a',40)]],
+        '/GetMyOrganizations'=>[200,['Organizations'=>[['Inn'=>$seller['inn'],'FnsParticipantId'=>$seller['edo'],
+            'Boxes'=>[['BoxIdGuid'=>$sellerBox['box']]]]]]],
+        '/V3/GetCounteragents'=>[200,['Counteragents'=>[['CurrentStatus'=>'IsMyCounteragent','Organization'=>['Inn'=>$buyer['inn'],
+            'Kpp'=>$buyer['kpp'],'IsActive'=>true,'FnsParticipantId'=>$buyer['edo'],'Boxes'=>[['BoxIdGuid'=>$buyerBox['box']]]]]]]],
+        '/V3/GetDocuments'=>[200,['Documents'=>[]]],
+        '/V3/PostMessage'=>(static function()use($body,$query,&$drafts,&$draftLost):array {
+            $payload=json_decode($body,true,16,JSON_THROW_ON_ERROR);
+            $title=$payload['DocumentAttachments'][0];
+            if (($payload['IsDraft'] ?? null)!==true || ($payload['StrictDraftValidation'] ?? null)!==true
+                || isset($title['SignedContent']['Signature']) || $title['Function']!=='СЧФДОП') throw new RuntimeException('Unsafe fake draft.');
+            $op=$query['operationId'];
+            $drafts[$op]??=['IsDraft'=>true,'MessageId'=>Support::uuid(),'FromBoxId'=>$payload['FromBoxId'],'ToBoxId'=>$payload['ToBoxId'],
+                'Entities'=>[['EntityId'=>Support::uuid(),'EntityType'=>'Attachment','AttachmentType'=>'UniversalTransferDocument',
+                    'Content'=>['Data'=>$title['SignedContent']['Content']]]]];
+            if ($draftLost) { $draftLost=false; throw new RuntimeException('DIADOC_LOCAL_NETWORK'); }
+            return [200,$drafts[$op]];
+        })(),
+        '/V6/GetMessage'=>(static function()use($query,&$drafts):array {
+            foreach ($drafts as $draft) if ($draft['MessageId']===$query['messageId']) return [200,$draft];
+            return [404,null];
+        })(),
+        '/RecycleDraft'=>(static function()use($query,&$drafts):array {
+            foreach ($drafts as &$draft) if ($draft['MessageId']===$query['draftId']) $draft['DraftIsRecycled']=true;
+            return [200,[]];
+        })(),
+        default=>throw new RuntimeException('Unexpected Diadoc call.'),
+    };
+};
+$scope=['sale'=>$intent['sale'],'upd'=>$intent['upd'],'samples'=>[]];
+$onec=new YakovlevSandbox(['username'=>'fixture','password'=>'fixture'],$item,1,exchange:$onecExchange,reference:['rent'=>true],closing:$scope);
+$ref=new ReflectionClass(YakovlevDiadocApi::class);
+$api=$ref->newInstanceWithoutConstructor();
+$ref->getConstructor()->invoke($api,['client_id'=>'fixture','client_secret'=>'fixture','refresh_token'=>'fixture'],$journal,$diadocExchange,true);
+$ref->getMethod('authorize')->invoke($api);
+$provider=new YakovlevClosingDocuments($onec,static fn(string $month,Closure $work):mixed=>$work($api));
+$stages=[];
+$persist=static function(array $row)use(&$stages):void { $stages[]=$row['stage']; };
+
+try {
+    for ($attempt=0;$attempt<2;$attempt++) {
+        try {
+            $provider->issue($intent,[],$persist);
+            throw new LogicException('Expected lost confirmation.');
+        } catch (RuntimeException $error) {
+            closingCheck(in_array($error->getMessage(),['ONEC_SANDBOX_NETWORK_28','DIADOC_LOCAL_NETWORK'],true),
+                'lost confirmation stays tied to the same release attempt ('.$error->getMessage().')');
+        }
+    }
+    $provider->issue($intent,[],$persist);
+    closingCheck($intent['state']==='saved' && count($documents)===2 && count($drafts)===1,'retry creates exactly one posted UPD and one draft');
+    $doc=reset($drafts);
+    $rendered=base64_decode($doc['Entities'][0]['Content']['Data'],true);
+    $xml=simplexml_load_string($rendered,SimpleXMLElement::class,LIBXML_NONET);
+    closingCheck($xml!==false, 'draft XML can be parsed from Diadoc');
+    $description=(string)$xml->Документ->ТаблСчФакт->СведТов['НаимТов'];
+    $date=(string)$xml->Документ->СвСчФакт['ДатаДок'];
+    closingCheck($description===$basis['lines'][0]['description'] && $date==='30.11.2026',
+        'draft uses the original rental service and document date ('.$date.' · '.$description.')');
+    $drafts[$intent['operation']]['DraftIsTransformedToMessageIdList']=[Support::uuid()];
+    try {
+        $provider->rollback($intent,$persist);
+        throw new LogicException('Rollback touched a transformed draft.');
+    } catch (RuntimeException $error) {
+        closingCheck(count($documents)===2 && empty($drafts[$intent['operation']]['DraftIsRecycled']), 'rollback stops when a draft is already sent');
+    }
+    unset($drafts[$intent['operation']]['DraftIsTransformedToMessageIdList']);
+    $provider->rollback($intent,$persist);
+    closingCheck($intent['state']==='rolled_back' && !$documents && $drafts[$intent['operation']]['DraftIsRecycled'],
+        'rollback removes only the confirmed draft and the two allocated 1C records');
+} finally {
+    if (is_file($journal)) unlink($journal);
+}

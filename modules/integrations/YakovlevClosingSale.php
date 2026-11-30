@@ -1,0 +1,96 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Integrations;
+
+use Modules\Rental\{InvoicePeriods, YakovlevInvoiceCoverage};
+use RuntimeException;
+
+final class YakovlevClosingSale
+{
+    private const HEADER=['СчетУчетаРасчетовСКонтрагентом_Key','СчетУчетаРасчетовПоАвансам_Key'];
+    private const ACCOUNTS=['СчетДоходов_Key','СчетРасходов_Key','Субконто','СчетУчетаНДСПоРеализации_Key'];
+
+    public static function body(array $intent,array $basis,array $source,array $samples): array
+    {
+        $currency=OnecMapping::guid($source['ВалютаДокумента_Key'] ?? null);
+        $body=['Ref_Key'=>$intent['sale'],'Date'=>$intent['date'].'T00:00:00','ВидОперации'=>'Услуги',
+            'Организация_Key'=>OnecMapping::ORGANIZATION,'Контрагент_Key'=>$basis['party'],'ДоговорКонтрагента_Key'=>$basis['contract'],
+            'ВалютаДокумента_Key'=>$currency,'СчетНаОплатуПокупателю_Key'=>$basis['ref'],
+            'СуммаВключаетНДС'=>$basis['includesTax'],'СуммаДокумента'=>new OnecNumber($basis['amount']),
+            'КурсВзаиморасчетов'=>new OnecNumber('1'),'КратностьВзаиморасчетов'=>new OnecNumber('1'),
+            'СпособЗачетаАвансов'=>'Автоматически','Услуги'=>[]];
+        foreach ($basis['lines'] as $index=>$line) {
+            $sample=$samples[$line['item']] ?? [];
+            $template=array_values(array_filter($sample['Услуги'] ?? [],static fn(array $item): bool=>
+                ($item['Номенклатура_Key'] ?? null)===$line['item'] && ($item['СтавкаНДС'] ?? null)==='НДС5'));
+            if (($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
+                || ($sample['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION || ($sample['ВалютаДокумента_Key'] ?? null)!==$currency
+                || ($sample['ВидОперации'] ?? null)!=='Услуги' || !$template
+                || ($template[0]['Субконто_Type'] ?? null)!=='StandardODATA.Catalog_НоменклатурныеГруппы') {
+                throw new RuntimeException('Не подтверждены счета учёта услуги по проведённой реализации 1С.',409);
+            }
+            foreach (self::HEADER as $field) {
+                $expected=OnecMapping::guid($sample[$field] ?? null);
+                if (($body[$field] ?? $expected)!==$expected) throw new RuntimeException('Строки аренды используют разные счета расчётов 1С.',409);
+                $body[$field]=$expected;
+            }
+            $service=['LineNumber'=>(string)($index+1),'Номенклатура_Key'=>$line['item'],'Содержание'=>$line['description'],
+                'СтавкаНДС'=>'НДС5','СчетНаОплатуПокупателю_Key'=>$basis['ref'],'Субконто_Type'=>$template[0]['Субконто_Type'],
+                'Количество'=>new OnecNumber($line['quantity']),'Цена'=>new OnecNumber($line['price']),
+                'Сумма'=>new OnecNumber($basis['includesTax'] ? $line['gross'] : $line['net']),'СуммаНДС'=>new OnecNumber($line['tax'])];
+            foreach (self::ACCOUNTS as $field) $service[$field]=OnecMapping::guid($template[0][$field] ?? null);
+            $body['Услуги'][]=$service;
+        }
+        return $body;
+    }
+
+    public static function verify(array $row,array $expected): bool
+    {
+        if (($row['DeletionMark'] ?? null)!==false || !is_bool($row['Posted'] ?? null) || empty($row['Number'])
+            || !is_array($row['Услуги'] ?? null) || count($row['Услуги'])!==count($expected['Услуги'])) return false;
+        foreach (['Ref_Key','Организация_Key','СчетНаОплатуПокупателю_Key','Контрагент_Key','ДоговорКонтрагента_Key',
+            'ВалютаДокумента_Key','ВидОперации','СуммаВключаетНДС','СпособЗачетаАвансов',...self::HEADER] as $field) {
+            if (($row[$field] ?? null)!==$expected[$field]) return false;
+        }
+        if (substr($row['Date'] ?? '',0,10)!==substr($expected['Date'],0,10)
+            || !self::sameNumber($row['СуммаДокумента'] ?? null,$expected['СуммаДокумента'])) return false;
+        foreach ($expected['Услуги'] as $index=>$line) {
+            $received=$row['Услуги'][$index];
+            foreach (['Содержание','Номенклатура_Key','СтавкаНДС','СчетНаОплатуПокупателю_Key','Субконто_Type',...self::ACCOUNTS] as $field) {
+                if (($received[$field] ?? null)!==$line[$field]) return false;
+            }
+            foreach (['Количество','Цена','Сумма','СуммаНДС'] as $field) {
+                if (!self::sameNumber($received[$field] ?? null,$line[$field])) return false;
+            }
+        }
+        return true;
+    }
+
+    public static function duplicate(array $sale,array $basis): bool
+    {
+        $headerLinked=($sale['СчетНаОплатуПокупателю_Key'] ?? null)===$basis['ref'];
+        if ($headerLinked && empty($sale['Услуги'])) return true;
+        $items=array_column($basis['lines'],'item');
+        foreach ($sale['Услуги'] ?? [] as $line) {
+            $link=$line['СчетНаОплатуПокупателю_Key'] ?? $sale['СчетНаОплатуПокупателю_Key'] ?? '';
+            $linked=$link===$basis['ref'] || $headerLinked;
+            if (!$linked && (!in_array($line['Номенклатура_Key'] ?? null,$items,true)
+                || (is_string($link) && $link!=='' && $link!=='00000000-0000-0000-0000-000000000000'))) continue;
+            try {
+                [$period]=YakovlevInvoiceCoverage::period(trim($line['Содержание'] ?? ''),substr($sale['Date'],0,10));
+            } catch (\DomainException) {
+                if ($linked) return true;
+                $period=InvoicePeriods::month(substr($sale['Date'] ?? '',0,7));
+            }
+            if ($period===$basis['month']) return true;
+        }
+        return false;
+    }
+
+    private static function sameNumber(mixed $actual,OnecNumber $expected): bool
+    {
+        $actual=Support::money($actual);
+        return $actual!==null && bccomp($actual,$expected->decimal,8)===0;
+    }
+}
