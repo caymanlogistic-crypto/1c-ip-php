@@ -30,9 +30,15 @@ $reference=['contract_number'=>'Т-405-WEB-01','contract_date'=>'2026-10-01','re
 ]];
 $settings=['scope'=>'yakovlev-production-planex-training','base'=>Client::PRODUCTION_BASE,'profile'=>'fixture','actor'=>12];
 $read=['scope'=>'yakovlev-get-only','profile'=>'fixture','organization'=>OnecMapping::ORGANIZATION];
-Client::assertProductionCase($settings,$read,$reference);
-foreach (['base'=>Client::BASE,'actor'=>0,'profile'=>'alien'] as $key=>$value) {
+need(Client::assertProductionCase($settings,$read,$reference)==='fixture','Keep existing deployments working without an override');
+$settings['training_profile']='fixture-planex-training';
+need(Client::assertProductionCase($settings,$read,$reference)==='fixture-planex-training','Use the dedicated profile for the guarded training run');
+foreach (['base'=>Client::BASE,'actor'=>0,'profile'=>'alien','training_profile'=>'../other'] as $key=>$value) {
     rejected(fn()=>Client::assertProductionCase(array_replace($settings,[$key=>$value]),$read,$reference),'ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+}
+foreach ([null,'',12] as $value) {
+    rejected(fn()=>Client::assertProductionCase(array_replace($settings,['training_profile'=>$value]),$read,$reference),
+        'ONEC_YAKOVLEV_PRODUCTION_CONFIG');
 }
 $foreign=$reference;
 $foreign['rent']['buyer']['inn']='1234567890';
