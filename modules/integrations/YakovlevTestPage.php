@@ -156,11 +156,17 @@ final class YakovlevTestPage
             $available = $local || ($sandbox!==null && in_array($slot,YakovlevSandboxRun::GROUPS,true)
                 && (!in_array($slot,['sale','upd'],true) || $sandbox->saleSample!==null));
             $body .= self::operation($run,$slot,$group,$edo?$canEditEdo:$canEditOnec,$live,$available,$notice===$slot,
-                $slot==='sale' && $saleCanDelete,$production,$slot==='upd' && $productionDraftOpen);
+                $slot==='sale' && $saleCanDelete,$production,$productionDraftOpen
+                    && ($slot==='upd' || ($run['pending']['operation']??null)==='delete'));
         }
         $body .= '</tbody></table></div></section>';
         if ($liveRun && YakovlevSandboxRun::canRetryUpd($run)) {
             $body .= self::pendingUpdDialogs($run,$production,$productionDraftOpen);
+        }
+        if ($liveRun && !$productionDraftOpen && YakovlevSandboxRun::canRetryDeletion($run)) {
+            $title = YakovlevTestRun::GROUPS[$run['pending']['kind']][0];
+            $body .= self::confirm('yakovlev-retry-deletion','Повторить удаление','retry:delete',
+                Support::e('ERP ещё раз проверит запись на шаге «'.$title.'» и повторит удаление, если эта запись осталась в 1С.'));
         }
         if ($canClean) {
             $body .= self::confirm('yakovlev-cleanup','Очистить прогон','cleanup',
@@ -216,6 +222,9 @@ final class YakovlevTestPage
         if (!$draftOpen && YakovlevSandboxRun::canCancelUpd($run)) {
             $html .= '<button type="button" class="btn btn-secondary" data-dialog="yakovlev-upd-cancel">Отменить попытку</button>';
         }
+        if (!$draftOpen && YakovlevSandboxRun::canRetryDeletion($run)) {
+            $html .= '<button type="button" class="btn btn-secondary" data-dialog="yakovlev-retry-deletion">Повторить удаление</button>';
+        }
         return $html.'</div>';
     }
 
@@ -245,7 +254,7 @@ final class YakovlevTestPage
             throw new \RuntimeException('Другая операция учебного прогона ещё выполняется.',409);
         }
         try {
-            if (in_array($action,['cleanup','undo:upd'],true)) {
+            if (in_array($action,['cleanup','undo:upd','retry:delete'],true)) {
                 $receipts = YakovlevDiadocApi::productionReceipts();
                 if (self::draftOpen($receipts['drafts'][$receipts['last_draft']??'']??[])) {
                     throw new \RuntimeException('Сначала завершите операцию с черновиком Диадока и удалите черновик.',409);
@@ -340,7 +349,13 @@ final class YakovlevTestPage
             if (!$progress) return ['',false];
             $current = $liveRun->read();
             return [self::explain($current['results'][$slot]['status']),
-                isset($current['pending']) && !YakovlevSandboxRun::canCancelUpd($current)];
+                isset($current['pending']) && !YakovlevSandboxRun::canCancelUpd($current)
+                    && !YakovlevSandboxRun::canRetryDeletion($current)];
+        }
+        if ($liveRun && $action==='retry:delete') {
+            $message = $liveRun->retryDeletion($runId,$revision);
+            $_SESSION['yakovlev_cleanup_notice'][$actor] = $message;
+            return [$message,str_starts_with($message,'Очистка приостановлена')];
         }
         if ($liveRun && $action==='retry:upd') {
             $current=$liveRun->apply('upd',true,$runId,$revision,retry:true);
@@ -434,9 +449,13 @@ final class YakovlevTestPage
             return $html.'<span class="registry-ui-missing">—</span></td></tr>';
         }
         if (isset($run['pending'])) {
-            $actions = $run['pending']['kind']===$slot ? self::pendingActions($run,$draftOpen)
-                : '<span class="registry-ui-missing">—</span>';
-            return $html.$actions.'</td></tr>';
+            $waitingFor = $run['pending']['kind'];
+            if ($waitingFor===$slot) return $html.self::pendingActions($run,$draftOpen).'</td></tr>';
+            if (($run['pending']['operation']??null)==='delete' && in_array($slot,YakovlevSandboxRun::cleanupOrder($run),true)) {
+                $hint = 'Сначала завершите удаление на шаге «'.YakovlevTestRun::GROUPS[$waitingFor][0].'».';
+                return $html.'<span class="registry-ui-secondary">'.Support::e($hint).'</span></td></tr>';
+            }
+            return $html.'<span class="registry-ui-missing">—</span></td></tr>';
         }
         $problem = $live ? YakovlevSandboxRun::problem(...) : YakovlevTestRun::problem(...);
         $addProblem = $problem($run,$slot,true);
@@ -550,6 +569,9 @@ final class YakovlevTestPage
         }
         if ($code!==null && preg_match('/\AONEC_SANDBOX_CREATE_HTTP_([45]\d\d)\z/D',$code,$http)) {
             return $summary.' 1С вернула HTTP '.$http[1].' при создании документа.';
+        }
+        if ($code!==null && preg_match('/\AONEC_SANDBOX_DELETE_HTTP_([45]\d\d)\z/D',$code,$http)) {
+            return $summary.' 1С вернула HTTP '.$http[1].' при удалении.';
         }
         $accessFailure = $code!==null ? YakovlevSandbox::accessFailure($code) : null;
         if ($accessFailure!==null) return $accessFailure;

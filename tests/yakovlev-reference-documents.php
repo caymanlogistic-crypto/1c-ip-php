@@ -258,10 +258,10 @@ try {
     unlink($retryFile.'.lock');
 }
 
-$plainError = new \Modules\Integrations\YakovlevUpdCreateError(500,null,"Ошибка 1С\n".str_repeat('я',650),date(DATE_ATOM),[]);
+$plainError = new \Modules\Integrations\YakovlevOnecHttpError('CREATE',500,null,"Ошибка 1С\n".str_repeat('я',650),date(DATE_ATOM),[]);
 verify(mb_strlen($plainError->details['messages'][0])===601
     && str_starts_with($plainError->details['messages'][0],'Ошибка 1С '),'Bound the UTF-8 plain-text fallback');
-$emptyError = new \Modules\Integrations\YakovlevUpdCreateError(500,null,'<html>Proxy error</html>',date(DATE_ATOM),[]);
+$emptyError = new \Modules\Integrations\YakovlevOnecHttpError('CREATE',500,null,'<html>Proxy error</html>',date(DATE_ATOM),[]);
 verify($emptyError->details['messages']===[],'No diagnostic text is invented for an HTML response');
 
 $progress = new \Modules\Integrations\YakovlevTestProgress();

@@ -3,13 +3,13 @@ declare(strict_types=1);
 
 namespace Modules\Integrations;
 
-final class YakovlevUpdCreateError extends \RuntimeException
+final class YakovlevOnecHttpError extends \RuntimeException
 {
     public readonly array $details;
 
-    public function __construct(int $status,mixed $response,?string $plain,string $sentAt,array $profile)
+    public function __construct(string $operation,int $status,mixed $response,?string $plain,string $sentAt,array $profile)
     {
-        parent::__construct('ONEC_SANDBOX_CREATE_HTTP_'.$status);
+        parent::__construct('ONEC_SANDBOX_'.$operation.'_HTTP_'.$status);
         $error = is_array($response) ? ($response['odata.error']??$response['error']??null) : null;
         $secrets = array_filter([$profile['username']??null,$profile['password']??null],
             static fn(?string $value): bool=>$value!==null && $value!=='');

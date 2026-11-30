@@ -46,7 +46,10 @@ $collections = ['Catalog_Контрагенты'=>'party','Catalog_Догово�
     'Catalog_Валюты'=>'currency','Catalog_Организации'=>'organization','Catalog_Номенклатура'=>'item',
     'Document_СчетНаОплатуПокупателю'=>'invoice','Document_РеализацияТоваровУслуг'=>'sale',
     'Document_СчетФактураВыданный'=>'upd','Document_СчетФактураВыданный_ДокументыОснования'=>'upd_basis'];
+$initialRows = $rows;
+$initialRun = $state;
 $writes = [];
+$rejectSaleDelete = false;
 $failSaleRead = true;
 $loseSaleDeleteReceipt = true;
 $loseUpdUnpostReceipt = false;
@@ -57,7 +60,7 @@ $unpostReads = 0;
 $foreign = true;
 $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
     static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,&$loseSaleDeleteReceipt,&$foreign,&$failSaleRead,
-        &$staleDeletedSale,&$deletedSaleReads,&$unpostReads,&$loseUpdUnpostReceipt,&$loseUpdDeleteReceipt,
+        &$staleDeletedSale,&$deletedSaleReads,&$unpostReads,&$loseUpdUnpostReceipt,&$loseUpdDeleteReceipt,&$rejectSaleDelete,
         $collections,$ids,$base,$prefix,$amounts,$references):array {
         verify(str_starts_with($url,YakovlevSandbox::BASE),'The transport is pinned to the demo publication');
         $rest = rawurldecode(substr(explode('?',$url,2)[0],strlen(YakovlevSandbox::BASE)));
@@ -123,6 +126,9 @@ $api = new YakovlevSandbox([], $item, PHP_INT_MAX, Support::uuid(),
             }
         } elseif ($method==='DELETE') {
             verify(in_array('If-Match: QQ==',$headers,true) && empty($rows[$kind]['Posted']),'Only unposted records can be deleted');
+            if ($kind==='sale' && $rejectSaleDelete) {
+                return [500,['odata.error'=>['message'=>['value'=>'Удаление отклонено тестовым провайдером.']]]];
+            }
             $removed = $rows[$kind];
             unset($rows[$kind]);
             if ($kind==='upd' && $loseUpdDeleteReceipt) {
@@ -193,7 +199,9 @@ try {
     $service->clean($state['id'],$state['revision']);
     $state = $service->read();
     verify($state['pending']['kind']==='sale' && $state['pending']['operation']==='delete'
-        && $state['results']['sale']['status']===YakovlevSandboxRun::UNCONFIRMED,'An unconfirmed DELETE holds the remainder');
+        && YakovlevSandboxRun::canRetryDeletion($state)
+        && str_contains($state['results']['sale']['status'],YakovlevSandbox::NETWORK_TIMEOUT),
+        'A still-present read shows retry and retains the error while holding earlier steps');
     verify($writes===['PATCH:sale','POST:sale:Post','PATCH:sale','POST:upd:Unpost','DELETE:upd','POST:sale:Unpost','DELETE:sale'],
         'The delayed unpost is confirmed automatically before deletion, without replaying it');
 
@@ -226,6 +234,49 @@ try {
     $cleanInvoice = $service->apply('invoice',false,$invoice['id'],$invoice['revision']);
     verify(!isset($rows['invoice']) && isset($rows['contract']) && end($writes)==='DELETE:invoice'
         && YakovlevSandboxRun::problem($cleanInvoice,'invoice',false)!==null,'Invoice deletion preserves the contract');
+    $rows=$initialRows;
+    $rows['sale']['Posted']=false;
+    $trial=$initialRun;
+    $trial['records']['sale']['posted']=false;
+    $trial['pending']=['operation'=>'delete','kind'=>'sale','id'=>$ids['sale']];
+    file_put_contents($file,Support::json($trial));
+    $before=count($writes);
+    try {
+        $service->retryDeletion($trial['id'],$trial['revision']);
+        verify(false,'A pending deletion without a confirmed read must not retry');
+    } catch (RuntimeException $e) {
+        verify($e->getCode()===409 && count($writes)===$before,'A missing proof blocks writes');
+    }
+    $service->reconcile($trial['id'],$trial['revision']);
+    $ready=$service->read();
+    verify(YakovlevSandboxRun::canRetryDeletion($ready) && count($writes)===$before
+        && $ready['results']['sale']['date']===$trial['records']['sale']['date'],
+        'A read confirms the original realization is still present and preserves its date');
+    $rejectSaleDelete=true;
+    $notice=$service->retryDeletion($ready['id'],$ready['revision']);
+    $denied=$service->read();
+    verify(str_starts_with($notice,'Очистка приостановлена') && count($writes)===$before+1
+        && end($writes)==='DELETE:sale' && YakovlevSandboxRun::canRetryDeletion($denied)
+        && $denied['pending']['failure_code']==='ONEC_SANDBOX_DELETE_HTTP_500'
+        && $denied['pending']['provider_error']['messages']===['Удаление отклонено тестовым провайдером.'],
+        'A failed retry targets only this sale and retains provider evidence');
+    $rejectSaleDelete=false;
+    $notice=$service->retryDeletion($denied['id'],$denied['revision']);
+    $removed=$service->read();
+    verify(str_contains($notice,'Удаление подтверждено') && !isset($removed['records']['sale'],$removed['pending'])
+        && count($writes)===$before+2 && end($writes)==='DELETE:sale' && isset($rows['invoice'],$rows['party']),
+        'A successful retry unblocks the remaining steps without removing other records');
+
+    file_put_contents($file,Support::json($ready));
+    $notice=$service->retryDeletion($ready['id'],$ready['revision']);
+    verify(str_contains($notice,'Удаление подтверждено') && count($writes)===$before+2,
+        'If the former delete took effect, retry confirms absence without a second write');
+
+    $rows=$initialRows;
+    file_put_contents($file,Support::json($ready));
+    $service->retryDeletion($ready['id'],$ready['revision']);
+    verify(!YakovlevSandboxRun::canRetryDeletion($service->read()) && count($writes)===$before+2,
+        'A record that has been posted again cannot be deleted by the retry');
     echo "Sandbox native UPD and cleanup commands OK\n";
 } finally {
     foreach ([$file,$file.'.tmp',$file.'.lock'] as $path) if (is_file($path)) unlink($path);
