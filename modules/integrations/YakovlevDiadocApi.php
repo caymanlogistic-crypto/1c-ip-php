@@ -16,6 +16,7 @@ final class YakovlevDiadocApi
     public const BUYER_EDO = '2BM-5406854242-540601001-202605201042487471553';
     public const XML_LIMIT = 1048576;
     private const PRODUCTION_JOURNAL = '/private/integrations/yakovlev-diadoc-production-planex.json';
+    private const CLOSING_JOURNAL = '/private/integrations/yakovlev-diadoc-monthly-closing.json';
     private const API = 'https://diadoc-api.kontur.ru';
     private const IDENTITY = 'https://identity.kontur.ru/connect/token';
     private string $accessToken;
@@ -35,6 +36,109 @@ final class YakovlevDiadocApi
         if (getenv('APP_STAND')!=='ui' || $sandbox->actor!==$actor) return null;
         if (!$sandbox->production) return self::configured();
         return self::configured(journal:APP_ROOT.self::PRODUCTION_JOURNAL,draftOnly:true);
+    }
+
+    public static function closing(string $month,Closure $work): mixed
+    {
+        if (!YakovlevSandbox::closingSettings($month)) throw new RuntimeException('Профиль закрывающих УПД не настроен.',409);
+        $lock=fopen(APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json.lock','c');
+        if (!$lock) throw new RuntimeException('DIADOC_LOCAL_STATE');
+        try {
+            if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
+            $api=self::configured(journal:APP_ROOT.self::CLOSING_JOURNAL,draftOnly:true);
+            if (!$api) throw new RuntimeException('DIADOC_LOCAL_AUTH');
+            $api->authorize();
+            return $work($api);
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    public function closingBoxes(string $inn,string $kpp,string $month): array
+    {
+        $this->assertClosing();
+        $seller=$this->sellerBox();
+        $list=$this->request('GET','/V3/GetCounteragents',['myBoxId'=>$seller['box'],'counteragentStatus'=>'IsMyCounteragent','query'=>$inn]);
+        $possible=[];
+        foreach ($list['Counteragents'] ?? [] as $match) {
+            $org=$match['Organization'] ?? [];
+            if (($org['Inn'] ?? null)!==$inn || ($org['Kpp'] ?? null)!==$kpp || empty($org['IsActive'])
+                || !empty($org['IsTest']) || ($match['CurrentStatus'] ?? null)!=='IsMyCounteragent'
+                || !preg_match('/\A[A-Za-z0-9-]{15,85}\z/D',$org['FnsParticipantId'] ?? '')) continue;
+            foreach ($org['Boxes'] ?? [] as $box) {
+                $key=self::boxId($box['BoxIdGuid'] ?? $box['BoxId'] ?? '');
+                if ($key!==null && $key!==$seller['box']) $possible[$key]=['box'=>$key,'edo'=>$org['FnsParticipantId'],'inn'=>$inn,'kpp'=>$kpp];
+            }
+        }
+        if (count($possible)>1) {
+            $start=new \DateTimeImmutable($month.'-01');
+            $possible=array_filter($possible,function(array $buyer)use($seller,$start):bool {
+                $recent=$this->request('GET','/V3/GetDocuments',['boxId'=>$seller['box'],'counteragentBoxId'=>$buyer['box'],
+                    'filterCategory'=>'UniversalTransferDocument.Outbound','fromDocumentDate'=>$start->modify('-2 months')->format('d.m.Y'),
+                    'toDocumentDate'=>$start->modify('-1 day')->format('d.m.Y')]);
+                return !empty($recent['Documents']);
+            });
+        }
+        if (count($possible)!==1) throw new RuntimeException('Диадок не подтвердил один действующий ящик арендатора. Проверьте обмен в Диадоке.',409);
+        return [$seller,reset($possible)];
+    }
+
+    public function closingDraft(string $key,array $seller,array $buyer,string $xml): array
+    {
+        $this->assertClosing();
+        $document=self::validateXml($xml,$buyer['inn'],$buyer['kpp']);
+        $state=$this->receipts();
+        if (!isset($state['drafts'][$key]['message'])) {
+            $other=$this->request('GET','/V3/GetDocuments',['boxId'=>$seller['box'],'counteragentBoxId'=>$buyer['box'],
+                'filterCategory'=>'UniversalTransferDocument.Outbound','documentNumber'=>$document['number']]);
+            foreach ($other['Documents'] ?? [] as $existing) {
+                if (($existing['DocumentDate'] ?? null)===$document['date'] && empty($existing['IsDeleted'])) {
+                    throw new RuntimeException('УПД с этим номером и датой уже есть в исходящих Диадока.',409);
+                }
+            }
+        }
+        $receipt=$this->draft($state,$seller,$buyer,$document,$xml,$key);
+        $checked=$this->readDraft(['boxId'=>$seller['box'],'messageId'=>$receipt['message'],'entityId'=>$receipt['entity'],'injectEntityContent'=>'true']);
+        $this->assertClosingReceipt($checked,$receipt,$seller,$buyer);
+        return $receipt;
+    }
+
+    public function rollbackClosingDraft(string $key,array $seller,array $buyer): void
+    {
+        $this->assertClosing();
+        $state=$this->receipts();
+        $receipt=$state['drafts'][$key] ?? [];
+        if (!$receipt || !empty($receipt['removed'])) return;
+        if (empty($receipt['message'])) throw new RuntimeException('Сначала повторите сверку сохранения черновика Диадока.',409);
+        $query=['boxId'=>$seller['box'],'messageId'=>$receipt['message'],'entityId'=>$receipt['entity'],'injectEntityContent'=>'true'];
+        $checked=$this->readDraft($query);
+        if (!$this->absentDraft($checked)) {
+            $this->assertClosingReceipt($checked,$receipt,$seller,$buyer);
+        } elseif (!$checked || !empty($checked['DraftIsTransformedToMessageIdList'])) {
+            throw new RuntimeException('Диадок не подтвердил, что черновик был удалён без отправки.',409);
+        }
+        $deleted=$this->removeDraft($state,$seller,$buyer,$receipt['message'],$key);
+        if (empty($deleted['removed'])) throw new RuntimeException('Удаление черновика пока не подтверждено.',409);
+    }
+
+    private function assertClosing(): void
+    {
+        if ($this->journal!==APP_ROOT.self::CLOSING_JOURNAL) throw new RuntimeException('DIADOC_LOCAL_ACTION');
+    }
+
+    private function assertClosingReceipt(array $message,array $receipt,array $seller,array $buyer): void
+    {
+        if (($message['IsDraft'] ?? null)!==true || !empty($message['DraftIsRecycled'])
+            || !empty($message['DraftIsTransformedToMessageIdList']) || self::boxId($message['MessageId'] ?? '')!==$receipt['message']
+            || self::boxId($message['FromBoxId'] ?? '')!==$seller['box'] || self::boxId($message['ToBoxId'] ?? '')!==$buyer['box']) {
+            throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+        }
+        foreach ($message['Entities'] ?? [] as $entity) {
+            if (self::boxId($entity['EntityId'] ?? '')!==$receipt['entity']) continue;
+            $xml=base64_decode($entity['Content']['Data'] ?? '',true);
+            if ($xml!==false && hash_equals($receipt['sha256'],hash('sha256',$xml))) return;
+        }
+        throw new RuntimeException('Диадок вернул другое содержимое черновика. Проверьте его перед повтором или откатом.',409);
     }
 
     private static function configured(?array $profile=null,?string $journal=null,?Closure $exchange=null,bool $draftOnly=false): ?self
@@ -137,7 +241,7 @@ final class YakovlevDiadocApi
         $this->accessToken = $reply['access_token'];
     }
 
-    private function boxes(): array
+    private function sellerBox(): array
     {
         $organizations = $this->request('GET','/GetMyOrganizations',['autoRegister'=>'false'])['Organizations']??[];
         $from = null;
@@ -150,6 +254,12 @@ final class YakovlevDiadocApi
             }
         }
         if (!$from || !preg_match('/\A2BM-390613939405-[0-9-]{15,60}\z/D',$from['edo'])) throw new RuntimeException('DIADOC_LOCAL_SELLER');
+        return $from;
+    }
+
+    private function boxes(): array
+    {
+        $from=$this->sellerBox();
         $org = $this->request('GET','/GetOrganization',['fnsParticipantId'=>self::BUYER_EDO]);
         $boxes = $org['Boxes']??[];
         if (($org['FnsParticipantId']??null)!==self::BUYER_EDO || ($org['Inn']??null)!==YakovlevTestRun::PARTY['inn']
@@ -274,12 +384,12 @@ final class YakovlevDiadocApi
         return $receipt;
     }
 
-    private function draft(array $state,array $from,array $buyer,array $document,string $xml): array
+    private function draft(array $state,array $from,array $buyer,array $document,string $xml,?string $key=null): array
     {
         if (!str_starts_with($document['file'],'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$from['edo'].'_')) {
             throw new RuntimeException('DIADOC_LOCAL_XML_BOXES');
         }
-        $operation = hash('sha256',implode('|',[$from['box'],$buyer['box'],$document['number'],$document['date']]).($this->draftOnly?'|production-planex':''));
+        $operation = $key ?? hash('sha256',implode('|',[$from['box'],$buyer['box'],$document['number'],$document['date']]).($this->draftOnly?'|production-planex':''));
         $digest = hash('sha256',$xml);
         $previous = $state['drafts'][$operation]??[];
         if (!empty($previous['removed'])) $previous = ['generation'=>($previous['generation']??0)+1];
@@ -330,9 +440,9 @@ final class YakovlevDiadocApi
         return $receipt;
     }
 
-    private function removeDraft(array $state,array $from,array $buyer,?string $selection): array
+    private function removeDraft(array $state,array $from,array $buyer,?string $selection,?string $key=null): array
     {
-        $operation = $state['last_draft']??'';
+        $operation = $key ?? $state['last_draft'] ?? '';
         $receipt = $state['drafts'][$operation]??[];
         if (!$selection || ($receipt['message']??null)!==$selection || empty($receipt['entity'])) {
             throw new RuntimeException('DIADOC_LOCAL_DRAFT_STALE');
@@ -376,7 +486,7 @@ final class YakovlevDiadocApi
         return in_array($error->getCode(),[400,401,402,403,405,409,415,429],true);
     }
 
-    private static function validateXml(string $xml): array
+    private static function validateXml(string $xml,string $buyerInn=YakovlevTestRun::PARTY['inn'],string $buyerKpp=YakovlevTestRun::PARTY['kpp']): array
     {
         $dom = new DOMDocument();
         if ($xml==='' || strlen($xml)>self::XML_LIMIT || !@$dom->loadXML($xml, LIBXML_NONET) || $dom->doctype) {
@@ -396,8 +506,8 @@ final class YakovlevDiadocApi
             || $title->getAttribute('КНД')!=='1115131' || !preg_match('/\AON_NSCHFDOPPR_[A-Za-z0-9_-]{1,240}\z/D',$file)
             || $number==='' || mb_strlen($number)>50 || !preg_match('/\A\d{2}\.\d{2}\.\d{4}\z/D',$date)
             || $path->evaluate('string(СвПрод/ИдСв/СвИП/@ИННФЛ)',$doc)!=='390613939405'
-            || $path->evaluate('string(СвПокуп/ИдСв/СвЮЛУч/@ИННЮЛ)',$doc)!==YakovlevTestRun::PARTY['inn']
-            || $path->evaluate('string(СвПокуп/ИдСв/СвЮЛУч/@КПП)',$doc)!==YakovlevTestRun::PARTY['kpp']) {
+            || $path->evaluate('string(СвПокуп/ИдСв/СвЮЛУч/@ИННЮЛ)',$doc)!==$buyerInn
+            || $path->evaluate('string(СвПокуп/ИдСв/СвЮЛУч/@КПП)',$doc)!==$buyerKpp) {
             throw new RuntimeException('DIADOC_LOCAL_XML');
         }
         return ['file'=>$file,'number'=>$number,'date'=>$date];

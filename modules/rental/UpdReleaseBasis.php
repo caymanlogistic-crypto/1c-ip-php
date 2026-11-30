@@ -1,0 +1,133 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Rental;
+
+use DomainException;
+use Modules\Integrations\{Config, OnecMapping, Support, YakovlevImport};
+use PDO;
+use RuntimeException;
+
+/** Basis of a closing UPD for fixed rent, taken from an exact 1C invoice original. */
+final class UpdReleaseBasis
+{
+    public static function inspect(PDO $db, array $invoice, array $check, array $decision, string $month): array
+    {
+        $id = (int)$invoice['id'];
+        $bills = array_values(array_filter($check['bills'] ?? [], static fn(array $bill): bool => (int)$bill['invoice_id'] === $id));
+        $amount = count($bills) === 1 ? UpdEvidence::money($bills[0]['amount']) : null;
+        $reason = match (true) {
+            $invoice['status'] !== 'active' => 'Уточните, действует ли этот счёт.',
+            ($check['party_type'] ?? null) !== 'company' => 'Подтвердите тип арендатора по карточке 1С.',
+            count($bills) !== 1 => 'Уточните связь счёта ERP с одним оригиналом 1С.',
+            default => self::comparison($check, $decision),
+        };
+        if ($reason !== null) return compact('amount','reason');
+        if (isset(UpdReconciliation::payments($db, $invoice)['payment_question'])) {
+            return ['amount'=>$amount, 'reason'=>'Сверьте распределение банковских поступлений по счёту ERP.'];
+        }
+        try {
+            return self::archive($db, $invoice, $bills[0], $month);
+        } catch (DomainException $error) {
+            return ['amount'=>$amount, 'reason'=>$error->getMessage()];
+        } catch (\InvalidArgumentException) {
+            return ['amount'=>$amount, 'reason'=>'Сверьте точные реквизиты и значения строк в оригинале счёта 1С.'];
+        }
+    }
+
+    public static function comparison(array $check, array $decision): ?string
+    {
+        if (empty($check['all_linked']) || empty($check['bills'])) {
+            return 'Свяжите все счета по договору за месяц с оригиналами 1С.';
+        }
+        if (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check) !== null) {
+            return 'Подтвердите полную оплату по выписке 1С.';
+        }
+        if (!empty($check['matched'])) return null;
+        $billed = UpdEvidence::money($check['billed'] ?? null);
+        if ($billed !== null && bccomp($billed, '0', 2) > 0
+            && ($decision['source'] ?? null) === 'onec' && ($decision['amount'] ?? null) === $billed) {
+            return null;
+        }
+        return 'Согласуйте сумму выпуска со строками выставленных счетов 1С.';
+    }
+
+    public static function archive(PDO $db, array $invoice, array $bill, string $month): array
+    {
+        $ref = OnecMapping::guid($bill['reference'] ?? null);
+        $query = $db->prepare("SELECT number,amount,document_date,raw_path,raw_sha256 FROM external_documents
+            WHERE provider=? AND account_id='invoices' AND source_id=?");
+        $query->execute([YakovlevImport::PROVIDER, 'invoices:'.$ref]);
+        $original = $query->fetch();
+        if (!$original || $query->fetch() || !MonthlyInvoiceArchive::matchesInvoice($original, $invoice)) {
+            throw new DomainException('Сохранённый оригинал расходится с карточкой счёта ERP.');
+        }
+
+        try {
+            $source = Support::decode(Config::store()->read($original['raw_path'], $original['raw_sha256']));
+        } catch (RuntimeException $error) {
+            if (!in_array($error->getMessage(), ['PRIVATE_FILE_MISSING', 'PRIVATE_FILE_CORRUPT'], true)) throw $error;
+            throw new DomainException('Оригинал счёта 1С недоступен или повреждён.', previous:$error);
+        }
+        $record = $source['fields']['record'] ?? [];
+        $basis = self::fromInvoice($record, $ref, $invoice, $bill, $month);
+        return $basis + ['archive_sha256'=>$original['raw_sha256']];
+    }
+
+    public static function fromInvoice(array $record, string $ref, array $invoice, array $bill, string $month): array
+    {
+        if (($record['Ref_Key'] ?? null) !== $ref || ($record['Организация_Key'] ?? null) !== OnecMapping::ORGANIZATION
+            || ($record['Posted'] ?? null) !== true || ($record['DeletionMark'] ?? null) !== false
+            || ($record['Number'] ?? null) !== $invoice['number'] || substr($record['Date'] ?? '', 0, 10) !== $invoice['issued']
+            || (int)($bill['invoice_id'] ?? 0) !== (int)$invoice['id'] || ($bill['reference'] ?? null) !== $ref
+            || self::cents($record['СуммаДокумента'] ?? null) !== UpdEvidence::money($invoice['amount'] ?? null)) {
+            throw new DomainException('Сверьте номер, дату, сумму и проведение счёта в 1С.');
+        }
+        $eligible = PhysicalRentScope::lines($record);
+        try {
+            $periods = MonthlyRentReconciliation::sourceMonths($record, $invoice['amount'], $invoice['issued'], $eligible);
+        } catch (DomainException $error) {
+            throw new DomainException('Сверьте разбивку оригинала счёта по месяцам и итог с НДС.', previous:$error);
+        }
+        $amount = $periods[$month] ?? null;
+        if ($amount === null || $amount !== UpdEvidence::money($bill['amount'] ?? null) || bccomp($amount, '0', 2) <= 0) {
+            throw new DomainException('Сумма аренды за месяц в оригинале счёта расходится со сверкой.');
+        }
+
+        $includesTax = $record['СуммаВключаетНДС'];
+        $lines = [];
+        foreach ($eligible as $line) {
+            $description = trim((string)$line['Содержание']);
+            if (YakovlevInvoiceCoverage::period($description, $invoice['issued'])[0] !== $month) continue;
+            if (($line['СтавкаНДС'] ?? null) !== 'НДС5') {
+                throw new DomainException('Сверьте ставку НДС в строке аренды с оригиналом счёта.');
+            }
+            $tax = self::cents($line['СуммаНДС'] ?? null);
+            $sum = self::cents($line['Сумма'] ?? null);
+            $net = $includesTax ? bcsub($sum, $tax, 2) : $sum;
+            $quantity = Support::money($line['Количество'] ?? null);
+            $price = Support::money($line['Цена'] ?? null);
+            if ($quantity === null || bccomp($quantity, '0', 8) <= 0 || $price === null
+                || bccomp($price, '0', 8) <= 0 || bccomp($net, '0', 2) <= 0) {
+                throw new DomainException('Сверьте количество, цену и суммы в строках счёта 1С.');
+            }
+            $lines[] = [
+                'description'=>$description, 'item'=>OnecMapping::guid($line['Номенклатура'] ?? null),
+                'quantity'=>$quantity, 'price'=>$price, 'net'=>$net, 'tax'=>$tax, 'gross'=>bcadd($net, $tax, 2),
+            ];
+        }
+        $tax = array_reduce($lines, static fn(string $sum, array $line): string=>bcadd($sum, $line['tax'], 2), '0.00');
+        $party = OnecMapping::guid($record['Контрагент_Key'] ?? null);
+        $contract = OnecMapping::guid($record['ДоговорКонтрагента_Key'] ?? null);
+        return compact('ref','party','contract','month','amount','tax','lines','includesTax');
+    }
+
+    private static function cents(mixed $amount): string
+    {
+        try {
+            return YakovlevRentalSync::cents($amount, true);
+        } catch (DomainException $error) {
+            throw new DomainException('В оригинале счёта нет точной суммы строки или НДС.', previous:$error);
+        }
+    }
+}

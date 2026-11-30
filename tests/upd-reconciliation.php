@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdReconciliation,UpdRegister};
+use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -71,7 +71,7 @@ try {
     $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
         && str_contains($withoutArchive,'Нет данных о счёте 1С'),
         'The common discrepancies filter also includes a row without data from 1C.');
-    $expect(!str_contains($withoutArchive,'Выставить УПД и сохранить в черновики Контур.Диадока'),
+    $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц'),
         'Open discrepancies hide the draft action.');
     $_GET=['month'=>$month,'flag'=>'figures','view'=>'prepare'];
     $blockedPreview=UpdCard::page();
@@ -195,6 +195,51 @@ try {
     $expect(UpdAmountDecision::paymentToken($compare())===null
         && !UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true),
         'A new payment invalidates the no-payment decision.');
+    $db->exec('SAVEPOINT upd_bank_purpose');
+    $archive('parties',$partyRef,'1000-01-01',['ЮридическоеФизическоеЛицо'=>'ЮридическоеЛицо']);
+    $db->prepare("UPDATE external_documents SET status='Заменён' WHERE provider=? AND source_id=?")
+        ->execute([YakovlevImport::PROVIDER,'bank_in:'.$bankRef]);
+    $conflictingBank=Support::uuid();
+    $numericInvoice='АЯИП-910342';
+    $db->prepare('UPDATE invoices SET number=? WHERE id=?')->execute([$numericInvoice,$invoice]);
+    $db->prepare('UPDATE external_documents SET number=? WHERE provider=? AND source_id=?')
+        ->execute([$numericInvoice,YakovlevImport::PROVIDER,'invoices:'.$invoiceRef]);
+    $archive('bank_in',$conflictingBank,'2026-11-21',[
+        'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
+        'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,'НазначениеПлатежа'=>'Оплата по счёту АЯИП-910343',
+        'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'10000.00',
+            'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'10000.00']],
+    ]);
+    $paymentConflict=static fn(): array=>UpdPaymentPurpose::read($db,$row()['invoice'],$compare())[0] ?? [];
+    $before=$paymentConflict();
+    $expect(empty($compare()['bank_confirmed']) && $before['amount']==='10000.00' && $before['mentioned']===[910343],
+        'The original payment and conflicting invoice appear in reconciliation before any decision.');
+    $confirm=['month'=>$month,'id'=>$invoice,'token'=>$before['token'],'choice'=>'confirm',
+        'explanation'=>'Сверено с документами по аренде.','command_key'=>bin2hex(random_bytes(16))];
+    $_SESSION=$manager;
+    try {
+        Service::command(UpdPaymentPurpose::SAVE,$confirm);
+        throw new LogicException('Manager confirmed a conflicting incoming payment.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===403,'Only the authorised finance role can confirm a payment.');
+    }
+    $_SESSION=$accountant;
+    Service::command(UpdPaymentPurpose::SAVE,$confirm);
+    Service::command(UpdPaymentPurpose::SAVE,$confirm);
+    $confirmed=$paymentConflict();
+    $expect(!empty($compare()['bank_confirmed']) && !empty($confirmed['confirmed']) && $confirmed['revision']===$confirm['command_key'],
+        'Confirmation uses the existing bank evidence and replay cannot duplicate or change it.');
+    $undo=array_replace($confirm,['choice'=>'reopen','revision'=>$confirmed['revision'],'command_key'=>bin2hex(random_bytes(16))]);
+    Service::command(UpdPaymentPurpose::SAVE,$undo);
+    $expect(empty($compare()['bank_confirmed']) && empty($paymentConflict()['confirmed']),
+        'Undo returns the linked payment to reconciliation without changing the archive.');
+    try {
+        Service::command(UpdPaymentPurpose::SAVE,array_replace($confirm,['command_key'=>bin2hex(random_bytes(16))]));
+        throw new LogicException('A stale confirmation form was accepted after reopening.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A stale form cannot overwrite a newer decision.');
+    }
+    $db->exec('ROLLBACK TO SAVEPOINT upd_bank_purpose');
     $db->exec('SAVEPOINT upd_physical_person');
     $db->prepare("UPDATE invoices SET payer_snapshot='{}' WHERE id=?")->execute([$invoice]);
     $archive('parties',$partyRef,'1000-01-01',[

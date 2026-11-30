@@ -1,0 +1,248 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Integrations;
+
+use App\DB;
+use Closure;
+use Modules\Rental\{Importer, UpdReleaseBasis};
+use RuntimeException;
+
+/** Operates only on the two new 1C references allocated to the release intent. */
+final class YakovlevClosingDocuments
+{
+    public function __construct(private readonly YakovlevSandbox $onec,private readonly ?Closure $diadoc=null) {}
+
+    public function issue(array &$intent,array $invoice,Closure $persist): void
+    {
+        $basis=$intent['basis'];
+        if (!isset($intent['case'])) {
+            $intent['case']=$this->preflight($intent,$invoice);
+            $persist($intent);
+        }
+        $case=$intent['case'];
+        $expected=self::saleBody($case['sale_body']);
+        $sale=$this->onec->get('sale',$intent['sale']);
+        if (!$sale) {
+            foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month']) as $existing) {
+                if (YakovlevClosingSale::duplicate($existing,$basis)) {
+                    throw new RuntimeException('В 1С уже есть реализация по этому счёту или месяцу. Сверьте её перед выпуском.',409);
+                }
+            }
+            self::stage($intent,$persist,'Реализация в 1С');
+            $this->onec->create('sale',$expected);
+            $sale=$this->onec->get('sale',$intent['sale']);
+        }
+        $sale=$this->verifiedSale($sale,$expected);
+        if (!$sale['Posted']) {
+            self::stage($intent,$persist,'Проведение реализации');
+            $this->onec->setSalePosted($intent['sale'],true);
+            $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+        }
+        if (!$sale['Posted']) throw new RuntimeException('1С не подтвердила проведение реализации.',409);
+        if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==true) {
+            self::stage($intent,$persist,'Признак УПД в 1С');
+            $this->onec->setUniversal($intent['sale'],$sale['DataVersion'] ?? '',true);
+            $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+        }
+        if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==true || !$sale['Posted']) throw new RuntimeException('1С не подтвердила режим УПД.',409);
+
+        $record=$this->issued($intent);
+        if (!$record) {
+            $totals=['gross'=>$basis['amount'],'vat'=>$basis['tax']];
+            self::stage($intent,$persist,'Счёт-фактура в 1С');
+            $this->onec->create('upd',YakovlevSandboxUpd::body($sale,$totals,$intent['upd']));
+            $record=$this->issued($intent);
+        }
+        if (!$record) throw new RuntimeException('1С ещё не подтвердила создание счёта-фактуры. Проверьте статус строки.',409);
+        if (!$record['Posted']) {
+            self::stage($intent,$persist,'Проведение счёта-фактуры');
+            $this->onec->postReferenceIssued($intent['upd']);
+            $record=$this->issued($intent);
+        }
+        if (!$record || !$record['Posted']) throw new RuntimeException('1С не подтвердила проведение счёта-фактуры.',409);
+
+        $intent['number']=$record['Number'];
+        if (!isset($intent['xml_path'])) {
+            $intent['formed']=(new \DateTimeImmutable())->format(DATE_ATOM);
+            $xml=YakovlevReferenceDocuments::closingUpd($intent,$record,$sale,$case);
+            $intent['xml_path']=Config::store()->put('records',$xml);
+            $intent['xml_sha']=hash('sha256',$xml);
+        } else {
+            $xml=Config::store()->read($intent['xml_path'],$intent['xml_sha']);
+        }
+        self::stage($intent,$persist,'Черновик Диадока');
+        $intent['draft']=$this->withDiadoc($intent['month'],function(YakovlevDiadocApi $api)use($intent,$case,$xml):array {
+            [$seller,$buyer]=$api->closingBoxes($case['buyer']['inn'],$case['buyer']['kpp'],$intent['month']);
+            if (Importer::canonicalJson([$seller,$buyer])!==Importer::canonicalJson($case['boxes'])) {
+                throw new RuntimeException('Ящик арендатора изменился. Сверьте реквизиты перед повтором.',409);
+            }
+            return $api->closingDraft($intent['operation'],$seller,$buyer,$xml);
+        });
+        $intent['state']='saved';
+        $intent['was_saved']=true;
+        self::stage($intent,$persist,'Черновик в Диадоке подтверждён');
+    }
+
+    public function rollback(array &$intent,Closure $persist): void
+    {
+        if (isset($intent['case'])) {
+            $expected=self::saleBody($intent['case']['sale_body']);
+            $sale=$this->onec->get('sale',$intent['sale']);
+            if ($sale) $sale=$this->verifiedSale($sale,$expected);
+            $record=$this->issued($intent);
+            if (isset($intent['xml_path'])) {
+                self::stage($intent,$persist,'Удаление черновика Диадока');
+                [$seller,$buyer]=$intent['case']['boxes'];
+                $this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api)=>
+                    $api->rollbackClosingDraft($intent['operation'],$seller,$buyer));
+            }
+            if ($sale && !empty($sale['ЭтоУниверсальныйДокумент'])) {
+                self::stage($intent,$persist,'Снятие признака УПД');
+                $this->onec->setUniversal($intent['sale'],$sale['DataVersion'] ?? '',false);
+                $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+                if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==false) throw new RuntimeException('1С не подтвердила снятие признака УПД.',409);
+            }
+            if ($record=$this->issued($intent)) {
+                self::stage($intent,$persist,'Удаление счёта-фактуры 1С');
+                if ($record['Posted']) $this->onec->unpostIssued($intent['upd']);
+                $record=$this->issued($intent);
+                if ($record && $record['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения счёта-фактуры.',409);
+                if ($record) $this->onec->delete('upd',$intent['upd'],$record['DataVersion'] ?? '');
+            }
+            if ($sale) {
+                self::stage($intent,$persist,'Удаление реализации 1С');
+                if ($sale['Posted']) $this->onec->setSalePosted($intent['sale'],false);
+                $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+                if ($sale['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения реализации.',409);
+                $this->onec->delete('sale',$intent['sale'],$sale['DataVersion'] ?? '');
+            }
+        }
+        $intent['state']='rolled_back';
+        self::stage($intent,$persist,'Пробный выпуск откачен');
+    }
+
+    private function preflight(array $intent,array $invoice): array
+    {
+        $basis=$intent['basis'];
+        $source=$this->onec->get('invoice',$basis['ref']);
+        $fresh=UpdReleaseBasis::fromInvoice($source ?? [],$basis['ref'],$invoice,
+            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['amount']],$intent['month']);
+        if (Importer::canonicalJson($fresh)!==Importer::canonicalJson(array_diff_key($basis,['archive_sha256'=>true]))) {
+            throw new RuntimeException('Счёт в 1С изменился после сверки ERP.',409);
+        }
+        $legal=$this->onec->get('contract',$basis['contract']);
+        $currency=$source['ВалютаДокумента_Key'];
+        if (!$legal || !OnecMapping::referenceFlags(OnecMapping::REFS['contract'],$legal)
+            || !OnecMapping::customerContract($legal,OnecMapping::ORGANIZATION,$basis['party'],$currency)
+            || ($this->onec->get('currency',$currency)['Code'] ?? null)!=='643') {
+            throw new RuntimeException('1С не подтвердила договор арендатора или расчёты в рублях.',409);
+        }
+        $contractNumber=trim((string)($legal['Номер'] ?? ''));
+        $contractDate=substr((string)($legal['Дата'] ?? ''),0,10);
+        if ($contractNumber==='' || $contractDate==='0001-01-01' || !preg_match('/^\d{4}-\d{2}-\d{2}$/D',$contractDate)
+            || $contractDate>$intent['date']) {
+            throw new RuntimeException('В договоре 1С требуется подтвердить номер и дату.',409);
+        }
+        $buyer=$this->buyer($basis['party'],(int)$invoice['party_id']);
+        $boxes=$this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api):array=>
+            $api->closingBoxes($buyer['inn'],$buyer['kpp'],$intent['month']));
+        [$sellerBox,$buyerBox]=$boxes;
+        $seller=$this->onec->reference['rent']['seller'] ?? [];
+        if (!$seller || ($seller['edo'] ?? null)!==$sellerBox['edo']) throw new RuntimeException('Реквизиты продавца расходятся с ящиком Диадока.',409);
+        $buyer['edo']=$buyerBox['edo'];
+        $samples=[];
+        $items=[];
+        $lines=[];
+        $xmlLines=[];
+        foreach ($basis['lines'] as $line) {
+            $itemId=$line['item'];
+            if (!isset($items[$itemId])) {
+                $samples[$itemId]=$this->onec->closingSample($itemId) ?? [];
+                $item=$this->onec->get('item',$itemId);
+                $unit=$this->onec->get('unit',OnecMapping::guid($item['ЕдиницаИзмерения_Key'] ?? null));
+                if (!$item || !OnecMapping::referenceFlags(OnecMapping::REFS['item'],$item) || ($item['Услуга'] ?? null)!==true
+                    || !in_array($unit['Code'] ?? null,['055','113','245','0000','362','796'],true) || empty($item['Code'])) {
+                    throw new RuntimeException('В 1С требуется подтвердить код и единицу измерения услуги.',409);
+                }
+                $items[$itemId]=['code'=>$item['Code'],'unit'=>$unit['Code']];
+            }
+            $format=$items[$itemId];
+            $price=$basis['includesTax'] ? bcdiv($line['net'],$line['quantity'],8) : $line['price'];
+            $lines[]=array_replace($line,['unit'=>$format['unit'],'price'=>$price]);
+            $xmlLines[]=['code'=>$format['code']];
+        }
+        $saleBody=OnecMapping::json(YakovlevClosingSale::body($intent,$basis,$source,$samples));
+        $reference=['contract_number'=>$contractNumber,'contract_date'=>$contractDate,'lines'=>$xmlLines,'rent'=>compact('seller','buyer')];
+        return ['sale_body'=>$saleBody,'buyer'=>$buyer,'boxes'=>$boxes,'reference'=>$reference,'lines'=>$lines];
+    }
+
+    private function buyer(string $ref,int $partyId): array
+    {
+        $live=$this->onec->get('party',$ref);
+        $db=DB::pdo();
+        $q=$db->prepare('SELECT inn,kpp,address,legal_address FROM parties WHERE id=?');
+        $q->execute([$partyId]);
+        $stored=$q->fetch();
+        $inn=trim((string)($live['ИНН'] ?? ''));
+        $kpp=trim((string)($live['КПП'] ?? ''));
+        $name=trim((string)($live['НаименованиеПолное'] ?? ''));
+        $address=trim((string)(($stored['legal_address'] ?? '') ?: ($stored['address'] ?? '')));
+        if (!$live || !OnecMapping::referenceFlags(OnecMapping::REFS['counterparty'],$live)
+            || ($live['ЮридическоеФизическоеЛицо'] ?? null)!=='ЮридическоеЛицо' || !preg_match('/^\d{10}$/D',$inn)
+            || !preg_match('/^\d{9}$/D',$kpp) || !($stored && $stored['inn']===$inn && $stored['kpp']===$kpp)
+            || $name==='' || $address==='') throw new RuntimeException('Сверьте ИНН, КПП, наименование и юридический адрес арендатора.',409);
+        $q=$db->prepare('SELECT bank name,account,bik,correspondent_account correspondent FROM party_bank_accounts WHERE party_id=? AND operational=1');
+        $q->execute([$partyId]);
+        $bank=$q->fetchAll();
+        $buyer=compact('inn','kpp','name','address');
+        if (count($bank)===1 && preg_match('/^\d{9}$/D',$bank[0]['bik']) && preg_match('/^\d{20}$/D',$bank[0]['account'])
+            && preg_match('/^\d{20}$/D',$bank[0]['correspondent']) && trim($bank[0]['name'])!=='') $buyer['bank']=$bank[0];
+        return $buyer;
+    }
+
+    private static function saleBody(string $raw): array
+    {
+        $body=Support::decode($raw);
+        foreach (['СуммаДокумента','КурсВзаиморасчетов','КратностьВзаиморасчетов'] as $field) $body[$field]=new OnecNumber((string)$body[$field]);
+        foreach ($body['Услуги'] as &$line) {
+            foreach (['Количество','Цена','Сумма','СуммаНДС'] as $field) $line[$field]=new OnecNumber((string)$line[$field]);
+        }
+        return $body;
+    }
+
+    private function verifiedSale(?array $row,array $expected): array
+    {
+        if (!$row || !YakovlevClosingSale::verify($row,$expected)) throw new RuntimeException('1С вернула другую реализацию. Сверьте её перед продолжением.',409);
+        return $row;
+    }
+
+    private function issued(array $intent): ?array
+    {
+        $basis=$intent['basis'];
+        $found=$this->onec->get('upd',$intent['upd']);
+        foreach ($this->onec->closingDocuments('upd',$basis['contract'],$intent['month']) as $row) {
+            if ($row['Ref_Key']===$intent['upd']) continue;
+            foreach ([$row,...($row['ДокументыОснования'] ?? [])] as $link) {
+                if (($link['ДокументОснование'] ?? null)===$intent['sale']) {
+                    throw new RuntimeException('В 1С есть другой счёт-фактура по этой реализации. Сверьте его перед продолжением.',409);
+                }
+            }
+        }
+        $proof=['reference'=>['rent'=>true],'records'=>['sale'=>['id'=>$intent['sale'],'date'=>$intent['date'],
+            'gross'=>$basis['amount'],'vat'=>$basis['tax']],'party'=>['id'=>$basis['party']]],'contract'=>['id'=>$basis['contract']]];
+        if ($found && !YakovlevSandboxUpd::verified($proof,$found)) throw new RuntimeException('1С вернула счёт-фактуру с другим основанием или суммой.',409);
+        return $found;
+    }
+
+    private static function stage(array &$intent,Closure $persist,string $stage): void
+    {
+        $intent['stage']=$stage;
+        $persist($intent);
+    }
+
+    private function withDiadoc(string $month,Closure $work): mixed
+    {
+        return $this->diadoc ? ($this->diadoc)($month,$work) : YakovlevDiadocApi::closing($month,$work);
+    }
+}

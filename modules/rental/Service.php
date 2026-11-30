@@ -93,7 +93,7 @@ final class Service {
     public static function commandGrant(string $action,array $actor): string {
         if (in_array($action,LegalHandoff::ACTIONS,true)) return 'rental.approve.legal';
         if (in_array($action,OnecRequest::ACTIONS,true)) return $action===OnecRequest::SUBMIT?'rental.write':'finance.write';
-        if (in_array($action,[UpdRegister::SAVE,UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,SavedReceipt408::ACTION,OccupiedBilling::SAVE,InvoiceContractAssignment::SAVE],true)) return 'finance.write';
+        if (in_array($action,[UpdRegister::SAVE,UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,SavedReceipt408::ACTION,OccupiedBilling::SAVE,InvoiceContractAssignment::SAVE,...UpdClosing::ACTIONS],true)) return 'finance.write';
         if ($action === StaffHandoff::PACKET) return match($actor['role']) {
             'admin'=>'*','director'=>'rental.approve.executive',
             'lawyer'=>'rental.approve.legal','accountant'=>'finance.write',default=>'rental.write',
@@ -116,7 +116,7 @@ final class Service {
         if ($action === SavedReceipt408::ACTION) SavedReceipt408::requireOperator();
         if (in_array($action,ExpiryNotice::ACTIONS,true)) ExpiryNotice::access((int)($in['id'] ?? 0),2);
         if ($action === UpdRegister::SAVE) RegularInvoice::requireAccess(2);
-        if (in_array($action,[UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN],true)) UpdAmountDecision::requireAccess();
+        if (in_array($action,[UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,...UpdClosing::ACTIONS],true)) UpdAmountDecision::requireAccess();
         if ($action === DebtFollowUp::SAVE) self::roles(['manager']);
         if (in_array($action,[LeasePaymentTerms::SAVE,DebtFollowUp::SAVE,...RentalServices::ACTIONS,...InitialInvoice::ACTIONS],true)) Access::contract((int)($in['id']??0),2);
         else \App\PagePolicy::requireCommand($action);
@@ -304,6 +304,8 @@ final class Service {
         if ($action===ReturnAct::RECORD_ONE) return ReturnAct::recordOne($p,$in);
         if (in_array($action,ExpiryNotice::ACTIONS,true)) return ExpiryNotice::execute($p,$u,$action,$in);
         if ($action === UpdRegister::SAVE) return UpdRegister::save($p,$u,$in);
+        if ($action === UpdPaymentPurpose::SAVE) return UpdPaymentPurpose::save($p,$u,$in);
+        if (in_array($action,UpdClosing::ACTIONS,true)) return UpdClosing::save($p,$u,$action,$in);
         if ($action === UpdAmountDecision::SAVE) return UpdAmountDecision::save($p,$u,$in);
         if ($action === UpdAmountDecision::REOPEN) return UpdAmountDecision::reopen($p,$u,$in);
         if ($action === InvoiceContractAssignment::SAVE) return InvoiceContractAssignment::save($p,$u,$in);

@@ -16,6 +16,7 @@ final class YakovlevSandbox
         'contract'=>'Catalog_ДоговорыКонтрагентов',
         'currency'=>'Catalog_Валюты',
         'item'=>'Catalog_Номенклатура',
+        'unit'=>'Catalog_КлассификаторЕдиницИзмерения',
         'organization'=>'Catalog_Организации',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
         'invoice_header'=>'Catalog_ЗаголовкиСчетовПокупателям',
@@ -33,7 +34,8 @@ final class YakovlevSandbox
         public readonly ?string $saleSample=null,
         private ?\Closure $exchange=null,
         public readonly ?array $reference=null,
-        public readonly bool $production=false
+        public readonly bool $production=false,
+        private array $closing=[]
     ) {}
 
     public function reportProgress(YakovlevTestProgress $progress): void
@@ -147,6 +149,56 @@ final class YakovlevSandbox
         }
     }
 
+    public static function closingSettings(string $month): array
+    {
+        if (getenv('APP_STAND')!=='ui') return [];
+        $path=APP_ROOT.'/.local/onec-yakovlev-monthly-closing.json';
+        if (!is_file($path)) return [];
+        if (is_link($path) || filesize($path)>8192) throw new \RuntimeException('ONEC_MONTHLY_CONFIG');
+        $setting=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
+        if (($setting['scope'] ?? null)!=='yakovlev-monthly-rent-draft' || ($setting['month'] ?? null)!==$month
+            || empty($setting['samples']) || !is_array($setting['samples']) || !isset($setting['date'])
+            || !preg_match('/^'.preg_quote($month,'/').'-[0-9]{2}$/D',$setting['date'])) return [];
+        foreach ($setting['samples'] as $item=>$sample) {
+            OnecMapping::guid($item);
+            OnecMapping::guid($sample);
+        }
+        return $setting;
+    }
+
+    public static function configuredClosing(array $intent): ?self
+    {
+        $settings=self::closingSettings($intent['month']);
+        if (!$settings || $settings['date']!==$intent['date']) return null;
+        $base=self::configuredProduction();
+        if (!$base) return null;
+        return new self($base->profile,$base->item,$intent['actor'],reference:$base->reference,production:true,closing:[
+            'sale'=>OnecMapping::guid($intent['sale']), 'upd'=>OnecMapping::guid($intent['upd']), 'samples'=>$settings['samples'],
+        ]);
+    }
+
+    public function closingSample(string $item): ?array
+    {
+        $sample=$this->closing['samples'][$item] ?? null;
+        return $sample===null ? null : $this->get('sale',$sample);
+    }
+
+    public function closingDocuments(string $group,string $contract,string $month): array
+    {
+        if (!$this->closing || !in_array($group,['sale','upd'],true)) throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
+        $contract=OnecMapping::guid($contract);
+        $first=$month.'-01';
+        $until=(new \DateTimeImmutable($first))->modify('+2 months')->format('Y-m-d');
+        $filter="ДоговорКонтрагента_Key eq guid'$contract' and Date ge datetime'{$first}T00:00:00'"
+            ." and Date lt datetime'{$until}T00:00:00' and DeletionMark eq false";
+        [$status,$result]=$this->request('GET',$group,null,['$filter'=>$filter,'$top'=>50,'$inlinecount'=>'allpages']);
+        $rows=$result['value'] ?? null;
+        $count=$result['odata.count'] ?? null;
+        if ($status!==200 || !is_array($rows) || !array_is_list($rows) || !ctype_digit((string)$count)
+            || count($rows)!==(int)$count || isset($result['odata.nextLink'])) throw new \RuntimeException('ONEC_MONTHLY_LOOKUP');
+        return $rows;
+    }
+
     public function lookup(string $group,string $filter,array $fields): array
     {
         [$status,$result] = $this->request('GET',$group,null,[
@@ -257,15 +309,21 @@ final class YakovlevSandbox
         string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null,bool $trace=true
     ): array {
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
-        $saleWrite = $group==='sale' && $method==='POST' && $this->saleSample!==null;
-        $saleDelete = $group==='sale' && $method==='DELETE' && $id!==null && $version!==null && $this->saleSample!==null;
-        $salePatch = $group==='sale' && $method==='PATCH' && $id!==null && $version!==null && $this->saleSample!==null
+        $closing=$this->closing!==[];
+        if ($closing && $method!=='GET' && (!isset($this->closing[$group]) || ($id ?? $body['Ref_Key'] ?? null)!==$this->closing[$group])) {
+            throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
+        }
+        $saleScope=$this->saleSample!==null || $closing;
+        $saleWrite = $group==='sale' && $method==='POST' && $saleScope;
+        $saleDelete = $group==='sale' && $method==='DELETE' && $id!==null && $version!==null && $saleScope;
+        $salePatch = $group==='sale' && $method==='PATCH' && $id!==null && $version!==null && $saleScope
             && array_keys($body??[])===['ЭтоУниверсальныйДокумент'] && is_bool($body['ЭтоУниверсальныйДокумент']);
-        $issuedUndo = $group==='upd' && $id!==null && $this->saleSample!==null
+        $issuedUndo = $group==='upd' && $id!==null && $saleScope
             && (($method==='POST' && $posting===false) || ($method==='DELETE' && $version!==null));
-        $referenceIssue = $group==='upd' && $method==='POST' && $this->saleSample!==null && $this->reference!==null
+        $referenceIssue = $group==='upd' && $method==='POST' && $saleScope && $this->reference!==null
             && (($id===null && $posting===null && ($body['ВидСчетаФактуры']??null)==='НаРеализацию'
                 && ($body['Организация_Key']??null)===OnecMapping::ORGANIZATION
+                && (!$closing || ($body['ДокументОснование']??null)===$this->closing['sale'])
                 && ($body['ДокументОснование_Type']??null)==='StandardODATA.Document_РеализацияТоваровУслуг')
                 || ($id!==null && $posting===true && $body===null));
         $referenceInvoicePosting = $group==='invoice' && $method==='POST' && $this->reference!==null && $body===null;
@@ -298,7 +356,7 @@ final class YakovlevSandbox
         $name = match ($group) {
             'party'=>'контрагента', 'contract'=>'договора', 'invoice'=>'счёта', 'sale'=>'реализации',
             'upd'=>'счёта-фактуры', 'upd_basis'=>'оснований счёта-фактуры',
-            'currency'=>'валюты', 'item'=>'номенклатуры', 'organization'=>'организации',
+            'currency'=>'валюты', 'item'=>'номенклатуры', 'unit'=>'единицы измерения', 'organization'=>'организации',
             'invoice_header'=>'заголовка счёта',
         };
         return match (true) {
@@ -344,6 +402,7 @@ final class YakovlevSandbox
         $status = curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
         $plain = in_array($method,['POST','DELETE'],true) && $status>=400 && $status<=599
             && str_starts_with(strtolower((string)curl_getinfo($ch,CURLINFO_CONTENT_TYPE)),'text/plain');
-        return [$status,json_decode($bytes,true),$plain?$bytes:null];
+        $reply=$this->closing && $status>=200 && $status<300 && $bytes!=='' ? Support::decode($bytes) : json_decode($bytes,true);
+        return [$status,$reply,$plain?$bytes:null];
     }
 }

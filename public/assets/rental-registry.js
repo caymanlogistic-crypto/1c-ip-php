@@ -6,6 +6,64 @@
   let generation = 0;
   let searchTimer = null;
   let savedFeedback = null;
+  let closingRunning = false;
+
+  document.addEventListener('submit', async event => {
+    const form = event.target.closest('form[data-upd-closing-action]');
+    if (!form) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (closingRunning) return;
+    const action = form.dataset.updClosingAction;
+    const prompts = {
+      'upd.closing-trial': 'Создать один УПД в 1С и сохранить его в черновиках Диадока?',
+      'upd.closing-batch': 'Пробный УПД проверен. Запустить остальные готовые документы?',
+      'upd.closing-rollback': 'Удалить черновик Диадока и созданные пробным выпуском документы 1С?'
+    };
+    if (prompts[action] && !window.confirm(prompts[action])) return;
+
+    const body = new FormData(form);
+    const endpoint = new URL(form.getAttribute('action'), location.href);
+    const view = new URL(endpoint);
+    view.search = new URLSearchParams({month: body.get('month'), flag: body.get('flag'), view: 'prepare'}).toString();
+    const dialog = form.closest('dialog');
+    const progress = dialog?.querySelector('[data-upd-closing-progress]');
+    const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button')];
+    const request = async () => {
+      const response = await fetch(endpoint, {method:'POST', body, headers:{'X-Upd-Closing':'1'}});
+      if (!(response.headers.get('Content-Type') || '').includes('application/json')) {
+        throw new Error('Связь с ERP прервалась. Откройте журнал и проверьте сохранённый статус.');
+      }
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message);
+      return result;
+    };
+
+    closingRunning = true;
+    buttons.forEach(button => { button.disabled = true; });
+    if (progress) progress.textContent = 'Выполняется проверка в 1С и Диадоке…';
+    try {
+      let result = await request();
+      if (action === 'upd.closing-batch') {
+        body.set('action', 'upd.closing-next');
+        let count = 0;
+        let errors = 0;
+        do {
+          body.set('command_key', crypto.randomUUID());
+          result = await request();
+          if (result.processed) count++;
+          if (result.failed) errors++;
+          if (progress) progress.textContent = `Обработано ${count}. Требуют проверки ${errors}.`;
+        } while (result.processed && dialog.open);
+      }
+      if (dialog.open) location.assign(view);
+    } catch (error) {
+      if (progress) progress.textContent = error.message;
+    } finally {
+      closingRunning = false;
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  }, true);
 
   function localURL(value) {
     const url = new URL(value, location.href);

@@ -10,7 +10,7 @@ final class UpdCard
 {
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
-    private const DRAFT_ACTION='Выставить УПД и сохранить в черновики Контур.Диадока';
+    private const DRAFT_ACTION='Подготовить УПД за месяц';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -23,9 +23,11 @@ final class UpdCard
             unset($input['_csrf']);
             $month=UpdRegister::month($input['month'] ?? null);
             $filter=self::filter($input['flag'] ?? null);
+            if (in_array($input['action'] ?? null,UpdClosing::ACTIONS,true)) return self::closing($input,$month,$filter);
             $action=match ($input['action'] ?? null) {
                 UpdAmountDecision::SAVE=>UpdAmountDecision::SAVE,
                 UpdAmountDecision::REOPEN=>UpdAmountDecision::REOPEN,
+                UpdPaymentPurpose::SAVE=>UpdPaymentPurpose::SAVE,
                 default=>UpdRegister::SAVE,
             };
             $fetch=($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch';
@@ -59,6 +61,27 @@ final class UpdCard
         return isset($_GET['id']) ? self::detail($month,(int)$_GET['id'],$filter,($_GET['view'] ?? null)==='amount') : self::listing($month,$filter);
     }
 
+    private static function closing(array $input,string $month,string $filter): string
+    {
+        $action=$input['action'];
+        unset($input['action'],$input['flag']);
+        $json=($_SERVER['HTTP_X_UPD_CLOSING'] ?? '')==='1';
+        try {
+            $result=Service::command($action,$input);
+            $result['processed']=isset($result['next']);
+            if (isset($result['next'])) {
+                $result=array_replace($result,UpdClosing::run($month,$result['next'],$result['operation'],$action===UpdClosing::ROLLBACK));
+            }
+        } catch (RuntimeException $error) {
+            if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
+            if ($json) Http::json(['message'=>$error->getMessage()],$error->getCode());
+            $result=['message'=>$error->getMessage()];
+        }
+        if ($json) Http::json(['message'=>$result['message'],'processed'=>!empty($result['processed']),'failed'=>!empty($result['failed'])]);
+        $_SESSION['rental_notice']=$result['message'];
+        Http::redirect(self::route($month,filter:$filter).'&view=prepare');
+    }
+
     public static function route(string $month,int $id=0,string $filter='all',bool $amount=false): string
     {
         return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'id'=>$id,'flag'=>$filter==='all' ? '' : $filter,
@@ -76,6 +99,7 @@ final class UpdCard
         $db=DB::pdo();
         $ready=[];
         $drafts=[];
+        $release=[];
         $rows=[];
         $priorityIssues=[];
         $counts=array_fill_keys([...array_keys(self::FILTERS),'resolved','ready','prepared'],0);
@@ -83,6 +107,8 @@ final class UpdCard
         $matched=[];
         $rentAmounts=[];
         $onec=UpdOnecCheck::load($db,$month);
+        $closingDate=UpdClosing::date($month);
+        $journal=$prepare ? UpdClosing::journal($db,$month) : [];
         foreach (UpdRegister::invoices($db,$month) as $invoice) {
             $archived=$onec[(int)$invoice['id']] ?? null;
             $basis=UpdEvidence::basis($db,$invoice,$month);
@@ -107,6 +133,13 @@ final class UpdCard
             $issueDecision=$group==='figures' && !$moneyMismatch
                 ? UpdAmountDecision::basisDecision($db,$invoice,$month,UpdAmountDecision::basisToken($invoice,$row,$check)) : $paymentDecision;
             if (($amountDecision && $paymentIssue===null) || $issueDecision) $group='resolved';
+            if ($prepare && $rent && (isset($journal[(int)$invoice['id']]) || ($status!=='Исключён' && ($issueDecision['source'] ?? null)!=='skip'))) {
+                $proof=isset($row['original'])
+                    ? ['amount'=>$row['amount'],'reason'=>'Есть УПД в 1С. Сверьте его перед выпуском.']
+                    : UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month);
+                $release[]=['invoice'=>$invoice,'amount'=>$proof['amount'],'reason'=>$proof['reason'] ?? null,
+                    'amount_decision'=>(bool)$amountDecision];
+            }
             $counts['all']++;
             $counts[$group]++;
             if ($group==='resolved') $counts['review']++;
@@ -197,13 +230,13 @@ final class UpdCard
                 '_attrs'=>'data-upd-group="figures" data-upd-position="'.$counts['all'].'"'
                     .(in_array($filter,['all','figures'],true)?'':' hidden')];
         }
-        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready,$drafts);
+        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready,$drafts,$release,$journal,$closingDate);
         $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
             profile:'rental-amount-comparison',horizontalScroll:true,showEmptyRow:$counts[$filter]===0);
         $draftAction='';
-        if ($counts['all']>0 && $counts['figures']===0 && UpdAmountDecision::canDecide()) {
+        if ($counts['all']>0 && ($counts['figures']===0 || $closingDate!==null) && UpdAmountDecision::canDecide()) {
             $preview=self::route($month,filter:$filter).'&view=prepare';
             $draftAction='<div class="inline-actions"><a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
                 .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a></div>';
@@ -244,27 +277,46 @@ final class UpdCard
         return self::money(array_reduce($amounts,static fn(string $sum,string $amount): string=>bcadd($sum,$amount,2),'0.00'));
     }
 
-    private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts): string
+    private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts,array $release,array $journal=[],?string $closingDate=null): string
     {
+        if ($closingDate!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$closingDate);
         $actions='';
         if ($issues>0) {
             $body=RentalUI::alert('В списке снова есть открытые расхождения.','','warning');
         } else {
             $limit=UpdRegister::MAX_DRAFTS;
-            $rows=[];
             $checked=count($ready)<=$limit;
-            foreach ($ready as ['invoice'=>$invoice,'token'=>$token,'amount'=>$amount]) {
-                $choice='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$invoice['id'].']" value="'
-                    .View::e($token).'"'.($checked?' checked':'').'> '.View::e($invoice['number']).'</label>';
-                $rows[]=[$choice,View::e($invoice['party_name']),self::money($amount),'Готов к сохранению'];
+            $documents=[];
+            foreach ($release as $record) $documents[(int)$record['invoice']['id']]=$record;
+            foreach ($ready as $record) {
+                $id=(int)$record['invoice']['id'];
+                $documents[$id]=$record+['project'=>'Готов к сохранению']+($documents[$id] ?? []);
             }
-            foreach ($drafts as ['invoice'=>$invoice,'amount'=>$amount]) {
-                $rows[]=[View::e($invoice['number']),View::e($invoice['party_name']),self::money($amount),'Черновик ERP'];
+            foreach ($drafts as $record) {
+                $id=(int)$record['invoice']['id'];
+                $documents[$id]=$record+['project'=>'Черновик ERP']+($documents[$id] ?? []);
+            }
+            $rows=[];
+            foreach ($documents as $id=>$record) {
+                $invoice=$record['invoice'];
+                $number=View::e($invoice['number']);
+                if (isset($record['token'])) {
+                    $number='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
+                        .View::e($record['token']).'"'.($checked?' checked':'').'> '.$number.'</label>';
+                }
+                $reason=$record['reason'] ?? null;
+                $decision=$record['amount_decision'] ?? false;
+                $status=View::e($reason ?? $record['project'] ?? ($decision ? 'Сумма 1С принята, оплата подтверждена' : 'Строки счёта и оплата подтверждены'));
+                if ($reason!==null || $decision) {
+                    $destination=self::route($month,$id,$filter,amount:$decision);
+                    $status.='<div class="registry-ui-reason">'.self::issueAction($destination,$decision ? 'Решение' : 'Разобрать').'</div>';
+                }
+                $rows[]=[$number,View::e($invoice['party_name']),self::money($record['amount']),$status];
             }
             $queue=$rows
                 ? '<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД','Статус'],$rows,
                     ['text','flex','money','text'],inferRowLinks:false,profile:'rental-upd-drafts').'</div>'
-                : '<p class="registry-ui-modal-help">Очередь пуста.</p>';
+                : '<p class="registry-ui-modal-help">Пока нет проектов для сохранения.</p>';
             if ($ready) {
                 $form='<form id="'.self::FORM.'" method="post" action="'.self::ROUTE.'" data-upd-draft-limit="'.$limit.'">';
                 foreach (['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'confirmed'=>'1',
@@ -276,11 +328,84 @@ final class UpdCard
                 $actions='<button class="btn btn-success-solid" type="submit" form="'.self::FORM.'" data-upd-draft-save'
                     .($checked?'':' disabled').'>Сохранить в черновики</button>';
             }
-            $body=RentalUI::reviewSection('Очередь на отправку',$queue)
-                .RentalUI::reviewSection('Отправлено','<p class="registry-ui-modal-help">Здесь появятся отправленные УПД.</p>');
+            $body='';
+            if ($release) {
+                $calendar=PaymentDayCalendar::lastWorkdayOfMonth($month);
+                $confirmed=count(array_filter($release,static fn(array $record): bool=>$record['reason']===null));
+                $body='<p class="registry-ui-modal-help">Подтверждено '.$confirmed.' из '.count($release).'.</p>';
+                if (isset($calendar['question'])) $body.=RentalUI::alert($calendar['question'],'','warning');
+            }
+            $body.=$queue;
         }
         return RentalUI::reviewModal(self::DRAFT_ACTION,$body,$actions,DocumentSchedulePage::MENU_KEY,
             closeLabel:$actions ? 'Отмена' : 'Закрыть',returnUrl:self::route($month,filter:$filter));
+    }
+
+    private static function closingPreview(string $month,string $filter,array $release,array $journal,?string $date): string
+    {
+        $trialAvailable=$date!==null;
+        $pending=false;
+        foreach ($journal as $entry) {
+            if ($entry['mode']==='trial' && $entry['state']!=='rolled_back') $trialAvailable=false;
+            if ($entry['mode']==='batch' && $entry['state']==='queued') $pending=true;
+        }
+        $rows=[];
+        $choices=0;
+        foreach ($release as $item) {
+            $invoice=$item['invoice'];
+            $id=(int)$invoice['id'];
+            $entry=$journal[$id] ?? null;
+            $state=$entry['state'] ?? null;
+            $number=View::e($invoice['number']);
+            $eligible=$item['reason']===null && (!$entry || $state==='rolled_back');
+            if ($eligible && $trialAvailable) {
+                ++$choices;
+                $number='<label class="registry-ui-checkbox"><input form="upd-closing-trial" type="radio" name="id" required value="'.$id.'"> '.$number.'</label>';
+            }
+            $status=match ($state) {
+                'saved'=>'Черновик в Диадоке · УПД № '.InvoiceDocument::number($entry['number']),
+                'queued'=>'В очереди', 'running'=>'Выполняется · '.$entry['stage'],
+                'error'=>($entry['stage']==='preflight' ? 'Проверка перед выпуском' : $entry['stage']).'. '.$entry['error'],
+                'rolled_back'=>'Пробный выпуск откачен',
+                default=>$item['reason'] ?? ($item['amount_decision'] ? 'Сумма 1С принята' : 'Готов к выпуску'),
+            };
+            $cell=View::e($status);
+            if (!$entry && ($item['reason']!==null || $item['amount_decision'])) {
+                $url=self::route($month,$id,$filter,amount:$item['amount_decision'] && $item['reason']===null);
+                $cell.='<div class="registry-ui-reason">'.self::issueAction($url,$item['reason']===null ? 'Решение' : 'Разобрать').'</div>';
+            }
+            if ($state==='saved') $cell.='<div class="registry-ui-reason"><a href="https://diadoc.kontur.ru/'
+                .\Modules\Integrations\YakovlevDiadocApi::SELLER_BOX.'/Folder/Drafts" target="_blank" rel="noopener">Открыть черновики</a></div>';
+            if ($date!==null && $entry) {
+                if (in_array($state,['error','running','queued'],true) && empty($entry['rollback_started'])) {
+                    $cell.=self::closingForm($month,$filter,UpdClosing::RETRY,'Проверить и продолжить',$entry);
+                }
+                if ($entry['mode']==='trial' && $state!=='rolled_back') {
+                    $cell.=self::closingForm($month,$filter,UpdClosing::ROLLBACK,'Откатить пробный',$entry);
+                }
+            }
+            $rows[]=[$number,View::e($invoice['party_name']),self::money($item['amount'] ?? $entry['basis']['amount'] ?? null),$cell];
+        }
+        $actions=$choices ? self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД') : '';
+        if ($date!==null && UpdClosing::reviewed($journal)) {
+            $actions.=self::closingForm($month,$filter,UpdClosing::BATCH,$pending ? 'Продолжить очередь' : 'Запустить остальные');
+        }
+        $body=RentalUI::notice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status">'
+            .($date===null ? 'Для выпуска за этот месяц требуется подтвердить дату.' : 'Дата УПД '.Documents::dateText($date)).'</p>';
+        $body.='<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД','Статус'],$rows,
+            ['text','flex','money','text'],inferRowLinks:false,profile:'rental-upd-drafts').'</div>';
+        return RentalUI::reviewModal('Выпуск УПД за месяц',$body,$actions,DocumentSchedulePage::MENU_KEY,
+            returnUrl:self::route($month,filter:$filter));
+    }
+
+    private static function closingForm(string $month,string $filter,string $action,string $label,?array $entry=null): string
+    {
+        $id=$action===UpdClosing::TRIAL ? ' id="upd-closing-trial"' : '';
+        $form='<form'.$id.' method="post" action="'.self::ROUTE.'" data-upd-closing-action="'.View::e($action).'" class="inline-actions">';
+        $fields=['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'action'=>$action,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))];
+        if ($entry) $fields+=['id'=>(string)$entry['invoice_id'],'operation'=>$entry['operation']];
+        foreach ($fields as $field=>$value) $form.=PremisesActsCard::hidden($field,$value);
+        return $form.'<button class="btn '.($entry ? 'btn-secondary' : 'btn-success-solid').'" type="submit">'.View::e($label).'</button></form>';
     }
 
     private static function issueAction(string $url,string $label): string
@@ -346,6 +471,7 @@ final class UpdCard
         $body.=RentalUI::reviewSection('Сверка сумм',RentalUI::pairs($sums)
             .'<div class="demo-row">'.RentalUI::button('Счёт № '.$invoice['number'],'/rental/invoice?id='.$id).'</div>');
         $body.=self::contractBills($check);
+        $body.=self::paymentPurpose($db,$invoice,$check,$row,$month,$filter);
         $body.=RentalUI::reviewSection('Данные УПД',RentalUI::pairs($fields),!empty($row['person_no_upd'])
             ? UpdRegister::PERSON_NOTICE : $row['status']);
         $lines=[];
@@ -376,6 +502,35 @@ final class UpdCard
         return RentalUI::reviewModal('Основание УПД',$body,$actions,DocumentSchedulePage::MENU_KEY,
             closeLabel:$decision ? 'Закрыть' : ($actions==='' ? 'К списку за месяц' : ''),
             returnUrl:self::route($month,filter:$filter));
+    }
+
+    private static function paymentPurpose(\PDO $db,array $invoice,array $check,array $row,string $month,string $filter): string
+    {
+        if (!in_array($invoice['kind'],['Аренда','Первый период'],true) || empty($check['bills'])) return '';
+        $canDecide=$invoice['status']==='active' && ($check['party_type'] ?? null)==='company' && !empty($check['all_linked'])
+            && !isset($row['original']) && empty($row['draft']) && UpdAmountDecision::canDecide();
+        $body='';
+        foreach (UpdPaymentPurpose::read($db,$invoice,$check) as $conflict) {
+            $confirmed=!empty($conflict['confirmed']);
+            $pairs=[['Платёж № '.$conflict['number'].' от '.Documents::dateText($conflict['date']),self::moneyText($conflict['amount'])],
+                ['В назначении','Счёт № '.implode(', № ',$conflict['mentioned'])],['В распределении 1С',$invoice['number']]];
+            if ($confirmed) $pairs[]=['Решение',$conflict['explanation']];
+            $body.=RentalUI::pairs($pairs);
+            if (!$canDecide || empty($conflict['token'])) continue;
+            $label=$confirmed ? 'Снять подтверждение' : 'Подтвердить привязку';
+            $body.='<form method="post" action="'.self::ROUTE.'">';
+            foreach (['_csrf'=>Http::csrf(),'action'=>UpdPaymentPurpose::SAVE,'month'=>$month,'flag'=>$filter,
+                'id'=>$invoice['id'],'token'=>$conflict['token'],'revision'=>$conflict['revision'] ?? '',
+                'choice'=>$confirmed ? 'reopen' : 'confirm','command_key'=>bin2hex(random_bytes(16))] as $name=>$value) {
+                $body.=PremisesActsCard::hidden($name,(string)$value);
+            }
+            if (!$confirmed) {
+                $body.='<label class="field"><span class="field-label">Чем подтверждена привязка</span>'
+                    .'<input class="field-input" name="explanation" type="text" required minlength="8" maxlength="300"></label>';
+            }
+            $body.='<div class="demo-row"><button class="btn btn-secondary" type="submit">'.$label.'</button></div></form>';
+        }
+        return $body==='' ? '' : RentalUI::reviewSection('Сверка назначения платежа',$body);
     }
 
     private static function contractBills(array $check,array $breakdown=[]): string
