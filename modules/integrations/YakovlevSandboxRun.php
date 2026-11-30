@@ -97,6 +97,40 @@ final class YakovlevSandboxRun
         return self::canRetryUpd($run) && ($run['pending']['absence_confirmed']??false)===true;
     }
 
+    public static function canRetryDeletion(array $run): bool
+    {
+        $pending = $run['pending']??[];
+        $group = $pending['kind']??null;
+        if (($pending['operation']??null)!=='delete' || ($pending['still_present']??null)!==true
+            || !in_array($group,self::cleanupOrder($run),true)) return false;
+        $record = $group==='contract' ? self::contractRecord($run) : ($run['records'][$group]??null);
+        if (!$record && $group==='upd') {
+            return isset($pending['id'],$run['upd_draft']) && $pending['id']===$run['upd_draft'];
+        }
+        return !empty($record['owned']) && ($record['run']??null)===$run['id'] && $record['id']===($pending['id']??null);
+    }
+
+    public function retryDeletion(string $id,int $revision): string
+    {
+        $handle = fopen($this->file.'.lock','c');
+        if (!$handle || !flock($handle,LOCK_EX)) throw new \RuntimeException('ONEC_SANDBOX_LOCK');
+        try {
+            $run = $this->load();
+            if ($id!==$run['id'] || $revision!==$run['revision'] || !self::canRetryDeletion($run)) {
+                throw new \RuntimeException('Состояние прогона изменилось. Проверьте статус удаления.',409);
+            }
+            $run['revision']++;
+            $group = $this->reconcilePending($run,true);
+            $this->save($run);
+            if (!isset($run['pending'])) return 'Удаление подтверждено в 1С. Можно продолжить очистку прогона.';
+            if (!self::canRetryDeletion($run)) return 'Очистка приостановлена. Проверьте статус в строке этапа.';
+            return $this->cleanGroup($run,$group,false)
+                ?? 'Удаление подтверждено в 1С. Можно продолжить очистку прогона.';
+        } finally {
+            fclose($handle);
+        }
+    }
+
     public function apply(string $group,bool $add,string $id,int $revision,bool $retry=false): array
     {
         if (!in_array($group,self::GROUPS,true) || (in_array($group,['sale','upd'],true) && $this->client->saleSample===null)) {
@@ -145,10 +179,10 @@ final class YakovlevSandboxRun
             } catch (\Throwable $error) {
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_STEP_FAILED';
                 $attempt = $run['pending']??null;
-                if (($attempt['kind']??null)==='upd') $run['pending']['failure_code']=$code;
+                if ($attempt) $run['pending']['failure_code']=$code;
                 $run['results'][$group] = $this->receipt($attempt['id']??'—',$run['id'],isset($run['pending'])
                     ? self::UNCONFIRMED.' · '.$code : 'Ошибка проверки · '.$code);
-                if ($error instanceof YakovlevUpdCreateError && ($attempt['operation']??null)==='upd-create') {
+                if ($error instanceof YakovlevOnecHttpError && $attempt) {
                     $run['pending']['provider_error'] = $error->details;
                     $this->save($run);
                 }
@@ -218,6 +252,10 @@ final class YakovlevSandboxRun
             } catch (\Throwable $error) {
                 $code = preg_match('/\AONEC_[A-Z0-9_]+\z/D',$error->getMessage()) ? $error->getMessage() : 'ONEC_SANDBOX_CLEANUP_FAILED';
                 $pending = isset($run['pending']);
+                if ($pending) {
+                    $run['pending']['failure_code']=$code;
+                    if ($error instanceof YakovlevOnecHttpError) $run['pending']['provider_error']=$error->details;
+                }
                 $previous = $group==='contract' ? self::contractRecord($run) : ($run['records'][$group]??null);
                 $failure = $this->receipt(
                     $run['pending']['id']??$previous['id']??'—', $run['id'],
@@ -227,7 +265,9 @@ final class YakovlevSandboxRun
                 $this->save($run);
                 $prefix = 'Очистка приостановлена на шаге «'.YakovlevTestRun::GROUPS[$group][0].'». ';
                 if ($pending) {
-                    if (!$this->confirmUnknown($run)) return $prefix.self::UNCONFIRMED;
+                    if (!$this->confirmUnknown($run)) {
+                        return $prefix.explode(' · ONEC_',$run['results'][$group]['status'],2)[0];
+                    }
                     if (!in_array($group,self::cleanupOrder($run),true)) return null;
                     // A confirmed unpost or flag change allows the next substep to run.
                     // Verify again if a later substep also loses its response.
@@ -591,7 +631,7 @@ final class YakovlevSandboxRun
         $record = $group==='contract' ? self::contractRecord($run) : ($run['records'][$group]??null);
         $status = self::UNCONFIRMED;
         $code = $pending['failure_code']??null;
-        unset($run['pending']['absence_confirmed']);
+        unset($run['pending']['absence_confirmed'],$run['pending']['still_present']);
         try {
             if ($checkAccess) $this->client->checkAccess();
             $operation = $pending['operation'];
@@ -617,6 +657,21 @@ final class YakovlevSandboxRun
                 $status = 'Удаление подтверждено в 1С';
                 if ($prior) $result = array_replace($prior,['status'=>$status]);
                 unset($run['pending']);
+            } elseif ($operation==='delete' && $row) {
+                $document = in_array($group,['sale','invoice','upd'],true);
+                $run['pending']['still_present'] = ($row['DeletionMark']??null)===false
+                    && (!$document || ($row['Posted']??null)===false);
+                if ($group==='sale') {
+                    $run['pending']['still_present'] = $run['pending']['still_present']
+                        && ($row['ЭтоУниверсальныйДокумент']??null)===false
+                        && YakovlevSandboxSale::verified($run,$row,$this->client->item);
+                }
+                $status = $group==='sale' && ($row['Posted']??null)===false
+                    ? 'Проведение снято. Реализация осталась в 1С.' : 'Запись осталась в 1С.';
+                $status .= self::canRetryDeletion($run) ? ' Можно повторить удаление.' : ' Проверьте состояние записи.';
+                $result = array_replace($record??[],
+                    $this->receipt($pending['id'],$run['id'],$status.($code!==null?' · '.$code:'')));
+                if (isset($record['date'])) $result['date'] = $record['date'];
             }
         } catch (\Throwable $error) {
             $reason = $error->getMessage();

@@ -167,7 +167,7 @@ final class YakovlevSandbox
             $response = $this->request('POST',$group,null,[],$body,trace:false);
             [$status,$result] = $response;
             if ($group==='upd' && $status>=400 && $status<=599) {
-                throw new YakovlevUpdCreateError($status,$result,$response[2]??null,$sentAt,$this->profile);
+                throw new YakovlevOnecHttpError('CREATE',$status,$result,$response[2]??null,$sentAt,$this->profile);
             }
             if ($status!==201 || ($result['Ref_Key']??null)!==$id) {
                 throw new \RuntimeException('ONEC_SANDBOX_CREATE_HTTP_'.$status);
@@ -182,8 +182,19 @@ final class YakovlevSandbox
 
     public function delete(string $group,string $id,string $version): void
     {
-        [$status] = $this->request('DELETE',$group,$id,[],null,$version);
-        if ($status!==204) throw new \RuntimeException('ONEC_SANDBOX_DELETE_HTTP_'.$status);
+        $delete = function () use ($group,$id,$version): void {
+            $sentAt = date(DATE_ATOM);
+            $response = $this->request('DELETE',$group,$id,[],null,$version,trace:false);
+            [$status,$result] = $response;
+            if ($status!==204) {
+                throw new YakovlevOnecHttpError('DELETE',$status,$result,$response[2]??null,$sentAt,$this->profile);
+            }
+        };
+        if ($this->progress) {
+            $this->progress->measure(self::stepLabel('DELETE',$group,$id,null),$delete);
+        } else {
+            $delete();
+        }
         if ($this->get($group,$id)!==null) throw new \RuntimeException('ONEC_SANDBOX_DELETE_READBACK');
     }
 
@@ -324,7 +335,7 @@ final class YakovlevSandbox
             throw new \RuntimeException('ONEC_SANDBOX_NETWORK_'.curl_errno($ch));
         }
         $status = curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
-        $plain = $method==='POST' && $status>=400 && $status<=599
+        $plain = in_array($method,['POST','DELETE'],true) && $status>=400 && $status<=599
             && str_starts_with(strtolower((string)curl_getinfo($ch,CURLINFO_CONTENT_TYPE)),'text/plain');
         return [$status,json_decode($bytes,true),$plain?$bytes:null];
     }
