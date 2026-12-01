@@ -64,6 +64,7 @@ final class UpdRegister
             'status'=>'Имеется УПД 1С','amount'=>UpdEvidence::money($source['original']['record']['amount']),
             'local_draft_exists'=>(bool)$draft,'reference'=>$basis['reference'] ?? 'Связь с сохранённым счётом 1С']);
         if ($draft) return array_replace($base,$draft,$payments,['status'=>'Проект сохранён','draft'=>true]+$source);
+        if ($invoice['status']==='revoked') return $base+['status'=>'Исключён','question'=>'Счёт отменён в ERP.'];
         $payer=Importer::decodeExact($invoice['payer_snapshot'] ?: '{}');
         $snapshotType=$payer['party_type'] ?? null;
         $confirmedType=$basis['party_type'] ?? null;

@@ -12,7 +12,9 @@ final class UpdAmountDecision
     public const SAVE='upd.resolve-amount';
     public const REOPEN='upd.reopen-discrepancy';
     public const SOURCES=['erp'=>'ERP','onec'=>'1С'];
-    public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД'];
+    public const SHORTFALL='accept-shortfall';
+    public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД',
+        self::SHORTFALL=>'Расхождение по оплате согласовано'];
     private const NS='rental_upd_amount_decision';
     private const PAYMENT_NS='rental_upd_payment_decision';
     private const BASIS_NS='rental_upd_basis_decision';
@@ -46,9 +48,24 @@ final class UpdAmountDecision
     public static function paymentToken(array $check): ?string
     {
         if ($check['calculated']===null || bccomp($check['calculated'],'0',2)<=0
-            || empty($check['bills']) || self::paymentIssue($check)!=='Нет оплаты') return null;
+            || empty($check['bills'])) return null;
+        $type=match (true) {
+            self::paymentIssue($check)==='Нет оплаты'=>'no_payment',
+            self::shortfall($check)!==null=>'payment_shortfall',
+            default=>null,
+        };
+        if ($type===null) return null;
         unset($check['party_type']);
-        return hash('sha256',Importer::canonicalJson(['no_payment'=>true,'check'=>$check]));
+        return hash('sha256',Importer::canonicalJson([$type=>true,'check'=>$check]));
+    }
+
+    public static function shortfall(array $check): ?string
+    {
+        $received=$check['received'];
+        $billed=$check['billed'];
+        if (empty($check['all_linked']) || $received===null || $billed===null || bccomp($received,'0',2)<=0
+            || bccomp($received,$billed,2)>=0) return null;
+        return bcsub($billed,$received,2);
     }
 
     public static function current(PDO $db,array $invoice,string $month,array $check,bool $payment=false): array
@@ -96,7 +113,9 @@ final class UpdAmountDecision
         if (!$id || !is_string($source) || !isset((self::SOURCES+self::PAYMENT_CHOICES)[$source]) || !is_string($submitted))
             throw new RuntimeException('Выберите решение.',422);
         $payment=isset(self::PAYMENT_CHOICES[$source]);
-        if ($context!==null && ($context!=='basis' || !$payment)) throw new RuntimeException('Выберите решение.',422);
+        $acceptShortfall=$source===self::SHORTFALL;
+        if ($context!==null && ($context!=='basis' || !$payment || $acceptShortfall))
+            throw new RuntimeException('Выберите решение.',422);
         $basis=$context==='basis';
         $namespace=$basis ? self::BASIS_NS : ($payment ? self::PAYMENT_NS : self::NS);
         $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
@@ -114,6 +133,13 @@ final class UpdAmountDecision
             },409);
         if ($payment && !$basis && self::token($check)!==null && !self::current($db,$invoice,$month,$check))
             throw new RuntimeException('Сначала примите решение по разнице в суммах.',409);
+        $shortfall=$payment && !$basis ? self::shortfall($check) : null;
+        if ($payment && !$basis && $acceptShortfall!==($shortfall!==null))
+            throw new RuntimeException('Выберите решение для текущего расхождения по оплате.',422);
+        $explanation=$input['explanation'] ?? null;
+        $explanation=is_string($explanation) ? trim($explanation) : '';
+        if ($acceptShortfall && (mb_strlen($explanation)<8 || mb_strlen($explanation)>300))
+            throw new RuntimeException('Укажите пояснение к согласованию оплаты, от 8 до 300 символов.',422);
         $message=$payment ? 'Решение сохранено. '.self::PAYMENT_CHOICES[$source].'.'
             : 'Решение сохранено. Принята сумма из '.self::SOURCES[$source].'.';
         $key=$basis ? $id.':'.$month : self::key($invoice,$month);
@@ -129,6 +155,7 @@ final class UpdAmountDecision
             'invoice_id'=>$id,'contract_id'=>(int)$invoice['contract_id'],'month'=>$month,'actor_id'=>(int)$actor['id'],
             'actor_role'=>$actor['role'],'decision_key'=>$input['command_key'],
             'created_at'=>(new \DateTimeImmutable())->format(DATE_ATOM)];
+        if ($acceptShortfall) $record+=['shortfall'=>$shortfall,'explanation'=>$explanation];
         $json=Importer::json($record);
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
             ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([$namespace,$key,$json,$json]);
