@@ -74,6 +74,12 @@ try {
     $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц')
         || str_contains($withoutArchive,'data-upd-prepare-review-only hidden><a'),
         'The discrepancies tab hides preparation when it is offered only for reviewed rows.');
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'issue'];
+    $missing=UpdCard::page();
+    $expect(str_contains($missing,'В загруженных данных 1С связанного счёта нет')
+        && str_contains($missing,'Проверьте счёт в 1С, контрагента, договор и месяц начислений')
+        && !str_contains($missing,'Данные УПД') && !str_contains($missing,'Сверка сумм'),
+        'The missing invoice explains which details to check.');
     $db->exec('SAVEPOINT upd_revoked');
     $revokedInvoice=$invoice+1;
     $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
@@ -189,6 +195,12 @@ try {
     $invoiceRow=['contract_id'=>$contract];
     $paymentToken=UpdAmountDecision::paymentToken($compare());
     $expect($paymentToken!==null,'A linked invoice with confirmed zero bank receipts needs a decision.');
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
+    $noPayment=UpdCard::page();
+    $expect(str_contains($noPayment,'В 1С выставлено') && str_contains($noPayment,'Если оплата уже поступила')
+        && str_contains($noPayment,'Для фактического выпуска понадобится подтверждённая оплата.')
+        && !str_contains($noPayment,'Сверка сумм'),
+        'The dialog explains zero payment and what the issue decision does.');
     $noIssueKey=bin2hex(random_bytes(16));
     $_SESSION=$admin;
     $decide('skip',$paymentToken,$noIssueKey);
@@ -202,6 +214,9 @@ try {
     $expect(str_contains(UpdCard::page(),'Не выставлять УПД'),'The decision to skip closes the question.');
     $_GET=[];
     $db->prepare('UPDATE contract_terms SET amount=10500 WHERE contract_id=?')->execute([$contract]);
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
+    $expect(str_contains(UpdCard::page(),'ERP рассчитала 10 500,00 ₽, в 1С выставлено 10 000,00 ₽. 1С меньше на 500,00 ₽.'),
+        'The discrepancy describes the actual calculated and billed amounts and their difference.');
     $decide('onec',UpdAmountDecision::token($compare()),bin2hex(random_bytes(16)));
     $decide('issue',UpdAmountDecision::paymentToken($compare()),bin2hex(random_bytes(16)));
     $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)['source']==='issue'
@@ -228,7 +243,8 @@ try {
     $shortForm=UpdCard::page();
     $expect(str_contains($shortForm,'Согласовать расхождение') && str_contains($shortForm,'name="explanation"')
         && str_contains($shortForm,'0,03') && str_contains($shortForm,'Выпустить УПД на сумму оплаты')
-        && !str_contains($shortForm,'Не выставлять УПД'),
+        && str_contains($shortForm,'Не хватает 0,03') && str_contains($shortForm,'Подготовка УПД по этой оплате останется заблокирована.')
+        && !str_contains($shortForm,'Не выставлять УПД') && !str_contains($shortForm,'Сверка сумм'),
         'The shortfall form shows the exact amount, required explanation, and the matching action only.');
     $shortInput=['month'=>$month,'id'=>$invoice,'source'=>UpdAmountDecision::SHORTFALL,'token'=>$shortToken,
         'explanation'=>'Расхождение в три копейки сверено с выпиской.','command_key'=>bin2hex(random_bytes(16))];
@@ -340,19 +356,24 @@ try {
     $expect(!empty($compare()['payment_purpose_issue'])
         && str_starts_with($discrepancy,'<tr data-upd-group="figures"')
         && str_contains($discrepancy,UpdPaymentPurpose::ISSUE)
-        && str_contains($discrepancy,'flag=figures">Разобрать</a>')
+        && str_contains($discrepancy,'flag=figures&amp;view=payment-purpose">Разобрать</a>')
         && str_contains($purposeRow('review'),' hidden>'),
         'An unresolved bank reference appears only in the discrepancies tab even when the totals match.');
     $_GET=['month'=>$month,'flag'=>'review','view'=>'prepare'];
     $expect(!str_contains(UpdCard::page(),$numericInvoice),
         'Preparation from the reviewed tab excludes the bank reference discrepancy.');
-    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice];
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'payment-purpose'];
     $details=UpdCard::page();
-    $expect(str_contains($details,'Счёт в назначении платежа') && str_contains($details,(string)$wrongInvoice)
-        && str_contains($details,'Чем подтверждена привязка') && str_contains($details,'Обновить данные 1С'),
-        'The invoice explains both accounts and the two ways to resolve the payment.');
+    $expect(str_contains($details,'В назначении платежа на 10 000,00 ₽ указан счёт № '.$wrongInvoice)
+        && str_contains($details,'В 1С деньги зачли на счёт № '.$numericInvoice)
+        && str_contains($details,'Если деньги за счёт № '.$numericInvoice)
+        && str_contains($details,'Если деньги за счёт № '.$wrongInvoice)
+        && str_contains($details,'>Отмена</button>') && str_contains($details,'form="upd-confirm-purpose">Подтвердить привязку</button>')
+        && !str_contains($details,'name="explanation"') && !str_contains($details,'Данные УПД')
+        && !str_contains($details,'Платёж в 1С') && !str_contains($details,$before['number']),
+        'The focused dialog shows the problem, concrete options and footer actions without a comment field.');
     $confirm=['month'=>$month,'id'=>$invoice,'token'=>$before['token'],'choice'=>'confirm',
-        'explanation'=>'Сверено с документами по аренде.','command_key'=>bin2hex(random_bytes(16))];
+        'command_key'=>bin2hex(random_bytes(16))];
     $_SESSION=$manager;
     try {
         Service::command(UpdPaymentPurpose::SAVE,$confirm);

@@ -14,6 +14,13 @@ final class UpdPaymentPurpose
     public const FACT='rental_upd_payment_purpose';
     public const ISSUE='В назначении платежа указан другой счёт';
 
+    public static function eligible(array $invoice,array $check,array $row): bool
+    {
+        return $invoice['status']==='active' && ($check['party_type'] ?? null)==='company'
+            && !empty($check['all_linked']) && in_array($invoice['kind'],['Аренда','Первый период'],true)
+            && !isset($row['original']) && empty($row['draft']);
+    }
+
     public static function read(PDO $db,array $invoice,array $check): array
     {
         $bank=new MonthlyBankEvidence($db,Config::store());
@@ -42,8 +49,7 @@ final class UpdPaymentPurpose
         $check=UpdOnecCheck::load($db,$month)[$id] ?? [];
         $amounts=[];
         $row=UpdRegister::row($db,$invoice,$month,$amounts,$check['party_type'] ?? null);
-        if ($invoice['status']!=='active' || ($check['party_type'] ?? null)!=='company' || empty($check['all_linked'])
-            || !in_array($invoice['kind'],['Аренда','Первый период'],true) || isset($row['original']) || !empty($row['draft'])) {
+        if (!self::eligible($invoice,$check,$row)) {
             throw new RuntimeException('Сверка платежа недоступна для этого счёта.',409);
         }
         foreach (self::read($db,$invoice,$check) as $conflict) {
@@ -60,8 +66,8 @@ final class UpdPaymentPurpose
             if (!empty($conflict['confirmed'])) return ['message'=>'Привязка этого платежа уже подтверждена.'];
             $reason=$input['explanation'] ?? null;
             $reason=is_string($reason) ? trim($reason) : '';
-            if (mb_strlen($reason)<8 || mb_strlen($reason)>300) {
-                throw new RuntimeException('Укажите в пояснении, чем подтверждена привязка платежа.',422);
+            if (mb_strlen($reason)>300) {
+                throw new RuntimeException('Пояснение к привязке платежа должно быть не длиннее 300 символов.',422);
             }
             $proof=array_replace($conflict,['invoice_id'=>$id,'month'=>$month,'explanation'=>$reason,'actor_id'=>(int)$actor['id'],
                 'created_at'=>(new \DateTimeImmutable())->format(DATE_ATOM),'state'=>'confirmed','revision'=>$input['command_key']]);
