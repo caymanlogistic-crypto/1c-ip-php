@@ -5,18 +5,19 @@ namespace Modules\Rental;
 
 use App\{Auth, DB};
 use DateTimeImmutable;
-use Modules\Integrations\{Config, YakovlevImport};
+use Modules\Integrations\{Config, YakovlevImport, YakovlevTestProgress};
 use RuntimeException;
 
 final class UpdOnecRefresh
 {
     public const ACTION='upd.refresh-onec';
 
-    public static function run(string $month,mixed $key): int
+    public static function run(string $month,mixed $key,?YakovlevTestProgress $progress=null): int
     {
         RegularInvoice::requireAccess(2);
         if (!UpdAmountDecision::canDecide()) throw new RuntimeException('Обновление данных УПД недоступно.',403);
         $actor=(int)Auth::user()['id'];
+        $step=static fn(string $label,callable $work): mixed => $progress ? $progress->measure($label,$work) : $work();
         if (!is_string($key) || !preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/D',$key))
             throw new RuntimeException('Откройте реестр заново и повторите обновление.',422);
         $db=DB::pdo();
@@ -42,25 +43,28 @@ final class UpdOnecRefresh
                 $end=min($today,$cursor->modify('+89 days'));
                 $from=$cursor->format('Y-m-d');
                 $until=$end->format('Y-m-d');
+                $period=Documents::dateText($from).' — '.Documents::dateText($until);
                 $runs=[];
-                foreach (['invoices'=>'счета','bank'=>'банковские выписки'] as $tab=>$label) {
-                    try {
-                        $run=$import->import($tab,$from,$until,$actor,$key.':'.$tab.':'.$from,updRefresh:true);
-                        if ($run['status']!=='success') throw new RuntimeException('IMPORT_NOT_COMPLETED');
-                    } catch (\Exception $error) {
-                        if ($error instanceof \PDOException) throw $error;
-                        $message=YakovlevImport::safeCode($error)==='IMPORT_BUSY'
-                            ? 'Подключение 1С занято другой загрузкой. Повторите обновление позже.'
-                            : 'Не удалось обновить '.$label.' из 1С. Проверьте журнал загрузок.';
-                        throw new RuntimeException($message,409,previous:$error);
-                    }
-                    $runs[$tab]=$run['id'];
+                foreach (['invoices'=>['Загрузка счетов','счета'],'bank'=>['Загрузка выписки','банковские выписки']] as $tab=>[$label,$object]) {
+                    $runs[$tab]=$step($label.' из 1С · '.$period,static function() use($import,$tab,$from,$until,$actor,$key,$object): string {
+                        try {
+                            $run=$import->import($tab,$from,$until,$actor,$key.':'.$tab.':'.$from,updRefresh:true);
+                            if ($run['status']!=='success') throw new RuntimeException('IMPORT_NOT_COMPLETED');
+                            return $run['id'];
+                        } catch (\Exception $error) {
+                            if ($error instanceof \PDOException) throw $error;
+                            $message=YakovlevImport::safeCode($error)==='IMPORT_BUSY'
+                                ? 'Подключение 1С занято другой загрузкой. Повторите обновление позже.'
+                                : 'Не удалось обновить '.$object.' из 1С. Проверьте журнал загрузок.';
+                            throw new RuntimeException($message,409,previous:$error);
+                        }
+                    });
                 }
-                $result=$accounting->afterLoads($runs['invoices'],$runs['bank'],$from,$until,refreshActor:$actor);
-                if ($result['state']!=='complete') {
-                    throw new RuntimeException('Архив 1С загружен. Сверка в ERP недоступна.',409);
-                }
-                $review+=$result['review'];
+                $review+=$step('Сверка счетов и оплат в ERP · '.$period,static function() use($accounting,$runs,$from,$until,$actor): int {
+                    $result=$accounting->afterLoads($runs['invoices'],$runs['bank'],$from,$until,refreshActor:$actor);
+                    if ($result['state']!=='complete') throw new RuntimeException('Архив 1С загружен. Сверка в ERP недоступна.',409);
+                    return $result['review'];
+                });
             }
             return $review;
         } finally {

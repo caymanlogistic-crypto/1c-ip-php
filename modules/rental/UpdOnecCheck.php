@@ -70,7 +70,7 @@ final class UpdOnecCheck
                 $bankConfirmed=count(array_filter($bills,static fn(array $bill): bool=>($bill['bank_confirmed'] ?? false)===true))===count($bills);
                 $amounts=self::compare($calculated,$billed,$received);
                 $evidenceBills=array_map(static function(array $bill): array {
-                    unset($bill['party_ref']);
+                    unset($bill['party_ref'],$bill['payment_purpose_issue']);
                     return $bill;
                 },$bills);
                 foreach ($bills as $bill) {
@@ -79,6 +79,7 @@ final class UpdOnecCheck
                         'all_linked'=>$allLinked,'bank_confirmed'=>$bankConfirmed,'count'=>count($bills),'bills'=>$evidenceBills,
                         'party_type'=>$partyTypes[$bill['party_ref'] ?? ''] ?? null,
                     ];
+                    if (!empty($bill['payment_purpose_issue'])) $index[$bill['invoice_id']]['payment_purpose_issue']=true;
                 }
             }
         }
