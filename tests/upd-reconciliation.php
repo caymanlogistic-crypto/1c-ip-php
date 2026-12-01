@@ -74,10 +74,11 @@ try {
     $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц')
         || str_contains($withoutArchive,'data-upd-prepare-review-only hidden><a'),
         'The discrepancies tab hides preparation when it is offered only for reviewed rows.');
-    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice];
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'issue'];
     $missing=UpdCard::page();
     $expect(str_contains($missing,'В загруженных данных 1С связанного счёта нет')
-        && str_contains($missing,'Проверьте счёт в 1С, контрагента, договор и месяц начислений'),
+        && str_contains($missing,'Проверьте счёт в 1С, контрагента, договор и месяц начислений')
+        && !str_contains($missing,'Данные УПД') && !str_contains($missing,'Сверка сумм'),
         'The missing invoice explains which details to check.');
     $db->exec('SAVEPOINT upd_revoked');
     $revokedInvoice=$invoice+1;
@@ -197,7 +198,8 @@ try {
     $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
     $noPayment=UpdCard::page();
     $expect(str_contains($noPayment,'В 1С выставлено') && str_contains($noPayment,'Если оплата уже поступила')
-        && str_contains($noPayment,'Для фактического выпуска понадобится подтверждённая оплата.'),
+        && str_contains($noPayment,'Для фактического выпуска понадобится подтверждённая оплата.')
+        && !str_contains($noPayment,'Сверка сумм'),
         'The dialog explains zero payment and what the issue decision does.');
     $noIssueKey=bin2hex(random_bytes(16));
     $_SESSION=$admin;
@@ -242,7 +244,7 @@ try {
     $expect(str_contains($shortForm,'Согласовать расхождение') && str_contains($shortForm,'name="explanation"')
         && str_contains($shortForm,'0,03') && str_contains($shortForm,'Выпустить УПД на сумму оплаты')
         && str_contains($shortForm,'Не хватает 0,03') && str_contains($shortForm,'Подготовка УПД по этой оплате останется заблокирована.')
-        && !str_contains($shortForm,'Не выставлять УПД'),
+        && !str_contains($shortForm,'Не выставлять УПД') && !str_contains($shortForm,'Сверка сумм'),
         'The shortfall form shows the exact amount, required explanation, and the matching action only.');
     $shortInput=['month'=>$month,'id'=>$invoice,'source'=>UpdAmountDecision::SHORTFALL,'token'=>$shortToken,
         'explanation'=>'Расхождение в три копейки сверено с выпиской.','command_key'=>bin2hex(random_bytes(16))];
@@ -367,7 +369,8 @@ try {
         && str_contains($details,'Если деньги за счёт № '.$numericInvoice)
         && str_contains($details,'Если деньги за счёт № '.$wrongInvoice)
         && str_contains($details,'>Отмена</button>') && str_contains($details,'form="upd-confirm-purpose">Подтвердить привязку</button>')
-        && !str_contains($details,'name="explanation"') && !str_contains($details,'Данные УПД'),
+        && !str_contains($details,'name="explanation"') && !str_contains($details,'Данные УПД')
+        && !str_contains($details,'Платёж в 1С') && !str_contains($details,$before['number']),
         'The focused dialog shows the problem, concrete options and footer actions without a comment field.');
     $confirm=['month'=>$month,'id'=>$invoice,'token'=>$before['token'],'choice'=>'confirm',
         'command_key'=>bin2hex(random_bytes(16))];
