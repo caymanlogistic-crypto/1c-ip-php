@@ -13,18 +13,23 @@ final class YakovlevTestPage
 
     public static function handle(array $tabs, bool $canEditOnec, ?YakovlevDiadocApi $localApi=null): string
     {
-        $environment = $_GET['environment'] ?? 'test';
+        $user=Auth::user();
+        $isAccountant=($user['role'] ?? null)==='accountant';
+        $environment = $_GET['environment'] ?? ($isAccountant ? 'production' : 'test');
         if (!is_string($environment) || !isset(self::ENVIRONMENTS[$environment])) {
             throw new \RuntimeException('Неизвестная база для проверки.',400);
         }
         $local = $environment === 'test' && self::isLocal();
-        $actor = (int)Auth::user()['id'];
+        $actor = (int)$user['id'];
         $canEditEdo = $canEditOnec && PageView::canEdit('diadoc','integrations.write');
-        $localEdo = $local && $canEditEdo && Auth::user()['role']==='admin';
+        $localEdo = $local && $canEditEdo && $user['role']==='admin';
         $production = $environment==='production';
         $sandbox = $production ? YakovlevSandbox::configuredProduction() : YakovlevSandbox::configured();
-        $live = $sandbox && $canEditOnec && $actor===$sandbox->actor && Auth::user()['role']==='admin';
-        $liveRun = $live ? new YakovlevSandboxRun($sandbox,$actor) : null;
+        $accountantTraining=$sandbox?->isTrainingAccountant($user) && Auth::canFor($user,'finance.write');
+        $live = $sandbox && ($accountantTraining || ($canEditOnec && $actor===$sandbox->actor && $user['role']==='admin'));
+        $canEditOnec=$canEditOnec || $accountantTraining;
+        $canEditEdo=$canEditEdo || $accountantTraining;
+        $liveRun = $live ? new YakovlevSandboxRun($sandbox,$sandbox->actor) : null;
         $diadoc = match (true) {
             $localEdo => $localApi??YakovlevDiadocApi::local(),
             $live && $canEditEdo => YakovlevDiadocApi::workingSite($sandbox,$actor),
@@ -35,7 +40,7 @@ final class YakovlevTestPage
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             Http::checkCsrf();
             if ((!$local && !$live) || !$canEditOnec || ($_POST['environment'] ?? null) !== $environment) {
-                throw new \RuntimeException('Прогон доступен назначенному администратору выбранной базы.',403);
+                throw new \RuntimeException('Прогон доступен назначенному пользователю выбранной базы.',403);
             }
             $action = $_POST['test_action'] ?? null;
             $runId = $_POST['run'] ?? null;
@@ -44,7 +49,7 @@ final class YakovlevTestPage
                 throw new \RuntimeException('Недействительная форма прогона.',400);
             }
             if (str_starts_with($action,'diadoc:')) {
-                if (!$diadoc) throw new \RuntimeException('Рабочий Диадок доступен назначенному администратору с профилем API.',403);
+                if (!$diadoc) throw new \RuntimeException('Действия с Диадоком недоступны для этой учётной записи.',403);
                 $command = static fn(?YakovlevTestProgress $progress): array=>self::diadocCommand(
                     $diadoc,$actor,substr($action,7),$progress,$liveRun,$runId,$revision);
             } else {
@@ -115,7 +120,7 @@ final class YakovlevTestPage
             .'<span hidden><button class="btn btn-secondary" type="button" data-yakovlev-refresh>Обновить данные</button></span></div></div></div>'
             .'<div class="demo-stack" data-yakovlev-content>'
             .'<section class="table-card registry-ui-card panel-section demo-stack">'
-            .self::environmentPicker($environment)
+            .self::environmentPicker($environment,$isAccountant && $production)
             .'<div><p class="registry-ui-primary">'.Support::e($party['name']).'</p>'
             .'<p class="registry-ui-secondary">'.Support::e('ИНН '.$party['inn'].' · КПП '.$party['kpp']).'</p></div>'
             .'<p class="registry-ui-secondary">'.match (true) {
@@ -403,8 +408,9 @@ final class YakovlevTestPage
             && in_array($_SERVER['REMOTE_ADDR'] ?? '',['127.0.0.1','::1'],true);
     }
 
-    private static function environmentPicker(string $environment): string
+    private static function environmentPicker(string $environment,bool $productionOnly=false): string
     {
+        if ($productionOnly) return '<p class="registry-ui-primary">База для тестирования · Боевая база</p>';
         $html = '<form method="get" data-yakovlev-environment><input type="hidden" name="tab" value="testing"><div class="field">'
             .'<label class="field-label" for="yakovlev-test-environment">База для тестирования</label>'
             .'<div class="demo-row"><div><select id="yakovlev-test-environment" name="environment" class="field-select">';

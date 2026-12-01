@@ -219,6 +219,7 @@
 .registry-ui-data tfoot td :is(strong,b) {font-weight:700}
 .registry-ui-data .registry-ui-status.registry-ui-error {color:var(--p-error)}
 .registry-ui-data .registry-ui-status.registry-ui-success {color:var(--p-success)}
+.registry-ui-data .registry-ui-status.registry-ui-info {color:var(--p-info);font-weight:700}
 .registry-ui-data .registry-ui-reason {font:500 11px/15.4px var(--font);color:var(--tone-675f55);white-space:normal;overflow-wrap:normal}
 .registry-ui-data .registry-ui-due .registry-ui-secondary {overflow:visible;white-space:normal}
 .registry-ui-data tbody tr.registry-ui-warning .registry-ui-secondary {color:var(--p-text)}

@@ -85,6 +85,7 @@ final class UpdCard
         $execute=static function(?YakovlevTestProgress $progress=null) use($action,$input,$month): array {
             $result=Service::command($action,$input);
             if (isset($result['batch'])) UpdClosingBatch::launch($month,$result['batch']);
+            elseif (in_array($action,UpdClosing::BACKGROUND,true)) $result['failed']=true;
             $result['processed']=isset($result['next']);
             if ($result['processed']) {
                 $result=array_replace($result,UpdClosing::run($month,$result['next'],$result['operation'],$action===UpdClosing::ROLLBACK,
@@ -299,7 +300,7 @@ final class UpdCard
         $tracking=$track ? ' data-upd-issue-url="'.View::e(self::route($month,filter:$filter).'&view=issue-status').'"' : '';
         $body=View::heading($title,'Сверка за месяц начисления').self::errorNotice().Controller::tabs($tabs,$filter,context:['month'=>$month])
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list'.$tracking.'>'
-            .$toolbar.($track ? '<p class="registry-ui-modal-help" data-upd-batch-status role="status" hidden></p>' : '').$table.'</section>'
+            .$toolbar.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
         return $fragment ? View::workspaceFragment($body) : View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
@@ -439,7 +440,7 @@ final class UpdCard
         $url=self::route($month,filter:$filter).'&view=';
         $body.='<div data-upd-exchange-url="'.View::e($url.'exchange').'" data-upd-exchange-batch="'.UpdExchangeStatus::BATCH_SIZE.'"'
             .' data-upd-issue-url="'.View::e($url.'issue-status').'" data-upd-sample-size="'.UpdClosing::SAMPLE_SIZE.'">'
-            .'<p class="registry-ui-modal-help" data-upd-batch-status role="status" hidden></p>'
+            .'<div data-upd-batch-error hidden>'.RentalUI::alert('',tone:'error').'</div>'
             .Controller::table(['Счёт','Арендатор','Сумма УПД','Обмен в Диадоке','Статус выпуска'],$rows,
                 ['text','flex','money','text','text'],columnWidths:[4=>'long'],inferRowLinks:false,profile:'rental-upd-closing',horizontalScroll:true)
             .'</div>';
@@ -478,7 +479,12 @@ final class UpdCard
             'error'=>($entry['stage']==='preflight' ? 'Проверка перед выпуском' : $entry['stage']).'. '.$entry['error'],
             'rolled_back'=>$entry['mode']==='trial' ? 'Пробный выпуск откачен' : $entry['stage'],
         };
-        $class=in_array($state,['saved','onec_only'],true) ? ' registry-ui-success' : ($state==='error' ? ' registry-ui-error' : '');
+        $class=match ($state) {
+            'saved','onec_only'=>' registry-ui-success',
+            'queued','running'=>' registry-ui-info',
+            'error'=>' registry-ui-error',
+            default=>'',
+        };
         return '<span class="registry-ui-status'.$class.'">'.View::e($status).'</span>'
             .($state==='onec_only' ? self::note('В ЭДО не отправлено. '.($entry['edo_reason'] ?? '')) : '');
     }

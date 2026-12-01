@@ -35,8 +35,15 @@ final class YakovlevSandbox
         private ?\Closure $exchange=null,
         public readonly ?array $reference=null,
         public readonly bool $production=false,
-        private array $closing=[]
+        private array $closing=[],
+        private readonly ?int $trainingAccountant=null
     ) {}
+
+    public function isTrainingAccountant(?array $user): bool
+    {
+        return $this->production && $this->trainingAccountant!==null
+            && ($user['role'] ?? null)==='accountant' && (int)($user['id'] ?? 0)===$this->trainingAccountant;
+    }
 
     public function reportProgress(YakovlevTestProgress $progress): void
     {
@@ -117,7 +124,8 @@ final class YakovlevSandbox
         $profile = Config::profile('onec',$profileReference);
         if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
         return new self($profile,OnecMapping::guid($settings['item']??null),$settings['actor'],
-            OnecMapping::guid($settings['sale_sample']??null),reference:$reference,production:true);
+            OnecMapping::guid($settings['sale_sample']??null),reference:$reference,production:true,
+            trainingAccountant:$settings['accountant_actor'] ?? null);
     }
 
     public static function assertProductionCase(array $settings,array $read,array $reference): string
@@ -131,6 +139,8 @@ final class YakovlevSandbox
             || !is_string($settings['profile']??null) || $settings['profile']!==($read['profile']??null)
             || !is_string($profile) || $profile===''
             || !is_int($settings['actor']??null) || $settings['actor']<1
+            || (array_key_exists('accountant_actor',$settings)
+                && (!is_int($settings['accountant_actor']) || $settings['accountant_actor']<1 || $settings['accountant_actor']===$settings['actor']))
             || ($reference['contract_number']??null)!=='Т-405-WEB-01'
             || ($reference['contract_date']??null)!=='2026-10-01'
             || ($rent['period']??null)!=='2026-10-01' || ($rent['office']??null)!=='405'

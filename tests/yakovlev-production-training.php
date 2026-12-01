@@ -33,6 +33,20 @@ $read=['scope'=>'yakovlev-get-only','profile'=>'fixture','organization'=>OnecMap
 need(Client::assertProductionCase($settings,$read,$reference)==='fixture','Keep existing deployments working without an override');
 $settings['training_profile']='fixture-planex-training';
 need(Client::assertProductionCase($settings,$read,$reference)==='fixture-planex-training','Use the dedicated profile for the guarded training run');
+need(Client::assertProductionCase($settings+['accountant_actor'=>13],$read,$reference)==='fixture-planex-training',
+    'Allow a separate designated accountant on the same production profile');
+foreach ([null,0,12,'13'] as $value) {
+    rejected(fn()=>Client::assertProductionCase($settings+['accountant_actor'=>$value],$read,$reference),
+        'ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+}
+$accountant=['id'=>'13','role'=>'accountant'];
+$productionAccountant=new Client([],Support::uuid(),12,production:true,trainingAccountant:13);
+$demoAccountant=new Client([],Support::uuid(),12,trainingAccountant:13);
+need($productionAccountant->isTrainingAccountant($accountant),'Allow the named accountant to use the production run');
+need(!$demoAccountant->isTrainingAccountant($accountant),'Do not grant write access to the demo base');
+need(!$productionAccountant->isTrainingAccountant(['id'=>14,'role'=>'accountant']),'Other accountants remain read-only');
+need(!$productionAccountant->isTrainingAccountant(['id'=>13,'role'=>'manager']),'Require the accountant role');
+need(!$productionAccountant->isTrainingAccountant(null),'Require a signed-in user');
 foreach (['base'=>Client::BASE,'actor'=>0,'profile'=>'alien','training_profile'=>'../other'] as $key=>$value) {
     rejected(fn()=>Client::assertProductionCase(array_replace($settings,[$key=>$value]),$read,$reference),'ONEC_YAKOVLEV_PRODUCTION_CONFIG');
 }

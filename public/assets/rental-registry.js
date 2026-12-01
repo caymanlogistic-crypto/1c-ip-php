@@ -64,11 +64,11 @@
     })().finally(() => exchangeChecks.delete(dialog));
   }
 
-  function showBatchStatus(root, text) {
-    const status = root.querySelector('[data-upd-batch-status]');
-    if (!status || status.textContent === text) return;
-    status.hidden = !text;
-    status.textContent = text;
+  function showBatchError(dialog, message) {
+    const alert = dialog.querySelector('[data-upd-batch-error]');
+    if (!alert) return;
+    alert.hidden = !message;
+    alert.querySelector('.alert-body-title').textContent = message;
   }
 
   function sampleIds(root) {
@@ -90,20 +90,6 @@
   }
 
   function applyIssueStatus(root, dialog, data) {
-    const active = ['starting','running'].includes(data.batch?.state);
-    if (!startingBatch || active) {
-      const batch = data.batch;
-      const count = batch ? `Обработано ${batch.processed} из ${batch.total}. Требуют проверки ${batch.errors}.` : '';
-      const task = {batch:'Массовый выпуск',sample:'Пробный выпуск на 5 компаний','sample-rollback':'Откат пробных УПД'};
-      const status = {
-        starting: 'запускается.',
-        running: 'идёт. ' + count,
-        finished: 'завершён. ' + count,
-        paused: 'приостановлен. ' + count + (batch?.notice ? ' '+batch.notice : ''),
-      };
-      showBatchStatus(root, batch ? `${task[batch.kind] || task.batch} ${status[batch.state] || ''}` : '');
-    }
-
     for (const cell of root.querySelectorAll('[data-upd-issue-id],[data-upd-registry-issue]')) {
       const id = cell.dataset.updIssueId || cell.dataset.updRegistryIssue;
       const record = data.rows?.[id];
@@ -115,6 +101,9 @@
       } else cell.innerHTML = record.registry;
     }
     if (!dialog || closingRunning) return;
+    const active = ['starting','running'].includes(data.batch?.state);
+    if (!startingBatch && active) showBatchError(dialog, '');
+    if (!startingBatch && data.batch?.state === 'paused' && data.batch.notice) showBatchError(dialog, data.batch.notice);
     const batchForm = dialog.querySelector('[data-upd-closing-action="upd.closing-batch"]');
     batchForm.querySelector('button').disabled = active || startingBatch || !data.batchReady;
     setActionLabel(batchForm, data.pending ? 'Продолжить массовый выпуск' : 'Запустить массовый выпуск');
@@ -161,30 +150,22 @@
     if (startingBatch) return;
     startingBatch = true;
     const root = dialog.querySelector('[data-upd-issue-url]');
-    const list = document.querySelector('[data-upd-list][data-upd-issue-url]');
     const exchange = exchangeChecks.get(dialog);
     if (exchange) exchange.stopped = true;
     const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button:enabled')];
     buttons.forEach(button => { button.disabled = true; });
-    const show = message => {
-      showBatchStatus(root, message);
-      if (list) showBatchStatus(list, message);
-    };
-    show('Запускается очередь УПД.');
+    showBatchError(dialog, '');
     if (body.get('action') === 'upd.closing-sample') body.set('sample_ids', sampleIds(root).join(','));
     body.set('command_key', crypto.randomUUID());
     try {
       const response = await fetch(endpoint, {method:'POST',body,headers:{'X-Upd-Closing':'1',Accept:'application/json'},
         signal:AbortSignal.timeout(12000),keepalive:true});
       const result = await response.json();
-      if (!response.ok) throw new Error(result.message || 'Не удалось запустить массовый выпуск.');
-      show(result.message);
+      if (!response.ok || result.failed) throw new Error(result.message || 'Не удалось запустить выпуск УПД.');
     } catch (error) {
       const message = error instanceof TypeError || error.name === 'TimeoutError' || error instanceof SyntaxError
         ? 'Связь прервалась. ERP проверяет, запустилась ли очередь.' : error.message;
-      show(message);
-      // The POST may have committed; read the journal before the user can launch it again.
-      buttons.forEach(button => { button.disabled = true; });
+      showBatchError(dialog, message);
     } finally {
       startingBatch = false;
     }
