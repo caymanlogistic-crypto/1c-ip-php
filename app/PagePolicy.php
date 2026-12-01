@@ -1,6 +1,8 @@
 <?php
 declare(strict_types = 1);
 namespace App;
+use Modules\Rental\{DocumentSchedulePage,MonthlyRentReconciliationPage,RegularInvoice};
+
 final class PagePolicy {
     public static function catalog():array {
         $pages = [
@@ -233,6 +235,17 @@ final class PagePolicy {
         elseif(str_starts_with($path, '/rental/')) {
             if (empty($u['workflow_role']))throw new \RuntimeException('Роль не участвует в рабочем процессе аренды.', 403);
             $route = substr($path, 8);
+            if (!$write && $path===DocumentSchedulePage::ROUTE) {
+                RegularInvoice::requireAccess(1);
+                return;
+            }
+            if (!$write && $path===MonthlyRentReconciliationPage::ROUTE) {
+                $key='rental.'.Menu::permissionPage(MonthlyRentReconciliationPage::MENU_KEY);
+                if (!MonthlyRentReconciliationPage::available($u) || self::level($key,$u)<1)
+                    throw new \RuntimeException('Недостаточно прав для этой страницы или действия.',403);
+                Auth::requirePermission('rental.read');
+                return;
+            }
             $referencePages = match ($route) {
                 'availability' => [
                     'contracts',
