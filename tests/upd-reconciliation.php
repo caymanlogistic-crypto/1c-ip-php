@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,OnecMapping,Support,YakovlevImport};
-use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdClosing,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
+use Modules\Rental\{Access,DocumentSchedulePage,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdClosing,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -316,6 +316,20 @@ try {
     $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
         VALUES(?,'OPEN-UPD-DIFFERENCE',?,'Аренда',?,3000,0,'2026-11-20','2026-11-30','active',0,'{}')")
         ->execute([$invoice+1,$contract,$month]);
+    $schedule=static function() use ($month): string {
+        $previous=$_GET;
+        try {
+            $_GET=['month'=>$month];
+            return DocumentSchedulePage::page();
+        } finally { $_GET=$previous; }
+    };
+    $counts=UpdClosing::scheduleCounts($db,$month);
+    $scheduleHtml=$schedule();
+    $expect($counts['ready']>=1 && $counts['discrepancies']>=1
+        && str_contains($scheduleHtml,'Готово к выпуску ещё <strong>'.$counts['ready'].'</strong>')
+        && str_contains($scheduleHtml,'Счетов с расхождениями <strong>'.$counts['discrepancies'].'</strong>')
+        && str_contains($scheduleHtml,'/rental/upd?month='.$month)
+        && str_contains($scheduleHtml,'30.11.2026'),'The schedule shows the actual eligible accounts and open issues for its selected period.');
     $_GET=['month'=>$month,'flag'=>'review'];
     $html=UpdCard::page();
     $expect(str_contains($html,'data-upd-prepare-review-only><a') && str_contains($html,'Подготовить УПД за месяц'),
@@ -356,6 +370,24 @@ try {
         $journal=UpdClosing::journal($db,$month);
         $expect(isset($batch['batch']) && $journal[$invoice]['mode']==='batch' && !isset($journal[$invoice+1]),
             'Mass release reserves ready invoices while leaving unresolved ones out.');
+        $queued=UpdClosing::scheduleCounts($db,$month);
+        $expect($queued['pending']===$counts['pending']+1 && $queued['ready']===$counts['ready']-1,
+            'A reserved invoice moves from ready to the queue in the schedule.');
+        $finish=$db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?");
+        $edoReason='В Диадоке нет действующего обмена с контрагентом по ИНН и КПП.';
+        $finish->execute([Support::json(array_replace($journal[$invoice],['state'=>'onec_only','edo_reason'=>$edoReason])),$month.':'.$invoice]);
+        $issued=UpdClosing::scheduleCounts($db,$month);
+        $expect($issued['issued']===$counts['issued']+1 && $issued['discrepancies']===$counts['discrepancies']
+            && !str_contains($schedule(),'Все УПД за этот месяц оформлены'),
+            'A completed 1C release counts as issued while the open discrepancy prevents the final message.');
+        $_GET=['month'=>$month];
+        $expect(str_contains(UpdCard::page(),'<span class="registry-ui-status registry-ui-error">В ЭДО не отправлено. '.$edoReason.'</span>'),
+            'The register highlights the reason for issuing only in 1C in red.');
+        $db->prepare("UPDATE invoices SET status='revoked' WHERE id=?")->execute([$invoice+1]);
+        $remaining=UpdClosing::scheduleCounts($db,$month);
+        $expect($remaining['discrepancies']===$issued['discrepancies']-1
+            && str_contains($schedule(),'Все УПД за этот месяц оформлены')===($remaining['issued']===array_sum($remaining)),
+            'An excluded invoice does not hold up the final status.');
         $decemberPath=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-2026-12.json';
         $decemberProfile=fopen($decemberPath,'xb');
         if (!$decemberProfile) throw new RuntimeException('An unused December closing profile is required.');

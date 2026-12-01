@@ -533,7 +533,7 @@ final class UpdCard
             default=>'',
         };
         return '<span class="registry-ui-status'.$class.'">'.View::e($status).'</span>'
-            .($state==='onec_only' ? self::note('В ЭДО не отправлено. '.($entry['edo_reason'] ?? '')) : '');
+            .($state==='onec_only' ? self::note('В ЭДО не отправлено. '.($entry['edo_reason'] ?? ''),error:true) : '');
     }
 
     private static function closingRegistryEntry(array $entry): string
