@@ -218,7 +218,9 @@ final class UpdClosing
             if ($state!==null && $state!=='rolled_back') {
                 if ($state==='saved' || $state==='onec_only') {
                     if ($entry['mode']==='sample') $counts['samples']++;
-                    else $issued[$entry['sale'] ?? 'invoice:'.$id]=true;
+                    else $issued[$entry['sale'] ?? 'invoice:'.$id]=[
+                        'state'=>$state,'party'=>$invoice['party_name'],'reason'=>$entry['edo_reason'] ?? null,
+                    ];
                 } elseif ($state==='running' || $state==='queued') $counts['pending']++;
                 else $counts['failed']++;
                 continue;
@@ -229,7 +231,7 @@ final class UpdClosing
                 $original=$row['original']['record'];
                 // A saved archive can lag behind a confirmed rollback.
                 if ($state==='rolled_back' && ($entry['sale'] ?? null)===$original['source_key']) $counts['discrepancies']++;
-                else $issued[$original['source_key']]=true;
+                else $issued[$original['source_key']] ??= ['state'=>'unknown'];
                 continue;
             }
             $proof=self::eligible($db,$invoice,$check,$month,$row);
@@ -237,6 +239,19 @@ final class UpdClosing
             $counts[isset($proof['reason']) ? 'discrepancies' : 'ready']++;
         }
         $counts['issued']=count($issued);
+        $counts['drafts']=$counts['onec_only']=$counts['edo_unknown']=0;
+        $counts['no_exchange']=[];
+        foreach ($issued as $document) {
+            if ($document['state']==='saved') $counts['drafts']++;
+            elseif ($document['state']==='onec_only') {
+                $counts['onec_only']++;
+                if ($document['reason']===YakovlevClosingDocuments::NO_EXCHANGE) {
+                    $counts['no_exchange'][$document['party']]=true;
+                }
+            } else $counts['edo_unknown']++;
+        }
+        $counts['no_exchange']=array_keys($counts['no_exchange']);
+        $counts['remaining']=$counts['ready']+$counts['discrepancies']+$counts['pending']+$counts['failed']+$counts['samples'];
         return $counts;
     }
 

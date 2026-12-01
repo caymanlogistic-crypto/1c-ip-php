@@ -105,8 +105,10 @@
     if (!startingBatch && active) showBatchError(dialog, '');
     if (!startingBatch && data.batch?.state === 'paused' && data.batch.notice) showBatchError(dialog, data.batch.notice);
     const batchForm = dialog.querySelector('[data-upd-closing-action="upd.closing-batch"]');
-    batchForm.querySelector('button').disabled = active || startingBatch || !data.batchReady;
-    setActionLabel(batchForm, data.pending ? 'Продолжить массовый выпуск' : 'Запустить массовый выпуск');
+    if (batchForm) {
+      batchForm.querySelector('button').disabled = active || startingBatch || !data.batchReady;
+      setActionLabel(batchForm, data.pending ? batchForm.dataset.updBatchResume : batchForm.dataset.updBatchStart);
+    }
     const trial = dialog.querySelector('#upd-closing-trial button');
     trial.disabled = active || startingBatch || !data.trialAvailable || !dialog.querySelector('input[form="upd-closing-trial"]');
     const sampleForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample"]');
