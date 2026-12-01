@@ -21,6 +21,7 @@ final class YakovlevDiadocApi
     private const IDENTITY = 'https://identity.kontur.ru/connect/token';
     private string $accessToken;
     private ?YakovlevTestProgress $progress = null;
+    private ?array $closingSeller = null;
 
     private function __construct(private array $profile, private readonly string $journal, private readonly Closure $exchange, private readonly bool $draftOnly=false) {}
 
@@ -57,21 +58,50 @@ final class YakovlevDiadocApi
 
     public function closingBoxes(string $inn,string $kpp,string $month): array
     {
+        $exchange=$this->closingExchange($inn,$kpp,$month);
+        if ($exchange['status']!=='confirmed') {
+            throw new RuntimeException('Диадок не подтвердил один действующий ящик арендатора. Проверьте обмен в Диадоке.',409);
+        }
+        return [$exchange['seller'],$exchange['buyer']];
+    }
+
+    public function closingExchange(string $inn,string $kpp,string $month): array
+    {
         $this->assertClosing();
-        $seller=$this->measure('Проверка ящика ИП Яковлева',fn()=> $this->sellerBox());
-        $list=$this->measure('Проверка обмена с арендатором',fn()=> $this->request('GET','/V3/GetCounteragents',
-            ['myBoxId'=>$seller['box'],'counteragentStatus'=>'IsMyCounteragent','query'=>$inn]));
+        $seller=$this->closingSellerBox();
+        return ['seller'=>$seller]+$this->closingRecipient($seller,$inn,$kpp,$month);
+    }
+
+    private function closingSellerBox(): array
+    {
+        return $this->closingSeller??=$this->measure('Проверка ящика ИП Яковлева',fn()=> $this->sellerBox());
+    }
+
+    private function closingRecipient(array $seller,string $inn,string $kpp,string $month): array
+    {
+        $query=['myBoxId'=>$seller['box'],'counteragentStatus'=>'IsMyCounteragent','query'=>$inn];
         $possible=[];
-        foreach ($list['Counteragents'] ?? [] as $match) {
-            $org=$match['Organization'] ?? [];
+        $unresolved=false;
+        foreach ($this->closingCounteragents($query) as $match) {
+            $org=$match['Organization'] ?? null;
+            if (!is_array($org)) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
             if (($org['Inn'] ?? null)!==$inn || ($org['Kpp'] ?? null)!==$kpp || empty($org['IsActive'])
-                || !empty($org['IsTest']) || ($match['CurrentStatus'] ?? null)!=='IsMyCounteragent'
-                || !preg_match('/\A[A-Za-z0-9-]{15,85}\z/D',$org['FnsParticipantId'] ?? '')) continue;
+                || !empty($org['IsTest']) || ($match['CurrentStatus'] ?? null)!=='IsMyCounteragent') continue;
+            if (!preg_match('/\A[A-Za-z0-9-]{15,85}\z/D',$org['FnsParticipantId'] ?? '')) {
+                $unresolved=true;
+                continue;
+            }
+            $hasBox=false;
             foreach ($org['Boxes'] ?? [] as $box) {
                 $key=self::boxId($box['BoxIdGuid'] ?? $box['BoxId'] ?? '');
-                if ($key!==null && $key!==$seller['box']) $possible[$key]=['box'=>$key,'edo'=>$org['FnsParticipantId'],'inn'=>$inn,'kpp'=>$kpp];
+                if ($key===null || $key===$seller['box']) continue;
+                $hasBox=true;
+                $possible[$key]=['box'=>$key,'edo'=>$org['FnsParticipantId'],'inn'=>$inn,'kpp'=>$kpp];
             }
+            $unresolved=$unresolved || !$hasBox;
         }
+        if (!$possible && !$unresolved) return ['status'=>'not_connected','buyer'=>null];
+        if ($unresolved) return ['status'=>'ambiguous','buyer'=>null];
         if (count($possible)>1) {
             $start=new \DateTimeImmutable($month.'-01');
             $possible=array_filter($possible,function(array $buyer)use($seller,$start):bool {
@@ -81,8 +111,29 @@ final class YakovlevDiadocApi
                 return !empty($recent['Documents']);
             });
         }
-        if (count($possible)!==1) throw new RuntimeException('Диадок не подтвердил один действующий ящик арендатора. Проверьте обмен в Диадоке.',409);
-        return [$seller,reset($possible)];
+        return count($possible)===1 ? ['status'=>'confirmed','buyer'=>reset($possible)] : ['status'=>'ambiguous','buyer'=>null];
+    }
+
+    private function closingCounteragents(array $query): \Generator
+    {
+        $seen=[];
+        $read=0;
+        for ($page=0;$page<8;$page++) {
+            $list=$this->measure('Проверка обмена с арендатором',fn()=> $this->request('GET','/V3/GetCounteragents',$query));
+            $rows=$list['Counteragents'] ?? (in_array($list['TotalCount'] ?? null,[0,'0'],true) ? [] : null);
+            if (!is_array($rows) || !array_is_list($rows)) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+            yield from $rows;
+            $read+=count($rows);
+            if (count($rows)<100) {
+                if (isset($list['TotalCount']) && (int)$list['TotalCount']>$read) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+                return;
+            }
+            $next=$rows[array_key_last($rows)]['IndexKey'] ?? null;
+            if (!is_string($next) || $next==='' || isset($seen[$next])) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+            $seen[$next]=true;
+            $query['afterIndexKey']=$next;
+        }
+        throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
     }
 
     public function closingDraft(string $key,array $seller,array $buyer,string $xml): array

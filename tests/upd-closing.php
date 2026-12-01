@@ -4,6 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
+use Modules\Rental\UpdClosing;
 
 function closingCheck(bool $valid,string $case): void
 {
@@ -12,6 +13,23 @@ function closingCheck(bool $valid,string $case): void
 }
 
 if (PHP_SAPI!=='cli' || getenv('APP_STAND')) throw new RuntimeException('Local closing fixture only.');
+$rollbackJob=['kind'=>'sample-rollback','key'=>'current'];
+$sample=['mode'=>'sample','state'=>'saved'];
+closingCheck(UpdClosing::jobPending($sample,$rollbackJob)
+    && !UpdClosing::jobPending(array_replace($sample,['mode'=>'batch']),$rollbackJob),
+    'five-company rollback only processes its own sample documents');
+$sampleError=['mode'=>'sample','state'=>'error','rollback_run'=>'current'];
+closingCheck(!UpdClosing::jobPending($sampleError,$rollbackJob)
+    && UpdClosing::jobPending($sampleError,array_replace($rollbackJob,['key'=>'new'])),
+    'failed sample rollback advances the queue and can be explicitly retried');
+$sampleIds=new ReflectionMethod(UpdClosing::class,'sampleIds');
+closingCheck(count($sampleIds->invoke(null,'2,3,4,5,6'))===5,'sample takes exactly five selected invoices');
+try {
+    $sampleIds->invoke(null,'2,3,4,4,6');
+    throw new LogicException('Expected duplicate sample invoices to be rejected.');
+} catch (RuntimeException $error) {
+    closingCheck($error->getCode()===422,'duplicate sample invoice is rejected');
+}
 $journal=APP_ROOT.'/private/integrations/yakovlev-diadoc-monthly-closing.json';
 if (is_file($journal)) throw new RuntimeException('Closing fixture needs an empty local journal.');
 \Modules\Integrations\Config::key();
@@ -79,16 +97,28 @@ $onecExchange=static function(string $method,string $url,array $headers,?array $
 $drafts=[];
 $draftLost=true;
 $duplicateOnNextPage=false;
+$exchangeScenario='confirmed';
 $diadocExchange=static function(string $method,string $url,array $headers,?string $body)use(
-    &$drafts,&$draftLost,&$duplicateOnNextPage,$seller,$buyer,$sellerBox,$buyerBox):array {
+    &$drafts,&$draftLost,&$duplicateOnNextPage,&$exchangeScenario,$seller,$buyer,$sellerBox,$buyerBox):array {
     $path=parse_url($url,PHP_URL_PATH);
     parse_str(parse_url($url,PHP_URL_QUERY) ?? '',$query);
     return match ($path) {
         '/connect/token'=>[200,['token_type'=>'Bearer','access_token'=>str_repeat('a',40)]],
         '/GetMyOrganizations'=>[200,['Organizations'=>[['Inn'=>$seller['inn'],'FnsParticipantId'=>$seller['edo'],
             'Boxes'=>[['BoxIdGuid'=>$sellerBox['box']]]]]]],
-        '/V3/GetCounteragents'=>[200,['Counteragents'=>[['CurrentStatus'=>'IsMyCounteragent','Organization'=>['Inn'=>$buyer['inn'],
-            'Kpp'=>$buyer['kpp'],'IsActive'=>true,'FnsParticipantId'=>$buyer['edo'],'Boxes'=>[['BoxIdGuid'=>$buyerBox['box']]]]]]]],
+        '/V3/GetCounteragents'=>(static function()use($query,$exchangeScenario,$buyer,$buyerBox):array {
+            $match=['CurrentStatus'=>'IsMyCounteragent','Organization'=>['Inn'=>$buyer['inn'],
+                'Kpp'=>$buyer['kpp'],'IsActive'=>true,'FnsParticipantId'=>$buyer['edo'],'Boxes'=>[['BoxIdGuid'=>$buyerBox['box']]]]];
+            return match ($exchangeScenario) {
+                'missing'=>[200,['TotalCount'=>0]],
+                'malformed'=>[200,['TotalCount'=>1]],
+                'ambiguous'=>[200,['Counteragents'=>[array_replace_recursive($match,['Organization'=>['Boxes'=>[['BoxIdGuid'=>'invalid']]]])]]],
+                'paginated'=>isset($query['afterIndexKey'])
+                    ? [200,['Counteragents'=>[$match]]]
+                    : [200,['Counteragents'=>array_fill(0,100,['IndexKey'=>'next page/+','Organization'=>['Inn'=>'9900000000']])]],
+                default=>[200,['Counteragents'=>[$match]]],
+            };
+        })(),
         '/V3/GetDocuments'=>(static function()use($method,$query,$sellerBox,$buyerBox,$duplicateOnNextPage):array {
             $firstPage=['boxId'=>$sellerBox['box'],'counteragentBoxId'=>$buyerBox['box'],
                 'filterCategory'=>'UniversalTransferDocument.Outbound','fromDocumentDate'=>'30.11.2026','toDocumentDate'=>'30.11.2026'];
@@ -137,6 +167,25 @@ $stages=[];
 $persist=static function(array $row)use(&$stages):void { $stages[]=$row['stage']; };
 
 try {
+    closingCheck($api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month'])['status']==='confirmed',
+        'exchange check confirms the same unique Diadoc box used for release');
+    closingCheck($api->closingExchange($buyer['inn'],'990002001',$intent['month'])['status']==='not_connected' && !$drafts,
+        'different KPP does not confirm exchange or create a draft');
+    $exchangeScenario='paginated';
+    closingCheck($api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month'])['status']==='confirmed',
+        'exchange check reads the next page before declaring the recipient unconnected');
+    $exchangeScenario='ambiguous';
+    closingCheck($api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month'])['status']==='ambiguous',
+        'an active account with unusable box details does not qualify as no exchange');
+    $exchangeScenario='malformed';
+    try {
+        $api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month']);
+        throw new LogicException('Expected an incomplete exchange response to fail.');
+    } catch (RuntimeException $error) {
+        closingCheck($error->getMessage()==='DIADOC_LOCAL_RECEIPT' && !$documents,
+            'an incomplete Diadoc response cannot trigger 1C-only release');
+    }
+    $exchangeScenario='confirmed';
     for ($attempt=0;$attempt<2;$attempt++) {
         if ($attempt===1) {
             $duplicateOnNextPage=true;
@@ -189,6 +238,22 @@ try {
     $provider->rollback($intent,$persist);
     closingCheck($intent['state']==='rolled_back' && !$documents && $drafts[$intent['operation']]['DraftIsRecycled'],
         'rollback removes only the confirmed draft and the two allocated 1C records');
+
+    $exchangeScenario='missing';
+    $exchange=$api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month']);
+    $localOnly=$intent;
+    unset($localOnly['xml_path'],$localOnly['xml_sha'],$localOnly['draft'],$localOnly['was_saved']);
+    $localOnly['state']='running';
+    $localOnly['case']['without_edo']=$exchange['status']==='not_connected';
+    $localOnly['case']['boxes']=null;
+    $localProvider=new YakovlevClosingDocuments($onec,static fn()=>throw new LogicException('Unexpected Diadoc write.'));
+    $localProvider->issue($localOnly,[],$persist);
+    closingCheck($localOnly['state']==='onec_only' && $localOnly['number']==='1235' && isset($localOnly['edo_reason'])
+        && count($documents)===2 && $documents[$localOnly['upd']]['Posted'] && count($drafts)===1,
+        'a confirmed absence of exchange posts the UPD in 1C, records the reason and creates no draft');
+    $localProvider->rollback($localOnly,$persist);
+    closingCheck($localOnly['state']==='rolled_back' && !$documents && count($drafts)===1,
+        'rollback of a 1C-only UPD never touches an unrelated Diadoc draft');
 } finally {
     if (is_file($journal)) unlink($journal);
 }
