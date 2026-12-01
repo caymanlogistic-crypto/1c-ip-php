@@ -517,7 +517,7 @@ final class UpdCard
 
     private static function rolledBackTrial(array $entry): bool
     {
-        return $entry['mode']==='trial' && $entry['state']==='rolled_back';
+        return in_array($entry['mode'],['trial','sample'],true) && $entry['state']==='rolled_back';
     }
 
     private static function trialResetStatus(?string $reason,bool $matched): string
@@ -568,7 +568,7 @@ final class UpdCard
 
     private static function closingRegistryEntry(array $entry): string
     {
-        return $entry['state']==='rolled_back' && $entry['mode']!=='sample' ? '' : self::closingLabel($entry);
+        return $entry['state']==='rolled_back' ? '' : self::closingLabel($entry);
     }
 
     private static function closingVersion(array $entry,?string $resetStatus=null): string
