@@ -15,12 +15,6 @@
     event.stopImmediatePropagation();
     if (closingRunning) return;
     const action = form.dataset.updClosingAction;
-    const prompts = {
-      'upd.closing-trial': 'Создать один УПД в 1С и сохранить его в черновиках Диадока?',
-      'upd.closing-batch': 'Пробный УПД проверен. Запустить остальные готовые документы?',
-      'upd.closing-rollback': 'Удалить черновик Диадока и созданные пробным выпуском документы 1С?'
-    };
-    if (prompts[action] && !window.confirm(prompts[action])) return;
 
     const body = new FormData(form);
     const endpoint = new URL(form.getAttribute('action'), location.href);

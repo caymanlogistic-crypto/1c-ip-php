@@ -402,7 +402,16 @@ final class UpdCard
     private static function closingForm(string $month,string $filter,string $action,string $label,?array $entry=null): string
     {
         $id=$action===UpdClosing::TRIAL ? ' id="upd-closing-trial"' : '';
-        $form='<form'.$id.' method="post" action="'.self::ROUTE.'" data-upd-closing-action="'.View::e($action).'" class="inline-actions">';
+        $prompt=match ($action) {
+            UpdClosing::TRIAL=>'Создать один УПД в 1С и сохранить его в черновиках Диадока?',
+            UpdClosing::BATCH=>'Пробный УПД проверен. Запустить остальные готовые документы?',
+            UpdClosing::ROLLBACK=>'Удалить черновик Диадока и созданные пробным выпуском документы 1С?',
+            default=>null,
+        };
+        $confirmation=$prompt===null ? '' : ' data-confirm="'.View::e($prompt).'" data-confirm-title="'.View::e($label)
+            .'" data-confirm-label="'.View::e($label).'"'.($action===UpdClosing::ROLLBACK ? '' : ' data-confirm-tone="success"');
+        $form='<form'.$id.' method="post" action="'.self::ROUTE.'" data-upd-closing-action="'.View::e($action)
+            .'" class="inline-actions"'.$confirmation.'>';
         $fields=['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'action'=>$action,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))];
         if ($entry) $fields+=['id'=>(string)$entry['invoice_id'],'operation'=>$entry['operation']];
         foreach ($fields as $field=>$value) $form.=PremisesActsCard::hidden($field,$value);

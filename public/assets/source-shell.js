@@ -3,6 +3,10 @@
   'use strict';
   const editor = document.getElementById('record-editor');
   const confirmation = document.getElementById('confirm-action');
+  const confirmTitle = confirmation?.querySelector('#confirm-title');
+  const confirmSubmit = confirmation?.querySelector('#confirm-submit');
+  const defaultConfirmTitle = confirmTitle?.textContent;
+  const defaultConfirmLabel = confirmSubmit?.textContent;
   let pendingForm = null, editorUrl = null, submitting = false, searchTimer = null, searchRequest = null, searchRevision = 0;
   const appending = new WeakSet();
   const headers = {'X-Requested-With': 'ERP-Fetch'};
@@ -85,7 +89,14 @@
     const open=event.target.closest('[data-open-form]');if(open){event.preventDefault();const target=open.dataset.openForm||open.getAttribute('href');if(target)openForm(target);return;}
     if(event.target.closest('[data-editor-close]')){editor.close();return;}
     if(event.target.closest('[data-confirm-cancel]')){pendingForm=null;confirmation.close();return;}
-    if(event.target.closest('#confirm-submit')){const form=pendingForm;pendingForm=null;confirmation.close();if(form){form.dataset.confirmed='true';form.requestSubmit();}return;}
+    if(event.target.closest('#confirm-submit')){
+      const form=pendingForm;pendingForm=null;confirmation.close();
+      if(form?.isConnected){
+        form.dataset.confirmed='true';
+        try{form.requestSubmit();}finally{delete form.dataset.confirmed;}
+      }
+      return;
+    }
     const more=event.target.closest('a[data-append-rows]');if(more){
       event.preventDefault();
       if(searchTimer!==null){clearTimeout(searchTimer);search();return;}
@@ -102,10 +113,23 @@
     const url=new URL(location.href),defaults={q:'',sort:'date',view:'documents'};
     if([...new FormData(form)].some(([key,value])=>String(value)!==(url.searchParams.get(key)??defaults[key]??''))){clearTimeout(searchTimer);search();}
   });
+  // Confirm before screen-specific submit handlers can start their request.
+  document.addEventListener('submit',event=>{
+    const form=event.target;
+    if(!confirmation||!form.matches('[data-confirm]')||form.dataset.confirmed==='true')return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    pendingForm=form;
+    confirmTitle.textContent=form.dataset.confirmTitle||defaultConfirmTitle;
+    confirmation.querySelector('#confirm-message').textContent=form.dataset.confirm;
+    confirmSubmit.textContent=form.dataset.confirmLabel||defaultConfirmLabel;
+    const positive=form.dataset.confirmTone==='success';
+    confirmSubmit.classList.toggle('btn-success-solid',positive);
+    confirmSubmit.classList.toggle('btn-danger',!positive);
+    confirmation.showModal();
+  },true);
   document.addEventListener('submit',event=>{
     const form=event.target;if(form.matches('[data-search-form]')){event.preventDefault();clearTimeout(searchTimer);search();return;}
-    if(form.matches('[data-confirm]')&&form.dataset.confirmed!=='true'){event.preventDefault();pendingForm=form;confirmation.querySelector('#confirm-message').textContent=form.dataset.confirm;confirmation.showModal();return;}
-    delete form.dataset.confirmed;
     if(editor?.contains(form)){event.preventDefault();save(form);}
   });
   confirmation?.addEventListener('cancel',()=>pendingForm=null);
