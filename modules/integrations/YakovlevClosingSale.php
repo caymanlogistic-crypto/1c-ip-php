@@ -8,6 +8,7 @@ use RuntimeException;
 
 final class YakovlevClosingSale
 {
+    public const WITHOUT_VAT='ДокументБезНДС';
     private const HEADER=['СчетУчетаРасчетовСКонтрагентом_Key','СчетУчетаРасчетовПоАвансам_Key'];
     private const ACCOUNTS=['СчетДоходов_Key','СчетРасходов_Key','Субконто','СчетУчетаНДСПоРеализации_Key'];
 
@@ -17,7 +18,7 @@ final class YakovlevClosingSale
         $body=['Ref_Key'=>$intent['sale'],'Date'=>$intent['date'].'T00:00:00','ВидОперации'=>'Услуги',
             'Организация_Key'=>OnecMapping::ORGANIZATION,'Контрагент_Key'=>$basis['party'],'ДоговорКонтрагента_Key'=>$basis['contract'],
             'ВалютаДокумента_Key'=>$currency,'СчетНаОплатуПокупателю_Key'=>$basis['ref'],
-            'СуммаВключаетНДС'=>$basis['includesTax'],'СуммаДокумента'=>new OnecNumber($basis['amount']),
+            self::WITHOUT_VAT=>false,'СуммаВключаетНДС'=>$basis['includesTax'],'СуммаДокумента'=>new OnecNumber($basis['amount']),
             'КурсВзаиморасчетов'=>new OnecNumber('1'),'КратностьВзаиморасчетов'=>new OnecNumber('1'),
             'СпособЗачетаАвансов'=>'Автоматически','Услуги'=>[]];
         foreach ($basis['lines'] as $index=>$line) {

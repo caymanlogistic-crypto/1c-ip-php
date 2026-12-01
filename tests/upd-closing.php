@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
+use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox,YakovlevSandboxUpd};
 use Modules\Rental\{UpdClosing,UpdReleaseBasis};
 
 function closingCheck(bool $valid,string $case): void
@@ -62,7 +62,8 @@ $intent['case']=['sale_body'=>OnecMapping::json($expected),'buyer'=>$buyer,'boxe
 $documents=[];
 $writes=[];
 $issueLost=true;
-$onecExchange=static function(string $method,string $url,array $headers,?array $body)use(&$documents,&$writes,&$issueLost):array {
+$vatDisabledOnPost=null;
+$onecExchange=static function(string $method,string $url,array $headers,?array $body)use(&$documents,&$writes,&$issueLost,&$vatDisabledOnPost):array {
     $path=rawurldecode(parse_url($url,PHP_URL_PATH));
     $kind=str_contains($path,'СчетФактураВыданный') ? 'upd' : 'sale';
     preg_match("/guid'([a-f0-9-]{36})'/",$path,$match);
@@ -83,6 +84,10 @@ $onecExchange=static function(string $method,string $url,array $headers,?array $
     }
     if (str_ends_with($path,'/Post') || str_ends_with($path,'/Unpost')) {
         $documents[$key]['Posted']=str_ends_with($path,'/Post');
+        if ($documents[$key]['Posted'] && $vatDisabledOnPost===$kind) {
+            $field=$kind==='sale' ? YakovlevClosingSale::WITHOUT_VAT : YakovlevSandboxUpd::WITHOUT_VAT;
+            $documents[$key][$field]=true;
+        }
         return [204,null];
     }
     if (isset($documents[$key])) throw new RuntimeException('Duplicate fake 1C creation.');
@@ -208,6 +213,13 @@ try {
     }
     $provider->issue($intent,[],$persist);
     closingCheck($intent['state']==='saved' && count($documents)===2 && count($drafts)===1,'retry creates exactly one posted UPD and one draft');
+    $sale=$documents[$intent['sale']];
+    $issued=$documents[$intent['upd']];
+    closingCheck($sale['ДокументБезНДС']===false && $issued['СчетФактураБезНДС']===false
+        && $sale['СуммаВключаетНДС']===false && $sale['Услуги'][0]['Сумма']==='100.00'
+        && $sale['Услуги'][0]['СтавкаНДС']==='НДС5' && $sale['Услуги'][0]['СуммаНДС']==='5.00'
+        && $sale['СуммаДокумента']==='105.00' && $issued['СуммаНДСДокумента']==='5.00' && $issued['СтавкаНДС']==='БезНДС',
+        'VAT on top preserves 1C flags, rate on the service and gross total');
     $doc=reset($drafts);
     $rendered=base64_decode($doc['Entities'][0]['Content']['Data'],true);
     $xml=simplexml_load_string($rendered,SimpleXMLElement::class,LIBXML_NONET);
@@ -246,19 +258,44 @@ try {
     $localOnly['state']='running';
     $localOnly['case']['without_edo']=$exchange['status']==='not_connected';
     $localOnly['case']['boxes']=null;
+    $legacyBody=Support::decode($localOnly['case']['sale_body']);
+    unset($legacyBody[YakovlevClosingSale::WITHOUT_VAT]);
+    $localOnly['case']['sale_body']=OnecMapping::json($legacyBody);
     $localProvider=new YakovlevClosingDocuments($onec,static fn()=>throw new LogicException('Unexpected Diadoc write.'));
     $localProvider->issue($localOnly,[],$persist);
     closingCheck($localOnly['state']==='onec_only' && $localOnly['number']==='1235' && isset($localOnly['edo_reason'])
-        && count($documents)===2 && $documents[$localOnly['upd']]['Posted'] && count($drafts)===1,
-        'a confirmed absence of exchange posts the UPD in 1C, records the reason and creates no draft');
+        && count($documents)===2 && $documents[$localOnly['upd']]['Posted'] && count($drafts)===1
+        && $documents[$localOnly['sale']]['ДокументБезНДС']===false,
+        'resuming an older case creates its realization with VAT enabled and no draft without exchange');
+    unset($documents[$localOnly['sale']]['ДокументБезНДС'],$documents[$localOnly['upd']]['СчетФактураБезНДС']);
     $localProvider->rollback($localOnly,$persist);
     closingCheck($localOnly['state']==='rolled_back' && !$documents && count($drafts)===1,
-        'rollback of a 1C-only UPD never touches an unrelated Diadoc draft');
+        'older 1C records without the VAT flags can still be rolled back');
+
+    foreach (['sale'=>'в реализации','upd'=>'в счёте-фактуре'] as $kind=>$label) {
+        $vatDisabledOnPost=$kind;
+        $failed=$localOnly;
+        $failed['state']='running';
+        try {
+            $localProvider->issue($failed,[],$persist);
+            throw new LogicException('Expected posting to stop on an incorrect VAT flag.');
+        } catch (RuntimeException $error) {
+            closingCheck($error->getCode()===409 && str_contains($error->getMessage(),'учёт НДС '.$label)
+                && $failed['state']==='running' && count($documents)===($kind==='sale' ? 1 : 2),
+                'a wrong VAT flag after posting blocks completion of '.$kind);
+        }
+        $localProvider->rollback($failed,$persist);
+        closingCheck($failed['state']==='rolled_back' && !$documents && count($drafts)===1,
+            'the allocated '.$kind.' can still be rolled back after a VAT readback failure');
+    }
+    $vatDisabledOnPost=null;
 
     $exchangeScenario='confirmed';
+    $included=array_replace($basis,['includesTax'=>true,'lines'=>[array_replace($basis['lines'][0],['price'=>'105.00'])]]);
     foreach ([
         [UpdReleaseBasis::onPayment($basis,'104.97'),'104.97','99.97'],
         [$basis+['received_amount'=>'104.97'],'105.00','100.00'],
+        [$included,'105.00','100.00'],
     ] as [$choice,$gross,$net]) {
         $operation=$intent;
         unset($operation['xml_path'],$operation['xml_sha'],$operation['draft'],$operation['was_saved']);
@@ -266,7 +303,7 @@ try {
             'operation'=>Support::uuid(),'basis'=>$choice]);
         $expected=YakovlevClosingSale::body($operation,$choice,['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
         $operation['case']['sale_body']=OnecMapping::json($expected);
-        $operation['case']['lines']=[array_replace($choice['lines'][0],['unit'=>'362'])];
+        $operation['case']['lines']=[array_replace($choice['lines'][0],['unit'=>'362','price'=>$net])];
         $operationOnec=new YakovlevSandbox(['username'=>'fixture','password'=>'fixture'],$item,1,exchange:$onecExchange,
             reference:['rent'=>true],closing:array_replace($scope,['sale'=>$operation['sale'],'upd'=>$operation['upd']]));
         $operationProvider=new YakovlevClosingDocuments($operationOnec,static fn(string $month,Closure $work):mixed=>$work($api));
@@ -274,11 +311,15 @@ try {
         $rendered=base64_decode($drafts[$operation['operation']]['Entities'][0]['Content']['Data'],true);
         $xml=simplexml_load_string($rendered,SimpleXMLElement::class,LIBXML_NONET);
         $table=$xml->Документ->ТаблСчФакт;
-        closingCheck($operation['state']==='saved' && $documents[$operation['sale']]['СуммаДокумента']===$gross
+        $sale=$documents[$operation['sale']];
+        closingCheck($operation['state']==='saved' && $sale['СуммаДокумента']===$gross
+            && $sale['СуммаВключаетНДС']===$choice['includesTax'] && $sale['ДокументБезНДС']===false
+            && $sale['Услуги'][0]['Сумма']===($choice['includesTax'] ? $gross : $net)
+            && $documents[$operation['upd']]['СчетФактураБезНДС']===false
             && (string)$table->ВсегоОпл['СтТовУчНалВсего']===$gross
             && (string)$table->СведТов['СтТовБезНДС']===$net
             && (string)$table->СведТов->СумНал->СумНал==='5.00',
-            'shortfall choice '.$gross.' uses the same amount and VAT in 1C and Diadoc XML');
+            ($choice['includesTax'] ? 'VAT included in price' : 'shortfall choice '.$gross).' uses the same totals in 1C and Diadoc XML');
         $operationProvider->rollback($operation,$persist);
     }
 } finally {

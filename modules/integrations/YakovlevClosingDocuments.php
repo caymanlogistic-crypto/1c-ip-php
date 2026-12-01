@@ -28,6 +28,7 @@ final class YakovlevClosingDocuments
         }
         $case=$intent['case'];
         $expected=self::saleBody($case['sale_body']);
+        $expected[YakovlevClosingSale::WITHOUT_VAT]=false;
         $sale=$this->onec->get('sale',$intent['sale']);
         if (!$sale) {
             foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month']) as $existing) {
@@ -53,18 +54,18 @@ final class YakovlevClosingDocuments
         }
         if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==true || !$sale['Posted']) throw new RuntimeException('1С не подтвердила режим УПД.',409);
 
-        $record=$this->issued($intent);
+        $record=$this->issued($intent,verifyVatMode:true);
         if (!$record) {
             $totals=['gross'=>$basis['amount'],'vat'=>$basis['tax']];
             self::stage($intent,$persist,'Счёт-фактура в 1С');
-            $this->onec->create('upd',YakovlevSandboxUpd::body($sale,$totals,$intent['upd']));
-            $record=$this->issued($intent);
+            $this->onec->create('upd',YakovlevSandboxUpd::body($sale,$totals,$intent['upd'],withoutVat:false));
+            $record=$this->issued($intent,verifyVatMode:true);
         }
         if (!$record) throw new RuntimeException('1С ещё не подтвердила создание счёта-фактуры. Проверьте статус строки.',409);
         if (!$record['Posted']) {
             self::stage($intent,$persist,'Проведение счёта-фактуры');
             $this->onec->postReferenceIssued($intent['upd']);
-            $record=$this->issued($intent);
+            $record=$this->issued($intent,verifyVatMode:true);
         }
         if (!$record || !$record['Posted']) throw new RuntimeException('1С не подтвердила проведение счёта-фактуры.',409);
 
@@ -100,6 +101,8 @@ final class YakovlevClosingDocuments
     {
         if (isset($intent['case'])) {
             $expected=self::saleBody($intent['case']['sale_body']);
+            // Rollback verifies the original document without relying on VAT mode.
+            unset($expected[YakovlevClosingSale::WITHOUT_VAT]);
             $sale=$this->onec->get('sale',$intent['sale']);
             if ($sale) $sale=$this->verifiedSale($sale,$expected);
             $record=$this->issued($intent);
@@ -227,10 +230,14 @@ final class YakovlevClosingDocuments
     private function verifiedSale(?array $row,array $expected): array
     {
         if (!$row || !YakovlevClosingSale::verify($row,$expected)) throw new RuntimeException('1С вернула другую реализацию. Сверьте её перед продолжением.',409);
+        if (array_key_exists(YakovlevClosingSale::WITHOUT_VAT,$expected)
+            && ($row[YakovlevClosingSale::WITHOUT_VAT] ?? null)!==$expected[YakovlevClosingSale::WITHOUT_VAT]) {
+            throw new RuntimeException('1С не подтвердила учёт НДС в реализации. Проверьте режим НДС в 1С.',409);
+        }
         return $row;
     }
 
-    private function issued(array $intent): ?array
+    private function issued(array $intent,bool $verifyVatMode=false): ?array
     {
         $basis=$intent['basis'];
         $found=$this->onec->get('upd',$intent['upd']);
@@ -245,6 +252,9 @@ final class YakovlevClosingDocuments
         $proof=['reference'=>['rent'=>true],'records'=>['sale'=>['id'=>$intent['sale'],'date'=>$intent['date'],
             'gross'=>$basis['amount'],'vat'=>$basis['tax']],'party'=>['id'=>$basis['party']]],'contract'=>['id'=>$basis['contract']]];
         if ($found && !YakovlevSandboxUpd::verified($proof,$found)) throw new RuntimeException('1С вернула счёт-фактуру с другим основанием или суммой.',409);
+        if ($found && $verifyVatMode && ($found[YakovlevSandboxUpd::WITHOUT_VAT] ?? null)!==false) {
+            throw new RuntimeException('1С не подтвердила учёт НДС в счёте-фактуре. Проверьте режим НДС в 1С.',409);
+        }
         return $found;
     }
 

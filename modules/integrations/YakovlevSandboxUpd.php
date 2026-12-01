@@ -5,9 +5,10 @@ namespace Modules\Integrations;
 
 final class YakovlevSandboxUpd
 {
+    public const WITHOUT_VAT='СчетФактураБезНДС';
     private const SALE_TYPE = 'StandardODATA.Document_РеализацияТоваровУслуг';
 
-    public static function body(array $sale,array $totals,string $key): array
+    public static function body(array $sale,array $totals,string $key,?bool $withoutVat=null): array
     {
         $id = OnecMapping::guid($sale['Ref_Key']);
         $date = substr($sale['Date'],0,10).'T00:00:00';
@@ -22,6 +23,7 @@ final class YakovlevSandboxUpd
             'ДокументыОбОтгрузке'=>[['LineNumber'=>'1','НаименованиеДокумента'=>'Акт',
                 'НомерДокумента'=>$number,'ДатаДокумента'=>$date,'НомераСтрок'=>'']],
         ] + $basis;
+        if ($withoutVat!==null) $result[self::WITHOUT_VAT]=$withoutVat;
         foreach (['Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','ВалютаДокумента_Key'] as $field) {
             $result[$field] = OnecMapping::guid($sale[$field]??null);
         }
