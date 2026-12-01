@@ -73,6 +73,24 @@ try {
         'The common discrepancies filter also includes a row without data from 1C.');
     $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц'),
         'Open discrepancies hide the draft action.');
+    $db->exec('SAVEPOINT upd_revoked');
+    $revokedInvoice=$invoice+1;
+    $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
+        VALUES(?,'25',?,'Аренда',?,300000,0,'2026-11-20','2026-11-30','revoked',0,'{}')")
+        ->execute([$revokedInvoice,$contract,$month]);
+    $revokedRow=static function(string $flag) use ($month,$revokedInvoice): string {
+        $_GET=['month'=>$month,'flag'=>$flag];
+        $rows=array_filter(explode('</tr>',UpdCard::page()),static fn(string $html): bool=>
+            str_contains($html,'/rental/invoice?id='.$revokedInvoice.'"'));
+        return reset($rows) ?: '';
+    };
+    $expect(preg_match('/<tr data-upd-group="excluded"[^>]* hidden>/',$revokedRow('figures'))===1,
+        'The revoked invoice is outside the visible discrepancies.');
+    $excluded=$revokedRow('excluded');
+    $expect(preg_match('/<tr data-upd-group="excluded"[^>]* hidden>/',$excluded)===0
+        && str_contains($excluded,'Счёт отменён в ERP.') && str_contains($excluded,'ERP № 25')
+        && !str_contains($excluded,'Разобрать'),'The revoked invoice and its record are still visible under Excluded.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_revoked');
     $_GET=['month'=>$month,'flag'=>'figures','view'=>'prepare'];
     $blockedPreview=UpdCard::page();
     $expect(str_contains($blockedPreview,'В списке снова есть открытые расхождения.')
@@ -186,6 +204,60 @@ try {
         && !UpdEvidence::fact($db,UpdRegister::DRAFT,$invoice.':'.$month),
         'Decision to issue closes the question without creating or sending a UPD.');
     $db->prepare('UPDATE contract_terms SET amount=10000 WHERE contract_id=?')->execute([$contract]);
+    $db->exec('SAVEPOINT upd_shortfall');
+    $partialBank=Support::uuid();
+    $archive('bank_in',$partialBank,'2026-11-21',[
+        'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
+        'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,
+        'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'9999.97',
+            'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'9999.97']],
+    ]);
+    $db->prepare('UPDATE payments SET source_json=?,amount=9999.97 WHERE id=?')->execute([Support::json(['bank_external_id'=>$partialBank]),$payment]);
+    $db->prepare('UPDATE payment_allocations SET amount=9999.97 WHERE invoice_id=? AND payment_id=?')->execute([$invoice,$payment]);
+    $db->prepare('UPDATE invoices SET paid=9999.97 WHERE id=?')->execute([$invoice]);
+    $shortCheck=$compare();
+    $shortToken=UpdAmountDecision::paymentToken($shortCheck);
+    $expect($shortToken!==null && UpdAmountDecision::shortfall($shortCheck)==='0.03' && !$shortCheck['bank_confirmed'],
+        'A linked receipt 3 kopecks short creates a separate payment decision, without full payment confirmation.');
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
+    $shortForm=UpdCard::page();
+    $expect(str_contains($shortForm,'Согласовать расхождение') && str_contains($shortForm,'name="explanation"')
+        && str_contains($shortForm,'0,03') && !str_contains($shortForm,'Не выставлять УПД'),
+        'The shortfall form shows the exact amount, required explanation, and the matching action only.');
+    $shortInput=['month'=>$month,'id'=>$invoice,'source'=>UpdAmountDecision::SHORTFALL,'token'=>$shortToken,
+        'explanation'=>'Расхождение в три копейки сверено с выпиской.','command_key'=>bin2hex(random_bytes(16))];
+    foreach ([[$manager,$shortInput,403],[$accountant,array_replace($shortInput,['explanation'=>'  ']),422],
+        [$accountant,array_replace($shortInput,['source'=>'issue']),422]] as [$session,$input,$code]) {
+        $_SESSION=$session;
+        try {
+            Service::command(UpdAmountDecision::SAVE,$input);
+            throw new LogicException('An invalid shortfall decision was accepted.');
+        } catch (RuntimeException $error) {
+            $expect($error->getCode()===$code,'Shortfall must respect permissions, explanation and the matching action.');
+        }
+    }
+    $_SESSION=$accountant;
+    Service::command(UpdAmountDecision::SAVE,$shortInput);
+    Service::command(UpdAmountDecision::SAVE,$shortInput);
+    $accepted=UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true);
+    $expect($accepted['shortfall']==='0.03' && $accepted['explanation']===$shortInput['explanation']
+        && $accepted['actor_id']===(int)$accountant['user_id'] && $compare()===$shortCheck
+        && $row()['invoice']['paid']==='9999.97','Acceptance is recorded once under the actor and preserves sources and payment.');
+    $expect(str_contains(UpdCard::page(),$accepted['explanation']),'The saved explanation is visible in the decision.');
+    $_GET=['month'=>$month,'flag'=>'review'];
+    $expect(preg_match('~<tr data-upd-group="resolved"[^>]*(?<! hidden)>(?:(?!</tr>).)*Расхождение по оплате согласовано~s',UpdCard::page())===1,
+        'Accepted shortfall is visible in the no-discrepancies tab.');
+    $db->exec('SAVEPOINT upd_shortfall_accepted');
+    $db->prepare('UPDATE payment_allocations SET amount=9999.98 WHERE invoice_id=? AND payment_id=?')->execute([$invoice,$payment]);
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)===[],
+        'A change in the confirmed amount sends the shortfall back to review.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_shortfall_accepted');
+    Service::command(UpdAmountDecision::REOPEN,['month'=>$month,'id'=>$invoice,'context'=>'amount',
+        'token'=>UpdAmountDecision::reopenToken([],$accepted),'command_key'=>bin2hex(random_bytes(16))]);
+    $_GET=['month'=>$month,'flag'=>'figures'];
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)===[]
+        && str_contains(UpdCard::page(),'Оплата расходится'),'Reopening restores the actual discrepancy.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_shortfall');
     $archive('bank_in',$bankRef,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
         'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,

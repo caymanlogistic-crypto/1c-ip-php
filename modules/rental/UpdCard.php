@@ -182,6 +182,7 @@ final class UpdCard
                     default=>$statusLabel,
                 }).'</span>';
             if (!empty($row['person_no_upd'])) $decision.=self::note(UpdRegister::PERSON_NOTICE);
+            if ($group==='excluded' && $invoice['status']==='revoked') $decision.=self::note($row['question']);
             $action=in_array($group,['figures','resolved'],true)
                 ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch),
                     $group==='resolved' ? 'Решение' : 'Разобрать') : '';
@@ -587,11 +588,13 @@ final class UpdCard
         $paymentToken=UpdAmountDecision::paymentToken($check);
         $paymentDecision=UpdAmountDecision::current($db,$invoice,$month,$check,payment:true);
         $paymentIssue=UpdAmountDecision::paymentIssue($check);
+        $shortfall=UpdAmountDecision::shortfall($check);
         $chooseAmount=$amountToken!==null && !$amountDecision;
         $choosePayment=!$chooseAmount && $paymentToken!==null && !$paymentDecision;
         $multipleBills=($check['count'] ?? 0)>1;
         $sums=[['Расчёт ERP',self::moneyText($check['calculated'])],
             ['Выставлено в 1С',self::moneyText($check['billed'])],['Получено в 1С',self::moneyText($check['received'])]];
+        if ($shortfall!==null) $sums[]=['Недоплата',self::moneyText($shortfall)];
         $breakdown=[];
         if ($amountToken!==null) {
             $sums[]=['Разница',self::differenceLabel(bcsub($check['calculated'],$check['billed'],2))];
@@ -611,9 +614,11 @@ final class UpdCard
                 ['Источник',UpdAmountDecision::SOURCES[$amountDecision['source']]],['Сумма',self::moneyText($amountDecision['amount'])]]));
         }
         if ($paymentDecision) {
-            $body.=RentalUI::reviewSection(self::decisionTitle($paymentDecision),RentalUI::pairs([
-                ['По УПД',UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']]],
-                ['Сохранено',self::timestamp($paymentDecision['created_at'])]]));
+            $acceptedShortfall=$paymentDecision['source']===UpdAmountDecision::SHORTFALL;
+            $fields=[[$acceptedShortfall ? 'Решение' : 'По УПД',UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']]]];
+            if ($acceptedShortfall) $fields[]=['Пояснение',$paymentDecision['explanation']];
+            $fields[]=['Сохранено',self::timestamp($paymentDecision['created_at'])];
+            $body.=RentalUI::reviewSection(self::decisionTitle($paymentDecision),RentalUI::pairs($fields));
         }
         $actions='';
         if (($chooseAmount || $choosePayment) && $invoice['status']==='active' && empty($row['draft']) && !isset($row['original']) && $row['status']!=='Исключён'
@@ -633,6 +638,13 @@ final class UpdCard
                     .'<p class="registry-ui-modal-help">Выбранная сумма закроет расхождение в ERP.</p>');
                 $actions='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision" data-submit-requires-choice disabled>'
                     .'Принять сумму</button>';
+            } elseif ($shortfall!==null) {
+                $form.=PremisesActsCard::hidden('source',UpdAmountDecision::SHORTFALL)
+                    .'<label class="field"><span class="field-label">Пояснение</span>'
+                    .'<input class="field-input" name="explanation" type="text" required minlength="8" maxlength="300"></label></form>';
+                $body.=RentalUI::reviewSection('Согласование оплаты',$form
+                    .'<p class="registry-ui-modal-help">Согласование закрывает расхождение в сверке. Фактическая сумма оплаты сохраняется.</p>');
+                $actions='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision">Согласовать расхождение</button>';
             } else {
                 $body.=$form.'</form><p class="registry-ui-modal-help">Выбор сохранится в сверке. Отправка выполняется отдельно.</p>';
                 $actions=self::issueDecisionButtons('upd-amount-decision');
@@ -646,7 +658,7 @@ final class UpdCard
             $actions=self::reopenButton().$actions;
         }
         $closeLabel='Закрыть';
-        if ($actions!=='' && $chooseAmount) $closeLabel='Отмена';
+        if ($actions!=='' && ($chooseAmount || ($choosePayment && $shortfall!==null))) $closeLabel='Отмена';
         elseif ($actions!=='' && $choosePayment) $closeLabel='';
         return RentalUI::reviewModal($title,$body,$actions,DocumentSchedulePage::MENU_KEY,
             closeLabel:$closeLabel,returnUrl:self::route($month,filter:$filter));
