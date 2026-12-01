@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Integrations;
 
-use App\SafeErrors;
+use App\{SafeErrors,View};
 
 final class YakovlevTestProgress
 {
@@ -25,18 +25,33 @@ final class YakovlevTestProgress
         header('Cache-Control: no-store, no-transform');
         header('X-Accel-Buffering: no');
         $progress->send(['type'=>'start']);
+        $extra = [];
         try {
-            [$message,$failed] = $command($progress);
+            $result = $command($progress);
+            [$message,$failed] = $result;
+            $extra = $result[2] ?? [];
             $status = 200;
         } catch (\Throwable $error) {
-            $status = in_array($error->getCode(),[400,403,409],true) ? $error->getCode() : 500;
+            $status = in_array($error->getCode(),[400,403,404,409,422],true) ? $error->getCode() : 500;
             $message = $status===500 ? 'Не удалось выполнить действие. Код обращения: '.SafeErrors::record($error)
                 : $error->getMessage();
             $failed = true;
         }
         session_write_close();
-        $progress->send(['type'=>'finish','status'=>$status,'message'=>$message,'failed'=>$failed]);
+        $progress->send(['type'=>'finish','status'=>$status,'message'=>$message,'failed'=>$failed]+$extra);
         exit;
+    }
+
+    public static function dialog(string $id): string
+    {
+        $id = View::e($id);
+        return '<dialog id="'.$id.'" class="modal registry-ui-modal registry-ui-modal--probe" aria-labelledby="'.$id.'-title">'
+            .'<div class="modal-head"><h2 id="'.$id.'-title" class="modal-title">Ход операции</h2></div>'
+            .'<div class="modal-body demo-stack"><p data-progress-state role="status"></p>'
+            .'<p>Общее время <strong data-progress-total>0,0 с</strong></p>'
+            .'<div class="table-scroll registry-ui-compact-table-scroll"><table class="table registry-ui-compact-table" data-column-profile="connection-steps" aria-label="Шаги операции">'
+            .'<thead><tr><th scope="col">Шаг</th><th scope="col">Состояние</th><th scope="col">Время</th></tr></thead><tbody></tbody></table></div></div>'
+            .'<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-primary" type="button" data-dialog-close disabled>Закрыть</button></div></div></dialog>';
     }
 
     public function measure(string $label,callable $operation): mixed

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{DB,Http,View};
+use Modules\Integrations\YakovlevTestProgress;
 use RuntimeException;
 
 final class UpdCard
@@ -66,19 +67,29 @@ final class UpdCard
         $action=$input['action'];
         unset($input['action'],$input['flag']);
         $json=($_SERVER['HTTP_X_UPD_CLOSING'] ?? '')==='1';
-        try {
+        $execute=static function(?YakovlevTestProgress $progress=null) use($action,$input,$month): array {
             $result=Service::command($action,$input);
             $result['processed']=isset($result['next']);
-            if (isset($result['next'])) {
-                $result=array_replace($result,UpdClosing::run($month,$result['next'],$result['operation'],$action===UpdClosing::ROLLBACK));
+            if ($result['processed']) {
+                $result=array_replace($result,UpdClosing::run($month,$result['next'],$result['operation'],$action===UpdClosing::ROLLBACK,$progress));
             }
+            return ['message'=>$result['message'],'processed'=>$result['processed'],'failed'=>!empty($result['failed'])];
+        };
+        if ($json && ($_SERVER['HTTP_ACCEPT'] ?? '')===YakovlevTestProgress::CONTENT_TYPE) {
+            YakovlevTestProgress::stream(static function(YakovlevTestProgress $progress) use($execute): array {
+                $result=$execute($progress);
+                return [$result['message'],$result['failed'],['processed'=>$result['processed']]];
+            });
+        }
+        try {
+            $result=$execute();
         } catch (RuntimeException $error) {
             if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
             if ($json) Http::json(['message'=>$error->getMessage()],$error->getCode());
             $_SESSION[self::ERROR_NOTICE]=$error->getMessage();
             Http::redirect(self::route($month,filter:$filter).'&view=prepare');
         }
-        if ($json) Http::json(['message'=>$result['message'],'processed'=>!empty($result['processed']),'failed'=>!empty($result['failed'])]);
+        if ($json) Http::json($result);
         Http::redirect(self::route($month,filter:$filter).'&view=prepare');
     }
 
@@ -402,6 +413,7 @@ final class UpdCard
             .($date===null ? 'Для выпуска за этот месяц требуется подтвердить дату.' : 'Дата УПД '.Documents::dateText($date)).'</p>';
         $body.='<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД','Статус'],$rows,
             ['text','flex','money','text'],inferRowLinks:false,profile:'rental-upd-drafts').'</div>';
+        $body.=YakovlevTestProgress::dialog('upd-closing-progress');
         return RentalUI::reviewModal('Выпуск УПД за месяц',$body,$actions,DocumentSchedulePage::MENU_KEY,
             returnUrl:self::route($month,filter:$filter));
     }

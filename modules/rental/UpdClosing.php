@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{Audit,Auth,DB,SafeErrors};
-use Modules\Integrations\{Support,YakovlevClosingDocuments,YakovlevDiadocApi,YakovlevOnecHttpError,YakovlevSandbox};
+use Modules\Integrations\{Support,YakovlevClosingDocuments,YakovlevDiadocApi,YakovlevDiadocHttpError,YakovlevOnecHttpError,YakovlevSandbox,YakovlevTestProgress};
 use PDO;
 use RuntimeException;
 
@@ -127,7 +127,7 @@ final class UpdClosing
         return (bool)UpdRegister::invoices($db,$month,$id);
     }
 
-    public static function run(string $month,int $id,?string $operation,bool $rollback=false): array
+    public static function run(string $month,int $id,?string $operation,bool $rollback=false,?YakovlevTestProgress $progress=null): array
     {
         $db=DB::pdo();
         $lock=$db->prepare('SELECT GET_LOCK(?,0)');
@@ -171,7 +171,8 @@ final class UpdClosing
                 }
                 $client=YakovlevSandbox::configuredClosing($intent);
                 if (!$client) throw new RuntimeException('Подключение 1С для выпуска УПД не настроено.',409);
-                $provider=new YakovlevClosingDocuments($client);
+                if ($progress) $client->reportProgress($progress);
+                $provider=new YakovlevClosingDocuments($client,progress:$progress);
                 if ($rollback) $provider->rollback($intent,$persist);
                 else $provider->issue($intent,$invoice,$persist);
                 return ['message'=>$rollback ? 'Пробный выпуск откачен.' : 'УПД создан и сохранён в черновиках Диадока.'];
@@ -191,6 +192,10 @@ final class UpdClosing
     {
         if ($error instanceof YakovlevOnecHttpError) {
             return '1С вернула HTTP '.$error->details['http'].'. '.implode(' ',$error->details['messages']);
+        }
+        if ($error instanceof YakovlevDiadocHttpError) {
+            return YakovlevDiadocApi::describe($error).' HTTP '.$error->getCode().'.'
+                .($error->providerDetail!==null ? ' '.$error->providerDetail : '');
         }
         if ($error instanceof RuntimeException && $error->getCode()===409) return $error->getMessage();
         if (str_starts_with($error->getMessage(),'DIADOC_') && $error instanceof RuntimeException) return YakovlevDiadocApi::describe($error);

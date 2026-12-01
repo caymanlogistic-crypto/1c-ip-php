@@ -11,7 +11,11 @@ use RuntimeException;
 /** Operates only on the two new 1C references allocated to the release intent. */
 final class YakovlevClosingDocuments
 {
-    public function __construct(private readonly YakovlevSandbox $onec,private readonly ?Closure $diadoc=null) {}
+    public function __construct(
+        private readonly YakovlevSandbox $onec,
+        private readonly ?Closure $diadoc=null,
+        private readonly ?YakovlevTestProgress $progress=null
+    ) {}
 
     public function issue(array &$intent,array $invoice,Closure $persist): void
     {
@@ -243,6 +247,6 @@ final class YakovlevClosingDocuments
 
     private function withDiadoc(string $month,Closure $work): mixed
     {
-        return $this->diadoc ? ($this->diadoc)($month,$work) : YakovlevDiadocApi::closing($month,$work);
+        return $this->diadoc ? ($this->diadoc)($month,$work) : YakovlevDiadocApi::closing($month,$work,$this->progress);
     }
 }

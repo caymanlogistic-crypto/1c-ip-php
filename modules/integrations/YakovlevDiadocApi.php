@@ -38,7 +38,7 @@ final class YakovlevDiadocApi
         return self::configured(journal:APP_ROOT.self::PRODUCTION_JOURNAL,draftOnly:true);
     }
 
-    public static function closing(string $month,Closure $work): mixed
+    public static function closing(string $month,Closure $work,?YakovlevTestProgress $progress=null): mixed
     {
         if (!YakovlevSandbox::closingSettings($month)) throw new RuntimeException('Профиль закрывающих УПД не настроен.',409);
         $lock=fopen(APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json.lock','c');
@@ -47,7 +47,8 @@ final class YakovlevDiadocApi
             if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
             $api=self::configured(journal:APP_ROOT.self::CLOSING_JOURNAL,draftOnly:true);
             if (!$api) throw new RuntimeException('DIADOC_LOCAL_AUTH');
-            $api->authorize();
+            $api->reportProgress($progress);
+            $api->measure('Авторизация в API Диадока',fn()=> $api->authorize());
             return $work($api);
         } finally {
             fclose($lock);
@@ -57,8 +58,9 @@ final class YakovlevDiadocApi
     public function closingBoxes(string $inn,string $kpp,string $month): array
     {
         $this->assertClosing();
-        $seller=$this->sellerBox();
-        $list=$this->request('GET','/V3/GetCounteragents',['myBoxId'=>$seller['box'],'counteragentStatus'=>'IsMyCounteragent','query'=>$inn]);
+        $seller=$this->measure('Проверка ящика ИП Яковлева',fn()=> $this->sellerBox());
+        $list=$this->measure('Проверка обмена с арендатором',fn()=> $this->request('GET','/V3/GetCounteragents',
+            ['myBoxId'=>$seller['box'],'counteragentStatus'=>'IsMyCounteragent','query'=>$inn]));
         $possible=[];
         foreach ($list['Counteragents'] ?? [] as $match) {
             $org=$match['Organization'] ?? [];
@@ -89,18 +91,36 @@ final class YakovlevDiadocApi
         $document=self::validateXml($xml,$buyer['inn'],$buyer['kpp']);
         $state=$this->receipts();
         if (!isset($state['drafts'][$key]['message'])) {
-            $other=$this->request('GET','/V3/GetDocuments',['boxId'=>$seller['box'],'counteragentBoxId'=>$buyer['box'],
-                'filterCategory'=>'UniversalTransferDocument.Outbound','documentNumber'=>$document['number']]);
-            foreach ($other['Documents'] ?? [] as $existing) {
-                if (($existing['DocumentDate'] ?? null)===$document['date'] && empty($existing['IsDeleted'])) {
-                    throw new RuntimeException('УПД с этим номером и датой уже есть в исходящих Диадока.',409);
-                }
-            }
+            $this->measure('Поиск дубля в исходящих Диадока',fn()=> $this->assertNoClosingDuplicate($seller['box'],$buyer['box'],$document));
         }
         $receipt=$this->draft($state,$seller,$buyer,$document,$xml,$key);
         $checked=$this->readDraft(['boxId'=>$seller['box'],'messageId'=>$receipt['message'],'entityId'=>$receipt['entity'],'injectEntityContent'=>'true']);
         $this->assertClosingReceipt($checked,$receipt,$seller,$buyer);
         return $receipt;
+    }
+
+    private function assertNoClosingDuplicate(string $sellerBox,string $buyerBox,array $document): void
+    {
+        // Диадок не принимает documentNumber вместе с counteragentBoxId.
+        $query=['boxId'=>$sellerBox,'counteragentBoxId'=>$buyerBox,'filterCategory'=>'UniversalTransferDocument.Outbound',
+            'fromDocumentDate'=>$document['date'],'toDocumentDate'=>$document['date']];
+        while (true) {
+            $page=$this->request('GET','/V3/GetDocuments',$query);
+            $rows=$page['Documents'] ?? null;
+            if (!is_array($rows)) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+            foreach ($rows as $existing) {
+                if (($existing['DocumentNumber'] ?? null)===$document['number']
+                    && ($existing['DocumentDate'] ?? null)===$document['date'] && empty($existing['IsDeleted'])) {
+                    throw new RuntimeException('УПД с этим номером и датой уже есть в исходящих Диадока.',409);
+                }
+            }
+            if (count($rows)<100) return;
+            $cursor=end($rows)['IndexKey'] ?? null;
+            if (!is_string($cursor) || $cursor==='' || $cursor===($query['afterIndexKey'] ?? null)) {
+                throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+            }
+            $query['afterIndexKey']=$cursor;
+        }
     }
 
     public function rollbackClosingDraft(string $key,array $seller,array $buyer): void

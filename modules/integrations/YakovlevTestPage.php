@@ -194,7 +194,7 @@ final class YakovlevTestPage
                     Support::e('Удалить из Диадока черновик УПД № '.$draft['number'].' от '.$draft['date'].'? Восстановить его будет нельзя.'));
             }
         }
-        $body .= '</form></div>'.self::progressDialog().'</section>';
+        $body .= '</form></div>'.YakovlevTestProgress::dialog('yakovlev-progress').'</section>';
         header('Vary: X-Requested-With',false);
         if (($_SERVER['HTTP_X_REQUESTED_WITH']??'')==='ERP-Fetch') {
             header('Cache-Control: no-store');
@@ -202,7 +202,7 @@ final class YakovlevTestPage
         }
         return View::page(YakovlevImport::TITLE,
             PageView::header(YakovlevImport::TITLE,'Тестирование интеграции','').PageView::tabs($tabs,'testing').$body,
-            'connection-onec-yakovlev',['yakovlev-testing-progress.js']);
+            'connection-onec-yakovlev',['yakovlev-testing-actions.js']);
     }
 
     private static function draftOpen(array $draft): bool
@@ -395,17 +395,6 @@ final class YakovlevTestPage
         $_SESSION['yakovlev_test_notice'][$actor] = $slot;
         $status = $current['results'][$slot]['status'];
         return [self::explain($status),isset($current['pending']) || str_contains($status,' · ONEC_')];
-    }
-
-    private static function progressDialog(): string
-    {
-        return '<dialog id="yakovlev-progress" class="modal registry-ui-modal registry-ui-modal--probe" aria-labelledby="yakovlev-progress-title">'
-            .'<div class="modal-head"><h2 id="yakovlev-progress-title" class="modal-title">Ход операции</h2></div>'
-            .'<div class="modal-body demo-stack"><p data-progress-state role="status"></p>'
-            .'<p>Общее время <strong data-progress-total>0,0 с</strong></p>'
-            .'<div class="table-scroll registry-ui-compact-table-scroll"><table class="table registry-ui-compact-table" data-column-profile="connection-steps" aria-label="Шаги операции">'
-            .'<thead><tr><th scope="col">Шаг</th><th scope="col">Состояние</th><th scope="col">Время</th></tr></thead><tbody></tbody></table></div></div>'
-            .'<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-primary" type="button" data-dialog-close disabled>Закрыть</button></div></div></dialog>';
     }
 
     private static function isLocal(): bool

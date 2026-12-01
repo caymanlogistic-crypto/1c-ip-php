@@ -10,11 +10,7 @@
   const message = feedback.querySelector('.alert-body-title');
   const refresh = feedback.querySelector('[data-yakovlev-refresh]');
   const dialog = panel.querySelector('#yakovlev-progress');
-  const phase = dialog.querySelector('[data-progress-state]');
-  const total = dialog.querySelector('[data-progress-total]');
-  const steps = dialog.querySelector('tbody');
-  const closeProgress = dialog.querySelector('[data-dialog-close]');
-  const streamType = 'text/event-stream';
+  const progressUI = window.PlanexOperationProgress;
   let busy = false;
   let needsRefresh = false;
   let statusTimer;
@@ -29,93 +25,17 @@
     refresh.parentElement.hidden = !needsRefresh;
   }
 
-  function duration(ms) {
-    if (ms < 1000) return Math.max(0, Math.round(ms)) + ' мс';
-    const tenths = Math.floor(Math.max(0, ms) / 100);
-    const seconds = Math.floor(tenths / 10);
-    const minutes = Math.floor(seconds / 60);
-    return (minutes ? minutes + ' мин ' : '') + (seconds % 60) + ',' + (tenths % 10) + ' с';
-  }
-
-  function openProgress(label) {
-    const started = performance.now();
-    let current = null;
-    dialog.querySelector('h2').textContent = label || 'Ход операции';
-    closeProgress.disabled = true;
-    phase.className = '';
-    phase.textContent = 'Проверяем состояние прогона…';
-    steps.replaceChildren();
-    function tick() {
-      total.textContent = duration(performance.now() - started);
-      if (current) current.time.textContent = duration(performance.now() - current.started);
-    }
-    tick();
-    dialog.showModal();
-    const timer = setInterval(tick, 100);
-    return {
-      receive(event) {
-        if (event.type === 'step') {
-          const row = steps.insertRow();
-          const name = document.createElement('th');
-          name.scope = 'row';
-          name.textContent = event.label;
-          row.append(name);
-          const state = row.insertCell();
-          state.textContent = 'Выполняется';
-          current = {state, time: row.insertCell(), started: performance.now()};
-          phase.textContent = 'Текущий шаг — ' + event.label;
-          tick();
-          row.scrollIntoView({block: 'nearest'});
-        } else if (event.type === 'step-end' && current) {
-          current.time.textContent = duration(event.durationMs);
-          current.state.textContent = event.failed ? 'Ошибка' : 'Завершён';
-          current.state.className = event.failed ? 'registry-ui-error' : 'registry-ui-success';
-          current = null;
-        }
-      },
-      finish(text, error) {
-        clearInterval(timer);
-        tick();
-        if (current) current.state.textContent = 'Результат не подтверждён';
-        phase.textContent = text;
-        phase.className = error ? 'registry-ui-error' : 'registry-ui-success';
-        closeProgress.disabled = false;
-        closeProgress.focus({preventScroll: true});
-      },
-    };
-  }
-
-  async function readProgress(response, progress) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let pending = '';
-    let result = null;
-    for (;;) {
-      const {done, value} = await reader.read();
-      pending += decoder.decode(value, {stream: !done});
-      const lines = pending.split('\n');
-      pending = lines.pop();
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const event = JSON.parse(line.slice(6));
-        if (event.type === 'finish') {
-          result = {streamed: true, status: event.status, error: event.message, failed: event.failed};
-          if (event.status === 200) phase.textContent = 'Обновляем таблицу…';
-        } else {
-          progress.receive(event);
-        }
-      }
-      if (done) return result;
-    }
-  }
-
   async function load(url, body = null, progress = null) {
     try {
       const response = await fetch(url, {
         method: body ? 'POST' : 'GET', body, cache: 'no-store',
-        headers: { 'X-Requested-With': 'ERP-Fetch', Accept: progress ? streamType : 'text/html' },
+        headers: { 'X-Requested-With': 'ERP-Fetch', Accept: progress ? progressUI.streamType : 'text/html' },
       });
-      if (progress && response.headers.get('Content-Type')?.startsWith(streamType)) return await readProgress(response, progress);
+      if (progress && response.headers.get('Content-Type')?.startsWith(progressUI.streamType)) {
+        const result = await progressUI.read(response, progress);
+        if (result?.status === 200) progress.setState('Обновляем таблицу…');
+        return result && {...result, streamed: true, error: result.message};
+      }
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
       return {
         status: response.status,
@@ -147,7 +67,7 @@
     busy = true;
     const rowIndex = submitter?.closest('tr')?.rowIndex;
     submitter?.closest('dialog[open]')?.close();
-    const progress = body && !background ? openProgress(submitter?.textContent.trim()) : null;
+    const progress = body && !background ? progressUI.open(dialog, submitter?.textContent.trim(), 'Проверяем состояние прогона…') : null;
     let conclusion = 'Действие завершено. Результат в таблице.';
     let failed = false;
     const report = (text, error = false) => {
