@@ -58,6 +58,7 @@ final class UpdReleaseBasis
         if (empty($check['all_linked']) || empty($check['bills'])) {
             return 'Свяжите все счета по договору за месяц с оригиналами 1С.';
         }
+        if (!empty($check['payment_purpose_issue'])) return UpdPaymentPurpose::ISSUE;
         if ($onPayment && UpdAmountDecision::shortfall($check)===null) {
             return 'Подтвердите частичную оплату по выписке 1С.';
         }

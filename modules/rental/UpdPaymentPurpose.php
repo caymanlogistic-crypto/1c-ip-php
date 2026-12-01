@@ -12,6 +12,7 @@ final class UpdPaymentPurpose
 {
     public const SAVE='upd.resolve-payment-purpose';
     public const FACT='rental_upd_payment_purpose';
+    public const ISSUE='В назначении платежа указан другой счёт';
 
     public static function read(PDO $db,array $invoice,array $check): array
     {

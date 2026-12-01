@@ -13,7 +13,6 @@ final class UpdCard
     private const FORM='upd-confirm';
     private const DRAFT_ACTION='Подготовить УПД за месяц';
     private const ERROR_NOTICE='rental_upd_error';
-    private const REFRESH_NOTICE='rental_upd_refresh_notice';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -27,9 +26,15 @@ final class UpdCard
             $month=UpdRegister::month($input['month'] ?? null);
             $filter=self::filter($input['flag'] ?? null);
             if (($input['action'] ?? null)===UpdOnecRefresh::ACTION) {
+                if (($_SERVER['HTTP_ACCEPT'] ?? '')===YakovlevTestProgress::CONTENT_TYPE) {
+                    session_write_close();
+                    YakovlevTestProgress::stream(static function(YakovlevTestProgress $progress) use($month,$input): array {
+                        UpdOnecRefresh::run($month,$input['command_key'] ?? null,$progress);
+                        return ['Данные 1С обновлены. Сверка завершена.',false];
+                    });
+                }
                 try {
-                    $review=UpdOnecRefresh::run($month,$input['command_key'] ?? null);
-                    if ($review) $_SESSION[self::REFRESH_NOTICE]='Данные 1С загружены. Записей, требующих проверки в ERP: '.$review.'.';
+                    UpdOnecRefresh::run($month,$input['command_key'] ?? null);
                 } catch (RuntimeException $error) {
                     if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                     $_SESSION[self::ERROR_NOTICE]=$error->getMessage();
@@ -169,19 +174,22 @@ final class UpdCard
                 && (!$rent || ($check['matched'] && !empty($check['all_linked']) && !empty($check['bank_confirmed'])));
             if ($charge=$basis['service_charge'] ?? null) $matched[$charge]=true;
             $status=$row['status']==='Готов к формированию' && !$canPrepare ? 'Нужна сверка' : $row['status'];
+            $bankPurposeIssue=$rent && !empty($check['payment_purpose_issue']);
             $group=match ($status) {
                 'Готов к формированию'=>'ready',
                 'Проект сохранён','Имеется УПД 1С'=>'prepared',
                 'Исключён'=>!empty($row['person_no_upd']) && $check['matched'] ? 'review' : 'excluded',
-                default=>$check['matched'] ? 'review' : 'figures',
+                default=>$check['matched'] && !$bankPurposeIssue ? 'review' : 'figures',
             };
+            $purposeMismatch=$group==='figures' && $bankPurposeIssue;
             $moneyMismatch=$group==='figures' && $check['mismatch'];
             $amountDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check) : [];
             $paymentIssue=$moneyMismatch ? UpdAmountDecision::paymentIssue($check) : null;
             $paymentDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check,payment:true) : [];
             $issueDecision=$group==='figures' && !$moneyMismatch
                 ? UpdAmountDecision::basisDecision($db,$invoice,$month,UpdAmountDecision::basisToken($invoice,$row,$check)) : $paymentDecision;
-            if (($amountDecision && $paymentIssue===null) || $issueDecision) $group='resolved';
+            $skip=($issueDecision['source'] ?? null)==='skip';
+            if ($skip || (!$purposeMismatch && (($amountDecision && $paymentIssue===null) || $issueDecision))) $group='resolved';
             $reviewed=in_array($group,['review','resolved','ready'],true);
             if ($prepare && $rent && (isset($journal[(int)$invoice['id']]) || ($status!=='Исключён'
                 && ($filter!=='review' || $reviewed) && ($issueDecision['source'] ?? null)!=='skip'))) {
@@ -227,10 +235,10 @@ final class UpdCard
                 .View::e(match ($group) {
                     'resolved'=>$issueDecision ? UpdAmountDecision::PAYMENT_CHOICES[$issueDecision['source']] : 'Сумма принята',
                     'review'=>!empty($row['person_no_upd']) ? 'Суммы совпали' : 'На сверке · суммы совпали',
-                    'figures'=>$moneyMismatch
+                    'figures'=>$purposeMismatch ? UpdPaymentPurpose::ISSUE : ($moneyMismatch
                         ? (!$amountDecision && UpdAmountDecision::token($check)!==null
                             ? self::differenceLabel(bcsub($check['calculated'],$check['billed'],2),$multipleBills) : ($paymentIssue ?? 'Расхождение'))
-                        : $statusLabel,
+                        : $statusLabel),
                     default=>$statusLabel,
                 }).'</span>';
             if (!empty($row['person_no_upd'])) $decision.=self::note(UpdRegister::PERSON_NOTICE,error:true);
@@ -242,7 +250,7 @@ final class UpdCard
             }
             if ($group==='excluded' && $invoice['status']==='revoked') $decision.=self::note($row['question']);
             $action=in_array($group,['figures','resolved'],true)
-                ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch),
+                ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,amount:$moneyMismatch && (!$purposeMismatch || $skip)),
                     $group==='resolved' ? 'Решение' : 'Разобрать') : '';
             $url=View::e(self::route($month,(int)$invoice['id'],$filter));
             $tenant='<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
@@ -324,12 +332,11 @@ final class UpdCard
             }
             $refresh.='<button type="submit" class="btn btn-secondary">Обновить данные 1С</button></form>';
         }
-        $notice=$_SESSION[self::REFRESH_NOTICE] ?? null;
-        unset($_SESSION[self::REFRESH_NOTICE]);
         $body=View::heading($title,'Сверка за месяц начисления',actions:$refresh).self::errorNotice()
-            .($notice ? RentalUI::alert($notice,tone:'warning') : '').Controller::tabs($tabs,$filter,context:['month'=>$month])
+            .Controller::tabs($tabs,$filter,context:['month'=>$month])
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list'.$tracking.'>'
             .$toolbar.$table.'</section>'
+            .($refresh!=='' ? YakovlevTestProgress::dialog('upd-refresh-progress') : '')
             .'<script defer src="/design/system/registry-interactions.js"></script>';
         return $fragment ? View::workspaceFragment($body) : View::page($title,$body,DocumentSchedulePage::MENU_KEY);
     }
@@ -387,7 +394,7 @@ final class UpdCard
                     ? UpdAmountDecision::PAYMENT_CHOICES[UpdAmountDecision::PAID_AMOUNT]
                     : ($decision ? 'Сумма 1С принята, оплата подтверждена' : 'Строки счёта и оплата подтверждены')));
                 if ($reason!==null || $decision) {
-                    $destination=self::route($month,$id,$filter,amount:$decision);
+                    $destination=self::route($month,$id,$filter,amount:$decision && $reason!==UpdPaymentPurpose::ISSUE);
                     $status.='<div class="registry-ui-reason">'.self::issueAction($destination,$decision ? 'Решение' : 'Разобрать').'</div>';
                 }
                 $rows[]=[$number,View::e($invoice['party_name']),self::money($record['amount']),$status];
@@ -696,10 +703,13 @@ final class UpdCard
         $canDecide=$invoice['status']==='active' && ($check['party_type'] ?? null)==='company' && !empty($check['all_linked'])
             && !isset($row['original']) && empty($row['draft']) && UpdAmountDecision::canDecide();
         $body='';
+        $open=false;
+        $canConfirm=false;
         foreach (UpdPaymentPurpose::read($db,$invoice,$check) as $conflict) {
             $confirmed=!empty($conflict['confirmed']);
+            if (!$confirmed) $open=true;
             $pairs=[['Платёж № '.$conflict['number'].' от '.Documents::dateText($conflict['date']),self::moneyText($conflict['amount'])],
-                ['В назначении','Счёт № '.implode(', № ',$conflict['mentioned'])],['В распределении 1С',$invoice['number']]];
+                ['Счёт в назначении платежа','№ '.implode(', № ',$conflict['mentioned'])],['Счёт, на который зачли оплату в 1С',$invoice['number']]];
             if ($confirmed) $pairs[]=['Решение',$conflict['explanation']];
             $body.=RentalUI::pairs($pairs);
             if (!$canDecide || empty($conflict['token'])) continue;
@@ -711,10 +721,18 @@ final class UpdCard
                 $body.=PremisesActsCard::hidden($name,(string)$value);
             }
             if (!$confirmed) {
+                $canConfirm=true;
                 $body.='<label class="field"><span class="field-label">Чем подтверждена привязка</span>'
                     .'<input class="field-input" name="explanation" type="text" required minlength="8" maxlength="300"></label>';
             }
             $body.='<div class="demo-row"><button class="btn btn-secondary" type="submit">'.$label.'</button></div></form>';
+        }
+        if ($open) {
+            $help='Проверьте по платёжке, за какой счёт пришли деньги. ';
+            if ($canConfirm) $help.='Если в 1С выбран правильный счёт, укажите, чем это подтверждается, и нажмите «Подтвердить привязку». ';
+            $help.='Если в 1С выбран другой счёт, исправьте распределение платежа в 1С и нажмите «Обновить данные 1С» в реестре УПД. '
+                .'До решения выпуск УПД по этому счёту пропускается.';
+            $body='<p class="registry-ui-modal-help">'.View::e($help).'</p>'.$body;
         }
         return $body==='' ? '' : RentalUI::reviewSection('Сверка назначения платежа',$body);
     }

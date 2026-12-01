@@ -171,14 +171,48 @@
     }
   }
 
+  async function refreshOnec(form, dialog, progressUI) {
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    const body = new FormData(form);
+    const endpoint = localURL(form.getAttribute('action'));
+    const view = new URL(endpoint);
+    view.searchParams.set('month',body.get('month'));
+    if (body.get('flag') !== 'all') view.searchParams.set('flag',body.get('flag'));
+    const progress = progressUI.open(dialog, button.textContent.trim(), 'Подключаемся к 1С…');
+    button.disabled = true;
+    try {
+      const response = await fetch(endpoint,{method:'POST',body,headers:{Accept:progressUI.streamType}});
+      const type = response.headers.get('Content-Type') || '';
+      const result = type.startsWith(progressUI.streamType) ? await progressUI.read(response,progress) : null;
+      if (!result) throw new Error('Refresh result unavailable');
+      const updated = response.ok && result.status < 400 && !result.failed;
+      progress.finish(result.message,!updated);
+      if (updated) {
+        window.setTimeout(() => {
+          dialog.close();
+          location.assign(view);
+        },700);
+        return;
+      }
+      dialog.addEventListener('close',() => location.assign(view),{once:true});
+      return;
+    } catch {
+      progress.finish('Связь с ERP прервалась. Проверьте результат в журнале загрузок 1С.',true);
+    }
+    dialog.addEventListener('close',() => { button.disabled = false; },{once:true});
+  }
+
   document.addEventListener('submit', async event => {
     const refresh = event.target.closest('form[data-upd-refresh]');
     if (refresh) {
-      const button = refresh.querySelector('button');
-      if (button.disabled) event.preventDefault();
       refresh.elements.flag.value = new URLSearchParams(location.search).get('flag') || 'all';
-      button.disabled = true;
-      button.textContent = 'Обновляем данные 1С…';
+      const dialog = document.getElementById('upd-refresh-progress');
+      const progressUI = window.PlanexOperationProgress;
+      if (!dialog || !progressUI) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      await refreshOnec(refresh,dialog,progressUI);
       return;
     }
     const form = event.target.closest('form[data-upd-closing-action]');

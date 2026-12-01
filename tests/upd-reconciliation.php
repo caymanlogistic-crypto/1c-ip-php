@@ -315,20 +315,42 @@ try {
     $db->prepare("UPDATE external_documents SET status='Заменён' WHERE provider=? AND source_id=?")
         ->execute([YakovlevImport::PROVIDER,'bank_in:'.$bankRef]);
     $conflictingBank=Support::uuid();
-    $numericInvoice='АЯИП-910342';
+    $wrongInvoice=random_int(800000,899999);
+    $numericInvoice='АЯИП-'.($wrongInvoice-1);
     $db->prepare('UPDATE invoices SET number=? WHERE id=?')->execute([$numericInvoice,$invoice]);
     $db->prepare('UPDATE external_documents SET number=? WHERE provider=? AND source_id=?')
         ->execute([$numericInvoice,YakovlevImport::PROVIDER,'invoices:'.$invoiceRef]);
     $archive('bank_in',$conflictingBank,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
-        'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,'НазначениеПлатежа'=>'Оплата по счёту АЯИП-910343',
+        'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,'НазначениеПлатежа'=>'Оплата по счёту АЯИП-'.$wrongInvoice,
         'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'10000.00',
             'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'10000.00']],
     ]);
     $paymentConflict=static fn(): array=>UpdPaymentPurpose::read($db,$row()['invoice'],$compare())[0] ?? [];
     $before=$paymentConflict();
-    $expect(empty($compare()['bank_confirmed']) && $before['amount']==='10000.00' && $before['mentioned']===[910343],
+    $expect(empty($compare()['bank_confirmed']) && $before['amount']==='10000.00' && $before['mentioned']===[$wrongInvoice],
         'The original payment and conflicting invoice appear in reconciliation before any decision.');
+    $purposeRow=static function(string $flag) use($month,$numericInvoice): string {
+        $_GET=['month'=>$month,'flag'=>$flag];
+        preg_match_all('/<tr data-upd-group="[^"]+"[^>]*>.*?<\/tr>/s',UpdCard::page(),$matches);
+        foreach ($matches[0] as $entry) if (str_contains($entry,$numericInvoice)) return $entry;
+        return '';
+    };
+    $discrepancy=$purposeRow('figures');
+    $expect(!empty($compare()['payment_purpose_issue'])
+        && str_starts_with($discrepancy,'<tr data-upd-group="figures"')
+        && str_contains($discrepancy,UpdPaymentPurpose::ISSUE)
+        && str_contains($discrepancy,'flag=figures">Разобрать</a>')
+        && str_contains($purposeRow('review'),' hidden>'),
+        'An unresolved bank reference appears only in the discrepancies tab even when the totals match.');
+    $_GET=['month'=>$month,'flag'=>'review','view'=>'prepare'];
+    $expect(!str_contains(UpdCard::page(),$numericInvoice),
+        'Preparation from the reviewed tab excludes the bank reference discrepancy.');
+    $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice];
+    $details=UpdCard::page();
+    $expect(str_contains($details,'Счёт в назначении платежа') && str_contains($details,(string)$wrongInvoice)
+        && str_contains($details,'Чем подтверждена привязка') && str_contains($details,'Обновить данные 1С'),
+        'The invoice explains both accounts and the two ways to resolve the payment.');
     $confirm=['month'=>$month,'id'=>$invoice,'token'=>$before['token'],'choice'=>'confirm',
         'explanation'=>'Сверено с документами по аренде.','command_key'=>bin2hex(random_bytes(16))];
     $_SESSION=$manager;
@@ -344,10 +366,17 @@ try {
     $confirmed=$paymentConflict();
     $expect(!empty($compare()['bank_confirmed']) && !empty($confirmed['confirmed']) && $confirmed['revision']===$confirm['command_key'],
         'Confirmation uses the existing bank evidence and replay cannot duplicate or change it.');
+    $expect(empty($compare()['payment_purpose_issue'])
+        && preg_match('/^<tr data-upd-group="(?:ready|review)"[^>]*>/', $purposeRow('review'))===1
+        && str_contains($purposeRow('figures'),' hidden>'),
+        'The confirmed invoice returns to the reviewed tab.');
     $undo=array_replace($confirm,['choice'=>'reopen','revision'=>$confirmed['revision'],'command_key'=>bin2hex(random_bytes(16))]);
     Service::command(UpdPaymentPurpose::SAVE,$undo);
     $expect(empty($compare()['bank_confirmed']) && empty($paymentConflict()['confirmed']),
         'Undo returns the linked payment to reconciliation without changing the archive.');
+    $expect(str_contains($purposeRow('figures'),UpdPaymentPurpose::ISSUE)
+        && str_contains($purposeRow('review'),' hidden>'),
+        'Undo also returns the invoice to the discrepancies tab.');
     try {
         Service::command(UpdPaymentPurpose::SAVE,array_replace($confirm,['command_key'=>bin2hex(random_bytes(16))]));
         throw new LogicException('A stale confirmation form was accepted after reopening.');

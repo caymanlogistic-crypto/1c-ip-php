@@ -15,12 +15,12 @@ final class MonthlyBankEvidence
 
     public function __construct(private PDO $db,private PrivateStore $store) {}
 
-    public function fullyPaid(array $targets,array $invoices,string $through): array
+    public function fullyPaid(array $targets,array $invoices,string $through,?array &$purposeIssues=null): array
     {
-        return $this->settled($targets,$invoices,$through,wholeOnly:true);
+        return $this->settled($targets,$invoices,$through,wholeOnly:true,purposeIssues:$purposeIssues);
     }
 
-    public function settled(array $targets,array $invoices,string $through,bool $wholeOnly=false): array
+    public function settled(array $targets,array $invoices,string $through,bool $wholeOnly=false,?array &$purposeIssues=null): array
     {
         if (!$targets) return [];
         $paid=[];
@@ -30,8 +30,11 @@ final class MonthlyBankEvidence
             try {
                 $conflict=[];
                 $links=self::payment($header['amount'],$record,$invoices,$conflict);
-                if ($choice=$this->purposeChoice($header,$record,$invoices,$conflict)) {
-                    if (!empty($choice['confirmed'])) $links=[$choice['invoice_ref']=>$choice['amount']];
+                $choice=$this->purposeChoice($header,$record,$invoices,$conflict);
+                if (!empty($choice['confirmed'])) {
+                    $links=[$choice['invoice_ref']=>$choice['amount']];
+                } elseif ($purposeIssues!==null && !empty($conflict['links'])) {
+                    $purposeIssues+=array_fill_keys(array_keys(array_intersect_key($conflict['links'],$targets)),true);
                 }
                 foreach (array_intersect_key($links,$targets) as $ref=>$amount) {
                     $paid[$ref]=bcadd($paid[$ref] ?? '0.00',$amount,2);

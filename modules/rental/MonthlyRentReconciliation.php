@@ -214,7 +214,8 @@ final class MonthlyRentReconciliation
                 $targets[$bill['reference']]=$originals[$bill['reference']];
             }
         }
-        $paid=(new MonthlyBankEvidence($this->db,$this->store))->fullyPaid($targets,$originals,$today);
+        $purposeIssues=[];
+        $paid=(new MonthlyBankEvidence($this->db,$this->store))->fullyPaid($targets,$originals,$today,$purposeIssues);
         foreach ($report as $month=>&$clients) {
             foreach ($clients as &$client) foreach ($client['billed'] as &$bill) {
                 $facts=$invoiceFacts[$bill['invoice_id']][$month] ?? [];
@@ -223,6 +224,7 @@ final class MonthlyRentReconciliation
                 $bill['balance']=$facts['balance'] ?? null;
                 $bill['not_allocated']=self::ZERO;
                 $bill['bank_confirmed']=isset($paid[$bill['reference']]);
+                if (!$bill['bank_confirmed'] && isset($purposeIssues[$bill['reference']])) $bill['payment_purpose_issue']=true;
                 if (!isset($paid[$bill['reference']])) continue;
                 $allocated=$bill['invoice_id'] === null ? self::ZERO : ($facts['allocated'] ?? null);
                 $bill['paid_from_1c']=$bill['amount'];

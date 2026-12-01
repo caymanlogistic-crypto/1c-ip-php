@@ -56,7 +56,7 @@ final class UpdAmountDecision
             default=>null,
         };
         if ($type===null) return null;
-        unset($check['party_type']);
+        unset($check['party_type'],$check['payment_purpose_issue']);
         return hash('sha256',Importer::canonicalJson([$type=>true,'check'=>$check]));
     }
 
@@ -90,7 +90,7 @@ final class UpdAmountDecision
         $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
         if (!$rent || $check['matched'] || $check['mismatch'] || $invoice['status']!=='active'
             || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён') return null;
-        unset($check['party_type']);
+        unset($check['party_type'],$check['payment_purpose_issue']);
         return hash('sha256',Importer::canonicalJson([
             'invoice'=>array_intersect_key($invoice,array_flip(['id','version','contract_id','amount','paid','issued'])),
             'comparison'=>$check,'question'=>$row['question'] ?? null,
