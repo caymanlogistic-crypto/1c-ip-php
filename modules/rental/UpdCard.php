@@ -12,6 +12,7 @@ final class UpdCard
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
     private const DRAFT_ACTION='Подготовить УПД за месяц';
+    private const REVIEW_DRAFT_ACTION='Подготовить УПД по счетам без расхождений';
     private const ERROR_NOTICE='rental_upd_error';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
@@ -199,7 +200,8 @@ final class UpdCard
                     ? ['amount'=>$row['amount'],'reason'=>'Есть УПД в 1С. Сверьте его перед выпуском.']
                     : UpdReleaseBasis::forDecision($db,$invoice,$check,$amountDecision,$month,$paymentDecision);
                 $release[]=['invoice'=>$invoice,'amount'=>$proof['amount'],'reason'=>$proof['reason'] ?? null,
-                    'amount_decision'=>(bool)$amountDecision,'payment_choice'=>UpdAmountDecision::releaseChoice($paymentDecision)];
+                    'matched'=>$check['matched'],'amount_decision'=>(bool)$amountDecision,
+                    'payment_choice'=>UpdAmountDecision::releaseChoice($paymentDecision)];
             }
             $counts['all']++;
             $counts[$group]++;
@@ -304,13 +306,16 @@ final class UpdCard
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
             profile:'rental-amount-comparison',horizontalScroll:true,showEmptyRow:$counts[$filter]===0);
         $draftAction='';
-        $reviewOnly=$counts['figures']>0 && $closingDate===null;
-        $showDraftAction=!$reviewOnly || $filter==='review';
-        if ($counts['all']>0 && (!$reviewOnly || $counts['review']>0) && UpdAmountDecision::canDecide()) {
+        $showDraftAction=self::showReleaseActions($filter,$counts['figures']);
+        if ($counts['all']>0 && UpdAmountDecision::canDecide()) {
             $preview=self::route($month,filter:$filter).'&view=prepare';
-            $draftAction='<div class="inline-actions"'.($reviewOnly?' data-upd-prepare-review-only':'')
+            $draftAction='<div class="inline-actions" data-upd-prepare'
+                .(self::showReleaseActions('all',$counts['figures'])?' data-upd-prepare-all':'')
+                .' data-upd-prepare-label-all="'.View::e(self::DRAFT_ACTION).'"'
+                .' data-upd-prepare-label-review="'.View::e(self::REVIEW_DRAFT_ACTION).'"'
                 .($showDraftAction?'':' hidden').'><a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
-                .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a></div>';
+                .'" data-rental-open="'.View::e($preview).'">'
+                .View::e($filter==='review' ? self::REVIEW_DRAFT_ACTION : self::DRAFT_ACTION).'</a></div>';
         }
         $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"'
             .($draftAction!=='' && $showDraftAction?' data-upd-toolbar-with-draft':'').'>'.$draftAction
@@ -363,7 +368,7 @@ final class UpdCard
 
     private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts,array $release,array $journal,array $availability): string
     {
-        $showBatch=$filter==='review' || ($filter==='all' && $issues===0);
+        $showBatch=self::showReleaseActions($filter,$issues);
         if ($availability['date']!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$availability,$showBatch);
         $actions='';
         if ($issues>0 && $filter!=='review') {
@@ -437,6 +442,11 @@ final class UpdCard
         return $filter==='review' ? 'Массовый выпуск по счетам без расхождений' : 'Запустить массовый выпуск';
     }
 
+    private static function showReleaseActions(string $filter,int $issues): bool
+    {
+        return $filter==='review' || ($filter==='all' && $issues===0);
+    }
+
     private static function closingPreview(string $month,string $filter,array $release,array $journal,array $availability,bool $showBatch): string
     {
         $date=$availability['date'];
@@ -461,7 +471,8 @@ final class UpdCard
                     .'<span class="radio-mark" aria-hidden="true"></span><span>'.$number.'</span></label>';
             }
             $approved=$item['amount_decision'] || $item['payment_choice']!==null;
-            $cell=$entry ? self::closingEntry($month,$filter,$entry,$date!==null)
+            $resetStatus=$entry && self::rolledBackTrial($entry) ? self::trialResetStatus($item['reason'],$item['matched']) : null;
+            $cell=$entry ? self::closingEntry($month,$filter,$entry,$date!==null,$resetStatus)
                 : View::e($item['reason'] ?? ($item['payment_choice']!==null ? UpdAmountDecision::PAYMENT_CHOICES[$item['payment_choice']]
                     : ($item['amount_decision'] ? 'Сумма 1С принята' : 'Готов к выпуску')));
             if (!$entry && ($item['reason']!==null || $approved)) {
@@ -469,7 +480,7 @@ final class UpdCard
                     purpose:$item['reason']===UpdPaymentPurpose::ISSUE,issue:true);
                 $cell.='<div class="registry-ui-reason">'.self::issueAction($url,$item['reason']===null ? 'Решение' : 'Разобрать').'</div>';
             }
-            $cell='<div data-upd-issue-id="'.$id.'" data-upd-issue-version="'.($entry ? self::closingVersion($entry) : '').'"'
+            $cell='<div data-upd-issue-id="'.$id.'" data-upd-issue-version="'.($entry ? self::closingVersion($entry,$resetStatus) : '').'"'
                 .' data-upd-issue-unavailable="'.($entry && $state!=='rolled_back' ? '1' : '0').'">'.$cell.'</div>';
             $sample=$item['reason']===null && $date!==null ? ' data-upd-sample-id="'.$id.'"' : '';
             $exchange='<span class="registry-ui-status" data-upd-exchange-party="'.(int)$invoice['party_id'].'"'.$sample.'>Не проверен</span>';
@@ -504,10 +515,21 @@ final class UpdCard
             returnUrl:self::route($month,filter:$filter),fullWidth:true);
     }
 
-    private static function closingEntry(string $month,string $filter,array $entry,bool $canOperate): string
+    private static function rolledBackTrial(array $entry): bool
+    {
+        return $entry['mode']==='trial' && $entry['state']==='rolled_back';
+    }
+
+    private static function trialResetStatus(?string $reason,bool $matched): string
+    {
+        return $reason ?? ($matched ? 'На сверке · суммы совпали' : 'Готов к выпуску');
+    }
+
+    private static function closingEntry(string $month,string $filter,array $entry,bool $canOperate,?string $resetStatus=null): string
     {
         $state=$entry['state'];
-        $cell=self::closingLabel($entry);
+        $cell=$resetStatus===null ? self::closingLabel($entry)
+            : '<span class="registry-ui-status">'.View::e($resetStatus).'</span>';
         if ($state==='saved') $cell.='<div class="registry-ui-reason"><a href="https://diadoc.kontur.ru/'
             .\Modules\Integrations\YakovlevDiadocApi::SELLER_BOX.'/Folder/Drafts" target="_blank" rel="noopener">Открыть черновики</a></div>';
         if ($canOperate && in_array($state,['error','running','queued'],true) && empty($entry['rollback_started'])) {
@@ -532,7 +554,7 @@ final class UpdCard
             'queued'=>'В очереди',
             'running'=>'Выполняется · '.($stage==='preflight' ? 'Проверка перед выпуском' : $stage),
             'error'=>($entry['stage']==='preflight' ? 'Проверка перед выпуском' : $entry['stage']).'. '.$entry['error'],
-            'rolled_back'=>$entry['mode']==='trial' ? 'Пробный выпуск откачен' : $entry['stage'],
+            'rolled_back'=>$entry['stage'],
         };
         $class=match ($state) {
             'saved','onec_only'=>' registry-ui-success',
@@ -549,10 +571,12 @@ final class UpdCard
         return $entry['state']==='rolled_back' && $entry['mode']!=='sample' ? '' : self::closingLabel($entry);
     }
 
-    private static function closingVersion(array $entry): string
+    private static function closingVersion(array $entry,?string $resetStatus=null): string
     {
-        return hash('sha256',Importer::json(array_intersect_key($entry,array_flip(
-            ['mode','state','stage','date','number','error','operation','edo_reason','rollback_started']))));
+        $visible=array_intersect_key($entry,array_flip(
+            ['mode','state','stage','date','number','error','operation','edo_reason','rollback_started']));
+        if ($resetStatus!==null) $visible['reset_status']=$resetStatus;
+        return hash('sha256',Importer::json($visible));
     }
 
     private static function closingStatus(string $month,string $filter): array
@@ -569,11 +593,19 @@ final class UpdCard
         $trialAvailable=$date!==null;
         $sampleRows=UpdClosing::sampleRows($journal);
         $samplePending=false;
+        $checks=null;
         foreach ($journal as $id=>$entry) {
             $pending=$pending || UpdClosing::issuePending($entry,'batch');
             $samplePending=$samplePending || UpdClosing::issuePending($entry,'sample');
             if ($entry['mode']==='trial' && $entry['state']!=='rolled_back') $trialAvailable=false;
-            $rows[$id]=['version'=>self::closingVersion($entry),'html'=>self::closingEntry($month,$filter,$entry,$date!==null),
+            $resetStatus=null;
+            if (self::rolledBackTrial($entry)) {
+                $checks ??= UpdOnecCheck::load($db,$month);
+                $check=$checks[$id] ?? [];
+                $proof=UpdClosing::eligible($db,$invoices[$id],$check,$month);
+                $resetStatus=self::trialResetStatus($proof['reason'] ?? null,$check['matched'] ?? false);
+            }
+            $rows[$id]=['version'=>self::closingVersion($entry,$resetStatus),'html'=>self::closingEntry($month,$filter,$entry,$date!==null,$resetStatus),
                 'registry'=>self::closingRegistryEntry($entry),'selectable'=>$entry['state']==='rolled_back'];
             if (($batch['items'][$id] ?? null)!==($entry['operation'] ?? '')) continue;
             $total++;
@@ -612,7 +644,8 @@ final class UpdCard
         $fields=['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'action'=>$action,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))];
         if ($entry) $fields+=['id'=>(string)$entry['invoice_id'],'operation'=>$entry['operation']];
         foreach ($fields as $field=>$value) $form.=PremisesActsCard::hidden($field,$value);
-        $buttonClass=$action===UpdClosing::TRIAL ? 'btn-success-solid' : 'btn-secondary';
+        $buttonClass=in_array($action,[UpdClosing::TRIAL,UpdClosing::SAMPLE,UpdClosing::BATCH],true)
+            ? 'btn-success-solid' : 'btn-secondary';
         $description=$disabled && $action===UpdClosing::BATCH ? ' aria-describedby="upd-closing-batch-note"' : '';
         return $form.'<button class="btn '.$buttonClass.'" type="submit"'.($disabled ? ' disabled' : '').$description.'>'
             .View::e($label).'</button></form>';

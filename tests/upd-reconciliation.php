@@ -71,9 +71,9 @@ try {
     $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
         && str_contains($withoutArchive,'Нет данных о счёте 1С'),
         'The common discrepancies filter also includes a row without data from 1C.');
-    $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц')
-        || str_contains($withoutArchive,'data-upd-prepare-review-only hidden><a'),
-        'The discrepancies tab hides preparation when it is offered only for reviewed rows.');
+    $expect(preg_match('~<div[^>]+\bdata-upd-prepare[^>]+\shidden>~',$withoutArchive)===1
+        && !str_contains($withoutArchive,'data-upd-toolbar-with-draft'),
+        'The discrepancies tab hides the top preparation control.');
     $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'issue'];
     $missing=UpdCard::page();
     $expect(str_contains($missing,'В загруженных данных 1С связанного счёта нет')
@@ -332,7 +332,8 @@ try {
         && str_contains($scheduleHtml,'30.11.2026'),'The schedule shows the actual eligible accounts and open issues for its selected period.');
     $_GET=['month'=>$month,'flag'=>'review'];
     $html=UpdCard::page();
-    $expect(str_contains($html,'data-upd-prepare-review-only><a') && str_contains($html,'Подготовить УПД за месяц'),
+    $expect(str_contains($html,'data-upd-toolbar-with-draft')
+        && str_contains($html,'>Подготовить УПД по счетам без расхождений</a>'),
         'The no-discrepancies tab allows preparation while a separate invoice needs review.');
     $_GET['view']='prepare';
     $html=UpdCard::page();
@@ -360,13 +361,25 @@ try {
         $entry=UpdClosing::journal($db,$month)[$invoice];
         $expect($trial['next']===$invoice && $entry['basis']['amount']==='9999.97','Trial reserves only the authorized proof.');
         $entry['state']='rolled_back';
+        $entry['stage']='Пробный выпуск откачен';
         $entry['was_saved']=true;
         $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?")
             ->execute([Support::json($entry),$month.':'.$invoice]);
         $livePreview=UpdCard::page();
+        $expect(!str_contains($livePreview,'Пробный выпуск откачен') && str_contains($livePreview,'>Готов к выпуску</span>'),
+            'A rolled-back trial restores readiness and does not claim that a shortfall now matches.');
+        foreach (['Создать пробный УПД','Пробный выпуск на 5 компаний','Массовый выпуск по счетам без расхождений'] as $label) {
+            $expect(preg_match('~<button class="btn btn-success-solid"[^>]*>'.preg_quote($label,'~').'</button>~',$livePreview)===1,
+                'Each creation action uses the green button style.');
+        }
         $expect(preg_match('~<button[^>]+>Массовый выпуск по счетам без расхождений</button>~',$livePreview,$batchButton)===1
             && !str_contains($batchButton[0],' disabled'),'Successful trial evidence enables mass release.');
         foreach (['all','figures'] as $filtered) {
+            $_GET=['month'=>$month,'flag'=>$filtered];
+            $toolbar=UpdCard::page();
+            $expect(preg_match('~<div[^>]+\bdata-upd-prepare[^>]+\shidden>~',$toolbar)===1
+                && !str_contains($toolbar,'data-upd-toolbar-with-draft'),
+                'The top control stays hidden outside the reviewed tab after the scheduled date if there are issues.');
             $_GET=['month'=>$month,'view'=>'prepare','flag'=>$filtered];
             $expect(!str_contains(UpdCard::page(),'data-upd-closing-action="upd.closing-batch"'),
                 'Mass release is hidden in All with unresolved issues and in Discrepancies.');
@@ -404,6 +417,10 @@ try {
         $_GET=['month'=>$month,'view'=>'prepare'];
         $expect(str_contains(UpdCard::page(),'>Запустить массовый выпуск</button>'),
             'All shows the mass release control after the last discrepancy is resolved.');
+        $_GET=['month'=>$month];
+        $expect(str_contains(UpdCard::page(),'data-upd-toolbar-with-draft')
+            && str_contains(UpdCard::page(),'>Подготовить УПД за месяц</a>'),
+            'All shows the top preparation action once there are no discrepancies.');
         $decemberPath=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-2026-12.json';
         $decemberProfile=fopen($decemberPath,'xb');
         if (!$decemberProfile) throw new RuntimeException('An unused December closing profile is required.');
