@@ -363,8 +363,11 @@ try {
         $entry['state']='rolled_back';
         $entry['stage']='Пробный выпуск откачен';
         $entry['was_saved']=true;
-        $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?")
-            ->execute([Support::json($entry),$month.':'.$invoice]);
+        $saveTrial=$db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?");
+        $saveTrial->execute([Support::json(array_replace($entry,['mode'=>'sample'])),$month.':'.$invoice]);
+        $expect(!str_contains(UpdCard::page(),'Пробный выпуск откачен'),
+            'A rolled-back five-company probe also restores the ordinary row status.');
+        $saveTrial->execute([Support::json($entry),$month.':'.$invoice]);
         $livePreview=UpdCard::page();
         $expect(!str_contains($livePreview,'Пробный выпуск откачен') && str_contains($livePreview,'>Готов к выпуску</span>'),
             'A rolled-back trial restores readiness and does not claim that a shortfall now matches.');
