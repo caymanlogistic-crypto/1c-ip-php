@@ -241,39 +241,47 @@ try {
         'A linked receipt 3 kopecks short creates a separate payment decision, without full payment confirmation.');
     $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
     $shortForm=UpdCard::page();
-    $expect(str_contains($shortForm,'Согласовать расхождение') && str_contains($shortForm,'name="explanation"')
-        && str_contains($shortForm,'0,03') && str_contains($shortForm,'Выпустить УПД на сумму оплаты')
-        && str_contains($shortForm,'Не хватает 0,03') && str_contains($shortForm,'Подготовка УПД по этой оплате останется заблокирована.')
-        && !str_contains($shortForm,'Не выставлять УПД') && !str_contains($shortForm,'Сверка сумм'),
-        'The shortfall form shows the exact amount, required explanation, and the matching action only.');
-    $shortInput=['month'=>$month,'id'=>$invoice,'source'=>UpdAmountDecision::SHORTFALL,'token'=>$shortToken,
-        'explanation'=>'Расхождение в три копейки сверено с выпиской.','command_key'=>bin2hex(random_bytes(16))];
-    foreach ([[$manager,$shortInput,403],[$accountant,array_replace($shortInput,['explanation'=>'  ']),422],
-        [$accountant,array_replace($shortInput,['source'=>'issue']),422]] as [$session,$input,$code]) {
+    $expect(str_contains($shortForm,'form="upd-amount-decision" name="source" value="'.UpdAmountDecision::PAID_AMOUNT.'">Выпустить УПД на сумму оплаты')
+        && str_contains($shortForm,'class="btn btn-danger" form="upd-amount-decision" name="source" value="'.UpdAmountDecision::BILLED_AMOUNT.'">Выпустить УПД на сумму счёта 1С')
+        && str_contains($shortForm,'Не хватает 0,03') && str_contains($shortForm,'>Отмена</button>')
+        && !str_contains($shortForm,'Согласовать расхождение') && !str_contains($shortForm,'name="explanation"'),
+        'A partial payment presents two explicit amounts and cancellation without a comment.');
+    $fullInput=['month'=>$month,'id'=>$invoice,'source'=>UpdAmountDecision::BILLED_AMOUNT,'token'=>$shortToken,
+        'command_key'=>bin2hex(random_bytes(16))];
+    foreach ([[$manager,$fullInput,403],[$accountant,array_replace($fullInput,['source'=>UpdAmountDecision::SHORTFALL]),422],
+        [$accountant,array_replace($fullInput,['source'=>'issue']),422]] as [$session,$input,$code]) {
         $_SESSION=$session;
         try {
             Service::command(UpdAmountDecision::SAVE,$input);
             throw new LogicException('An invalid shortfall decision was accepted.');
         } catch (RuntimeException $error) {
-            $expect($error->getCode()===$code,'Shortfall must respect permissions, explanation and the matching action.');
+            $expect($error->getCode()===$code,'Shortfall must respect permissions and the two explicit choices.');
         }
     }
     $_SESSION=$accountant;
-    Service::command(UpdAmountDecision::SAVE,$shortInput);
-    Service::command(UpdAmountDecision::SAVE,$shortInput);
-    $accepted=UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true);
     $eligible=static fn(): array=>UpdClosing::eligible($db,$row()['invoice'],$compare(),$month);
-    $expect(isset($eligible()['reason']),'Approval of the shortfall alone does not admit a release.');
-    $expect($accepted['shortfall']==='0.03' && $accepted['explanation']===$shortInput['explanation']
+    $legacy=['token'=>$shortToken,'source'=>UpdAmountDecision::SHORTFALL,'shortfall'=>'0.03','explanation'=>'Историческое решение'];
+    $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('rental_upd_payment_decision',?,?,1)
+        ON DUPLICATE KEY UPDATE fact_json=?,operative=1")
+        ->execute([$contract.':'.$month,Support::json($legacy),Support::json($legacy)]);
+    $expect(isset($eligible()['reason']),'A legacy review-only decision is not a release approval.');
+    $_GET=['month'=>$month,'flag'=>'figures'];
+    $expect(preg_match('~<tr data-upd-group="figures"[^>]*(?<! hidden)>(?:(?!</tr>).)*'.preg_quote('LOCAL-UPD-'.$suffix,'~').'~s',UpdCard::page())===1,
+        'A legacy review-only decision returns to discrepancies until the amount is explicitly chosen.');
+    Service::command(UpdAmountDecision::SAVE,$fullInput);
+    Service::command(UpdAmountDecision::SAVE,$fullInput);
+    $accepted=UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true);
+    $fullBasis=$eligible();
+    $expect($accepted['amount']==='10000.00' && $accepted['shortfall']==='0.03' && $fullBasis['amount']==='10000.00'
+        && $fullBasis['received_amount']==='9999.97' && $fullBasis['lines'][0]['gross']==='10000.00' && $fullBasis['tax']==='476.19'
         && $accepted['actor_id']===(int)$accountant['user_id'] && $compare()===$shortCheck
-        && $row()['invoice']['paid']==='9999.97','Acceptance is recorded once under the actor and preserves sources and payment.');
-    $expect(str_contains(UpdCard::page(),$accepted['explanation']),'The saved explanation is visible in the decision.');
+        && $row()['invoice']['paid']==='9999.97','A full invoice choice preserves the actual payment and admits the original amounts.');
     $_GET=['month'=>$month,'flag'=>'review'];
-    $expect(preg_match('~<tr data-upd-group="resolved"[^>]*(?<! hidden)>(?:(?!</tr>).)*Расхождение по оплате согласовано~s',UpdCard::page())===1,
-        'Accepted shortfall is visible in the no-discrepancies tab.');
+    $expect(preg_match('~<tr data-upd-group="resolved"[^>]*(?<! hidden)>(?:(?!</tr>).)*Сумма счёта 1С принята для УПД~s',UpdCard::page())===1,
+        'The full invoice choice is visible in the no-discrepancies tab.');
     $db->exec('SAVEPOINT upd_shortfall_accepted');
     $db->prepare('UPDATE payment_allocations SET amount=9999.98 WHERE invoice_id=? AND payment_id=?')->execute([$invoice,$payment]);
-    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)===[],
+    $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)===[] && isset($eligible()['reason']),
         'A change in the confirmed amount sends the shortfall back to review.');
     $db->exec('ROLLBACK TO SAVEPOINT upd_shortfall_accepted');
     Service::command(UpdAmountDecision::REOPEN,['month'=>$month,'id'=>$invoice,'context'=>'amount',
@@ -281,7 +289,7 @@ try {
     $_GET=['month'=>$month,'flag'=>'figures'];
     $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)===[]
         && str_contains(UpdCard::page(),'Оплата расходится'),'Reopening restores the actual discrepancy.');
-    $paidInput=array_replace($shortInput,['source'=>UpdAmountDecision::PAID_AMOUNT,'command_key'=>bin2hex(random_bytes(16))]);
+    $paidInput=array_replace($fullInput,['source'=>UpdAmountDecision::PAID_AMOUNT,'command_key'=>bin2hex(random_bytes(16))]);
     $db->exec('SAVEPOINT paid_authority');
     $db->prepare("UPDATE external_documents SET amount=9999.98 WHERE provider=? AND source_id=?")
         ->execute([YakovlevImport::PROVIDER,'bank_in:'.$partialBank]);
@@ -316,6 +324,60 @@ try {
     $html=UpdCard::page();
     $expect(str_contains($html,'Сумма оплаты принята для УПД') && !str_contains($html,'В списке снова есть открытые расхождения.')
         && !str_contains($html,'OPEN-UPD-DIFFERENCE'),'Preparation uses the approved payment and leaves out the unresolved invoice.');
+    $expect(str_contains($html,'Дата УПД по графику — 30.11.2026.')
+        && str_contains($html,'нужно настроить выпуск в 1С и Диадоке')
+        && preg_match('~<button[^>]+ disabled[^>]*>Запустить массовый выпуск</button>~',$html)===1
+        && preg_match('~<button[^>]+ disabled[^>]*>Создать пробный УПД</button>~',$html)===1,
+        'The forecast shows why the two visible release buttons are unavailable before configuration.');
+    $profilePath=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-'.$month.'.json';
+    $profile=fopen($profilePath,'xb');
+    if (!$profile) throw new RuntimeException('An unused local monthly closing profile is required.');
+    try {
+        fwrite($profile,Support::json(['scope'=>'yakovlev-monthly-rent-draft','month'=>$month,'date'=>'2026-11-30',
+            'samples'=>[Support::uuid()=>Support::uuid()]]));
+        fclose($profile);
+        putenv('APP_STAND=ui');
+        $expect(UpdClosing::date($month)==='2026-11-30','An approved monthly profile enables the scheduled date.');
+        $livePreview=UpdCard::page();
+        $expect(preg_match('~<button[^>]+>Создать пробный УПД</button>~',$livePreview,$trialButton)===1
+            && !str_contains($trialButton[0],' disabled') && !str_contains($livePreview,'OPEN-UPD-DIFFERENCE'),
+            'The reviewed tab opens trial release on the scheduled date with an unresolved invoice outside the selection.');
+        $trial=Service::command(UpdClosing::TRIAL,['month'=>$month,'id'=>$invoice,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))]);
+        $entry=UpdClosing::journal($db,$month)[$invoice];
+        $expect($trial['next']===$invoice && $entry['basis']['amount']==='9999.97','Trial reserves only the authorized proof.');
+        $entry['state']='rolled_back';
+        $entry['was_saved']=true;
+        $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?")
+            ->execute([Support::json($entry),$month.':'.$invoice]);
+        $livePreview=UpdCard::page();
+        $expect(preg_match('~<button[^>]+>Запустить массовый выпуск</button>~',$livePreview,$batchButton)===1
+            && !str_contains($batchButton[0],' disabled'),'Successful trial evidence enables mass release.');
+        $batch=Service::command(UpdClosing::BATCH,['month'=>$month,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))]);
+        $journal=UpdClosing::journal($db,$month);
+        $expect(isset($batch['batch']) && $journal[$invoice]['mode']==='batch' && !isset($journal[$invoice+1]),
+            'Mass release reserves ready invoices while leaving unresolved ones out.');
+        $decemberPath=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-2026-12.json';
+        $decemberProfile=fopen($decemberPath,'xb');
+        if (!$decemberProfile) throw new RuntimeException('An unused December closing profile is required.');
+        $fixtureCalendar=getenv('APP_RENTAL_WORKING_CALENDAR_FILE');
+        try {
+            fwrite($decemberProfile,Support::json(['scope'=>'yakovlev-monthly-rent-draft','month'=>'2026-12','date'=>'2026-12-30',
+                'samples'=>[Support::uuid()=>Support::uuid()]]));
+            fclose($decemberProfile);
+            putenv('APP_RENTAL_WORKING_CALENDAR_FILE');
+            $availability=UpdClosing::availability('2026-12');
+            $expect($availability['planned']==='2026-12-30' && $availability['problem']===null
+                && $availability['date']===(date('Y-m-d')<'2026-12-30' ? null : '2026-12-30')
+                && UpdClosing::date($month)==='2026-11-30',
+                'December has an independent profile and never opens before 30 December.');
+        } finally {
+            putenv($fixtureCalendar===false ? 'APP_RENTAL_WORKING_CALENDAR_FILE' : 'APP_RENTAL_WORKING_CALENDAR_FILE='.$fixtureCalendar);
+            unlink($decemberPath);
+        }
+    } finally {
+        putenv('APP_STAND');
+        unlink($profilePath);
+    }
     $db->exec('ROLLBACK TO SAVEPOINT upd_shortfall');
     $archive('bank_in',$bankRef,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,

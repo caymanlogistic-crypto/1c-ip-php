@@ -24,10 +24,28 @@ final class UpdClosing
 
     public static function date(string $month): ?string
     {
+        return self::availability($month)['date'];
+    }
+
+    public static function availability(string $month): array
+    {
+        $planned=PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null;
         $settings=YakovlevSandbox::closingSettings($month);
-        if (!$settings) return null;
-        $date=PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null;
-        return $date===$settings['date'] && $date<=date('Y-m-d') ? $date : null;
+        if ($planned===null) return ['date'=>null,'planned'=>null,'problem'=>'Администратору ERP нужно установить дату выпуска по рабочему графику.'];
+        if (!$settings) return ['date'=>null,'planned'=>$planned,'problem'=>'Администратору ERP нужно настроить выпуск в 1С и Диадоке за этот месяц.'];
+        if ($planned!==$settings['date']) return ['date'=>null,'planned'=>$planned,
+            'problem'=>'Дата в настройках выпуска отличается от графика. Администратору ERP нужно их сверить.'];
+        if ($planned>date('Y-m-d')) return ['date'=>null,'planned'=>$planned,'problem'=>null];
+        return ['date'=>$planned,'planned'=>$planned,'problem'=>null];
+    }
+
+    public static function availabilityText(array $availability): string
+    {
+        $planned=$availability['planned'];
+        $message=$planned===null ? 'Дата выпуска за этот месяц пока не определена.'
+            : ($planned>date('Y-m-d') ? 'Выпуск по готовым счетам запланирован с '.Documents::dateText($planned).'.'
+                : 'Дата УПД по графику — '.Documents::dateText($planned).'.');
+        return $availability['problem']===null ? $message : $message.' '.$availability['problem'];
     }
 
     public static function journal(PDO $db,string $month): array
@@ -60,8 +78,9 @@ final class UpdClosing
     {
         if (!UpdAmountDecision::canDecide()) throw new RuntimeException('Выпуск УПД доступен бухгалтеру или администратору.',403);
         $month=UpdRegister::month($input['month'] ?? null);
-        $date=self::date($month);
-        if ($date===null) throw new RuntimeException('На сервере не подтверждена дата выпуска УПД за этот месяц.',409);
+        $availability=self::availability($month);
+        $date=$availability['date'];
+        if ($date===null) throw new RuntimeException(self::availabilityText($availability),409);
         $journal=self::journal($db,$month);
         $invoiceId=(int)($input['id'] ?? 0);
         if ($action===self::NEXT) {
@@ -198,8 +217,7 @@ final class UpdClosing
             return ['reason'=>'По этому счёту принято решение не выпускать УПД.'];
         }
         if (isset($row['original'])) return ['reason'=>'По этому счёту есть подтверждённый УПД 1С.'];
-        return UpdReleaseBasis::inspect($db,$invoice,$check,$decision,$month,
-            onPayment:($payment['source'] ?? null)===UpdAmountDecision::PAID_AMOUNT && $payment['amount']===$check['received']);
+        return UpdReleaseBasis::forDecision($db,$invoice,$check,$decision,$month,$payment);
     }
 
     private static function readable(PDO $db,string $month,int $id): bool
@@ -265,7 +283,8 @@ final class UpdClosing
                     $proof=self::eligible($db,$invoice,$check,$month);
                     if (Importer::canonicalJson($proof)!==Importer::canonicalJson($intent['basis'])) {
                         if (!isset($intent['case']) && !isset($proof['reason'])
-                            && !isset($intent['basis']['billed_amount']) && !isset($proof['billed_amount'])) {
+                            && !array_intersect_key($intent['basis'],['billed_amount'=>true,'received_amount'=>true])
+                            && !array_intersect_key($proof,['billed_amount'=>true,'received_amount'=>true])) {
                             $intent['basis']=$proof;
                             $persist($intent);
                         } else {

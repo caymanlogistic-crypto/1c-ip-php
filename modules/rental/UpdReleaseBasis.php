@@ -11,7 +11,7 @@ use RuntimeException;
 /** Basis of a closing UPD for fixed rent, taken from an exact 1C invoice original. */
 final class UpdReleaseBasis
 {
-    public static function inspect(PDO $db, array $invoice, array $check, array $decision, string $month, bool $onPayment=false): array
+    public static function inspect(PDO $db, array $invoice, array $check, array $decision, string $month, ?string $shortfallChoice=null): array
     {
         $id = (int)$invoice['id'];
         $bills = array_values(array_filter($check['bills'] ?? [], static fn(array $bill): bool => (int)$bill['invoice_id'] === $id));
@@ -22,7 +22,7 @@ final class UpdReleaseBasis
             ($check['party_type'] ?? null) !== 'company' || ($payer['party_type'] ?? null)==='person'
                 => 'Подтвердите тип арендатора по карточке 1С.',
             count($bills) !== 1 => 'Уточните связь счёта ERP с одним оригиналом 1С.',
-            default => self::comparison($check, $decision,$onPayment),
+            default => self::comparison($check, $decision,$shortfallChoice!==null),
         };
         if ($reason !== null) return compact('amount','reason');
         $payments=UpdReconciliation::payments($db,$invoice);
@@ -31,7 +31,7 @@ final class UpdReleaseBasis
         }
         try {
             $basis=self::archive($db, $invoice, $bills[0], $month);
-            if (!$onPayment) return $basis;
+            if ($shortfallChoice===null) return $basis;
             $received=$check['received'];
             if (count($check['bills'])!==1 || $payments['allocated_paid']!==$received
                 || UpdEvidence::money($invoice['amount'])!==$basis['amount']) {
@@ -45,7 +45,9 @@ final class UpdReleaseBasis
                     [$basis['ref']=>$target],$originals,date('Y-m-d'))[$basis['ref']] ?? null)!==$received) {
                 throw new DomainException('Подтвердите частичную оплату по выписке 1С.');
             }
-            return self::onPayment($basis,$received);
+            return $shortfallChoice===UpdAmountDecision::BILLED_AMOUNT
+                ? $basis+['received_amount'=>$received]
+                : self::onPayment($basis,$received);
         } catch (DomainException $error) {
             return ['amount'=>$amount, 'reason'=>$error->getMessage()];
         } catch (\InvalidArgumentException) {
@@ -53,19 +55,41 @@ final class UpdReleaseBasis
         }
     }
 
-    public static function comparison(array $check, array $decision,bool $onPayment=false): ?string
+    public static function forDecision(PDO $db,array $invoice,array $check,array $amountDecision,string $month,array $paymentDecision): array
+    {
+        $choice=UpdAmountDecision::releaseChoice($paymentDecision);
+        $basis=self::inspect($db,$invoice,$check,$amountDecision,$month,$choice);
+        if ($choice!==null && !isset($basis['reason']) && $basis['amount']!==($paymentDecision['amount'] ?? null)) {
+            return ['amount'=>$basis['amount'],'reason'=>'Сумма изменилась. Выберите сумму выпуска заново.'];
+        }
+        return $basis;
+    }
+
+    public static function assertInvoiceUnchanged(array $source,array $basis,array $invoice,string $month): void
+    {
+        $fresh=self::fromInvoice($source,$basis['ref'],$invoice,
+            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['billed_amount'] ?? $basis['amount']],$month);
+        if (isset($basis['billed_amount'])) $fresh=self::onPayment($fresh,$basis['amount']);
+        // The invoice confirms its own lines. The worker has already verified the bank allocation separately.
+        if (Importer::canonicalJson($fresh)!==Importer::canonicalJson(array_diff_key($basis,
+            ['archive_sha256'=>true,'received_amount'=>true]))) {
+            throw new RuntimeException('Счёт в 1С изменился после сверки ERP.',409);
+        }
+    }
+
+    public static function comparison(array $check, array $decision,bool $withShortfall=false): ?string
     {
         if (empty($check['all_linked']) || empty($check['bills'])) {
             return 'Свяжите все счета по договору за месяц с оригиналами 1С.';
         }
         if (!empty($check['payment_purpose_issue'])) return UpdPaymentPurpose::ISSUE;
-        if ($onPayment && UpdAmountDecision::shortfall($check)===null) {
+        if ($withShortfall && UpdAmountDecision::shortfall($check)===null) {
             return 'Подтвердите частичную оплату по выписке 1С.';
         }
-        if (!$onPayment && (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check) !== null)) {
+        if (!$withShortfall && (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check) !== null)) {
             return 'Подтвердите полную оплату по выписке 1С.';
         }
-        if (!empty($check['matched']) || ($onPayment && $check['calculated']===$check['billed'])) return null;
+        if (!empty($check['matched']) || ($withShortfall && $check['calculated']===$check['billed'])) return null;
         $billed = UpdEvidence::money($check['billed'] ?? null);
         if ($billed !== null && bccomp($billed, '0', 2) > 0
             && ($decision['source'] ?? null) === 'onec' && ($decision['amount'] ?? null) === $billed) {

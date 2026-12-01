@@ -256,26 +256,31 @@ try {
         'rollback of a 1C-only UPD never touches an unrelated Diadoc draft');
 
     $exchangeScenario='confirmed';
-    $partial=$intent;
-    unset($partial['xml_path'],$partial['xml_sha'],$partial['draft'],$partial['was_saved']);
-    $partial=array_replace($partial,['state'=>'running','sale'=>Support::uuid(),'upd'=>Support::uuid(),
-        'operation'=>Support::uuid(),'basis'=>UpdReleaseBasis::onPayment($basis,'104.97')]);
-    $expected=YakovlevClosingSale::body($partial,$partial['basis'],['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
-    $partial['case']['sale_body']=OnecMapping::json($expected);
-    $partial['case']['lines']=[array_replace($partial['basis']['lines'][0],['unit'=>'362'])];
-    $partialOnec=new YakovlevSandbox(['username'=>'fixture','password'=>'fixture'],$item,1,exchange:$onecExchange,
-        reference:['rent'=>true],closing:array_replace($scope,['sale'=>$partial['sale'],'upd'=>$partial['upd']]));
-    $partialProvider=new YakovlevClosingDocuments($partialOnec,static fn(string $month,Closure $work):mixed=>$work($api));
-    $partialProvider->issue($partial,[],$persist);
-    $rendered=base64_decode($drafts[$partial['operation']]['Entities'][0]['Content']['Data'],true);
-    $xml=simplexml_load_string($rendered,SimpleXMLElement::class,LIBXML_NONET);
-    $table=$xml->Документ->ТаблСчФакт;
-    closingCheck($partial['state']==='saved' && $documents[$partial['sale']]['СуммаДокумента']==='104.97'
-        && (string)$table->ВсегоОпл['СтТовУчНалВсего']==='104.97'
-        && (string)$table->СведТов['СтТовБезНДС']==='99.97'
-        && (string)$table->СведТов->СумНал->СумНал==='5.00',
-        'partial release uses the same payable total and VAT in 1C and in the Diadoc XML');
-    $partialProvider->rollback($partial,$persist);
+    foreach ([
+        [UpdReleaseBasis::onPayment($basis,'104.97'),'104.97','99.97'],
+        [$basis+['received_amount'=>'104.97'],'105.00','100.00'],
+    ] as [$choice,$gross,$net]) {
+        $operation=$intent;
+        unset($operation['xml_path'],$operation['xml_sha'],$operation['draft'],$operation['was_saved']);
+        $operation=array_replace($operation,['state'=>'running','sale'=>Support::uuid(),'upd'=>Support::uuid(),
+            'operation'=>Support::uuid(),'basis'=>$choice]);
+        $expected=YakovlevClosingSale::body($operation,$choice,['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
+        $operation['case']['sale_body']=OnecMapping::json($expected);
+        $operation['case']['lines']=[array_replace($choice['lines'][0],['unit'=>'362'])];
+        $operationOnec=new YakovlevSandbox(['username'=>'fixture','password'=>'fixture'],$item,1,exchange:$onecExchange,
+            reference:['rent'=>true],closing:array_replace($scope,['sale'=>$operation['sale'],'upd'=>$operation['upd']]));
+        $operationProvider=new YakovlevClosingDocuments($operationOnec,static fn(string $month,Closure $work):mixed=>$work($api));
+        $operationProvider->issue($operation,[],$persist);
+        $rendered=base64_decode($drafts[$operation['operation']]['Entities'][0]['Content']['Data'],true);
+        $xml=simplexml_load_string($rendered,SimpleXMLElement::class,LIBXML_NONET);
+        $table=$xml->Документ->ТаблСчФакт;
+        closingCheck($operation['state']==='saved' && $documents[$operation['sale']]['СуммаДокумента']===$gross
+            && (string)$table->ВсегоОпл['СтТовУчНалВсего']===$gross
+            && (string)$table->СведТов['СтТовБезНДС']===$net
+            && (string)$table->СведТов->СумНал->СумНал==='5.00',
+            'shortfall choice '.$gross.' uses the same amount and VAT in 1C and Diadoc XML');
+        $operationProvider->rollback($operation,$persist);
+    }
 } finally {
     if (is_file($journal)) unlink($journal);
 }

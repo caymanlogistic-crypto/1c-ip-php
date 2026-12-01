@@ -50,6 +50,17 @@ releaseExpect([$row['net'],$row['tax'],$row['gross']], ['100.00','5.00','105.00'
 $paidBasis=UpdReleaseBasis::onPayment($read($included,$bill),'104.97');
 releaseExpect([$paidBasis['billed_amount'],$paidBasis['amount'],$paidBasis['lines'][0]['price'],$paidBasis['tax']],
     ['105.00','104.97','104.97000000','5.00'],'paid amount preserves the source and recomputes the VAT-inclusive price');
+UpdReleaseBasis::assertInvoiceUnchanged($included,$paidBasis,$invoice,$month);
+UpdReleaseBasis::assertInvoiceUnchanged($included,$read($included,$bill)+['received_amount'=>'104.97'],$invoice,$month);
+echo "PASS fresh 1C invoice validation supports both shortfall choices.\n";
+try {
+    $changed=$included;
+    $changed['Товары'][0]['Содержание']='Аренда офиса №21 за ноябрь 2026 г.';
+    UpdReleaseBasis::assertInvoiceUnchanged($changed,$read($included,$bill)+['received_amount'=>'104.97'],$invoice,$month);
+    throw new LogicException('A changed invoice was accepted.');
+} catch (RuntimeException $error) {
+    releaseExpect($error->getCode(),409,'the full amount choice still detects changed original invoice lines');
+}
 $several=$result;
 $several['amount']='210.00';
 $several['lines'][]=$several['lines'][0];
