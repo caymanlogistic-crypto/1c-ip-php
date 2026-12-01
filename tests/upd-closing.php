@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevSandbox};
+use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
 
 function closingCheck(bool $valid,string $case): void
 {
@@ -38,7 +38,7 @@ $buyer=['name'=>'ООО «Арендатор»','inn'=>'9900007196','kpp'=>'9900
 $sellerBox=['box'=>YakovlevDiadocApi::SELLER_BOX,'edo'=>$seller['edo']];
 $buyerBox=['box'=>Support::uuid(),'edo'=>$buyer['edo'],'inn'=>$buyer['inn'],'kpp'=>$buyer['kpp']];
 $intent['case']=['sale_body'=>OnecMapping::json($expected),'buyer'=>$buyer,'boxes'=>[$sellerBox,$buyerBox],
-    'lines'=>[array_replace($basis['lines'][0],['unit'=>'362'])],
+    'lines'=>[array_replace($basis['lines'][0],['unit'=>'362','price'=>'100.00000000'])],
     'reference'=>['contract_number'=>'А-10','contract_date'=>'2025-01-01','lines'=>[['code'=>'TEST-SVC']], 'rent'=>compact('seller','buyer')]];
 
 $documents=[];
@@ -169,6 +169,15 @@ try {
         'draft uses the original rental service and document date ('.$date.' · '.$description.')');
     closingCheck((string)$xml->Документ['ДатаИнфПр']===(new DateTimeImmutable($intent['formed']))->format('d.m.Y'),
         'XML formation date is assigned at generation and preserved after retry');
+    $line=$xml->Документ->ТаблСчФакт->СведТов;
+    closingCheck((string)$line['КолТов']==='1' && (string)$line['ЦенаТов']==='100.00',
+        'monthly XML removes trailing zeroes in quantity and price');
+    $details=$intent['case'];
+    $details['lines'][0]=array_replace($details['lines'][0],['quantity'=>'2.50000000','price'=>'40.00000001']);
+    $fractional=YakovlevReferenceDocuments::closingUpd($intent,$documents[$intent['upd']],$documents[$intent['sale']],$details);
+    $fractionalLine=simplexml_load_string($fractional,SimpleXMLElement::class,LIBXML_NONET)->Документ->ТаблСчФакт->СведТов;
+    closingCheck((string)$fractionalLine['КолТов']==='2.5' && (string)$fractionalLine['ЦенаТов']==='40.00000001',
+        'monthly XML preserves significant fractional digits without rounding');
     $drafts[$intent['operation']]['DraftIsTransformedToMessageIdList']=[Support::uuid()];
     try {
         $provider->rollback($intent,$persist);

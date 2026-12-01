@@ -17,7 +17,8 @@ final class YakovlevReferenceDocuments
             throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_XML');
         }
         $xpath = new \DOMXPath($document);
-        if (!empty($run['monthly'])) $document->documentElement->setAttribute('ВерсПрог','ERP');
+        $monthly = !empty($run['monthly']);
+        if ($monthly) $document->documentElement->setAttribute('ВерсПрог','ERP');
         $title = $document->documentElement->firstElementChild;
         $title->setAttribute('ПоФактХЖ','Документ об отгрузке товаров (выполнении работ), передаче имущественных прав (документ об оказании услуг)');
         $xpath->query('./Подписант',$title)->item(0)->setAttribute('Должн','Индивидуальный предприниматель');
@@ -48,10 +49,16 @@ final class YakovlevReferenceDocuments
         $totalQuantity = '0.000';
         foreach ($run['records']['invoice']['lines'] as $i=>$line) {
             $element = $sample->cloneNode(true);
+            $quantity = $formedAt ? $line['quantity'] : bcadd($line['quantity'],'0.005',2);
+            $price = $line['price'];
+            if ($monthly) {
+                $quantity = self::decimal($quantity);
+                $price = self::decimal($price,2);
+            }
             foreach ([
                 'НомСтр'=>(string)($i+1),'НаимТов'=>$line['description'],'ОКЕИ_Тов'=>$line['unit'],
-                'НаимЕдИзм'=>self::unit($line['unit']),'КолТов'=>$formedAt ? $line['quantity'] : bcadd($line['quantity'],'0.005',2),
-                'ЦенаТов'=>$line['price'],'СтТовБезНДС'=>$line['net'],'НалСт'=>'5%',
+                'НаимЕдИзм'=>self::unit($line['unit']),'КолТов'=>$quantity,
+                'ЦенаТов'=>$price,'СтТовБезНДС'=>$line['net'],'НалСт'=>'5%',
                 'СтТовУчНал'=>bcadd($line['net'],$line['tax'],2),
             ] as $key=>$value) $element->setAttribute($key,$value);
             $xpath->query('./СумНал/СумНал',$element)->item(0)->textContent = $line['tax'];
@@ -172,6 +179,13 @@ final class YakovlevReferenceDocuments
     private static function unit(string $code): string
     {
         return ['055'=>'м2','113'=>'м3','245'=>'кВт.ч','0000'=>'Гкал','362'=>'мес','796'=>'шт'][$code];
+    }
+
+    private static function decimal(string $value,int $minDecimals=0): string
+    {
+        [$whole,$fraction] = array_pad(explode('.',$value,2),2,'');
+        $fraction = str_pad(rtrim($fraction,'0'),$minDecimals,'0');
+        return $whole.($fraction==='' ? '' : '.'.$fraction);
     }
 
     public static function closingUpd(array $intent,array $doc,array $sale,array $details): string
