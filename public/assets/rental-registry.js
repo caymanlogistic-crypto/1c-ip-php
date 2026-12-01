@@ -7,6 +7,188 @@
   let searchTimer = null;
   let savedFeedback = null;
   let closingRunning = false;
+  let startingBatch = false;
+  const exchangeChecks = new WeakMap();
+  const issuePolls = new WeakSet();
+  const backgroundActions = new Set(['upd.closing-batch','upd.closing-sample','upd.closing-sample-rollback']);
+  const exchangeLabels = {
+    pending:'Не проверен', checking:'Проверяется…', confirmed:'Подтверждён',
+    not_connected:'Нет действующего обмена', ambiguous:'Нужно сверить ящик', requisites:'Нужны ИНН и КПП',
+    unavailable:'Не удалось проверить',
+  };
+
+  function checkExchange(dialog) {
+    const container = dialog.querySelector('[data-upd-exchange-url]');
+    if (!container || exchangeChecks.has(dialog)) return;
+    const rowsByParty = new Map();
+    for (const cell of container.querySelectorAll('[data-upd-exchange-party]')) {
+      const id = cell.dataset.updExchangeParty;
+      if (cell.dataset.exchangeState && cell.dataset.exchangeState !== 'pending') continue;
+      const rows = rowsByParty.get(id) || [];
+      rows.push(cell);
+      rowsByParty.set(id, rows);
+    }
+    const ids = [...rowsByParty.keys()];
+    const batchSize = Number(container.dataset.updExchangeBatch);
+    if (!ids.length || !Number.isInteger(batchSize) || batchSize < 1) return;
+    const url = localURL(container.dataset.updExchangeUrl);
+    const check = {stopped:false, pending:null};
+    const setState = (id, status) => {
+      for (const cell of rowsByParty.get(id)) {
+        cell.dataset.exchangeState = status;
+        cell.textContent = exchangeLabels[status];
+        cell.classList.toggle('registry-ui-success', status === 'confirmed');
+        cell.classList.toggle('registry-ui-error', ['ambiguous','unavailable'].includes(status));
+      }
+    };
+    exchangeChecks.set(dialog, check);
+    check.pending = (async () => {
+      for (let offset = 0; offset < ids.length && dialog.open && dialog.isConnected && !check.stopped; offset += batchSize) {
+        const batch = ids.slice(offset, offset + batchSize);
+        url.searchParams.set('parties', batch.join(','));
+        batch.forEach(id => setState(id, 'checking'));
+        let statuses;
+        try {
+          const response = await fetch(url, {headers:{Accept:'application/json'},cache:'no-store',signal:AbortSignal.timeout(45000)});
+          if (response.status === 409) {
+            batch.forEach(id => setState(id, 'pending'));
+            break;
+          }
+          if (response.ok) statuses = (await response.json()).statuses;
+        } catch { /* The next group can still be checked. */ }
+        for (const id of batch) {
+          const status = statuses?.[id];
+          setState(id, Object.hasOwn(exchangeLabels, status) ? status : 'unavailable');
+        }
+      }
+    })().finally(() => exchangeChecks.delete(dialog));
+  }
+
+  function showBatchStatus(root, text) {
+    const status = root.querySelector('[data-upd-batch-status]');
+    if (!status || status.textContent === text) return;
+    status.hidden = !text;
+    status.textContent = text;
+  }
+
+  function sampleIds(root) {
+    const parties = new Map();
+    for (const cell of root.querySelectorAll('[data-upd-sample-id]')) {
+      if (!['confirmed','not_connected'].includes(cell.dataset.exchangeState)) continue;
+      if (cell.closest('tr').querySelector('[data-upd-issue-unavailable="1"]')) continue;
+      if (!parties.has(cell.dataset.updExchangeParty)) parties.set(cell.dataset.updExchangeParty, cell.dataset.updSampleId);
+    }
+    return [...parties.values()].slice(0,Number(root.dataset.updSampleSize));
+  }
+
+  function setActionLabel(form, label) {
+    const button = form.querySelector('button');
+    if (button.textContent.trim() === label) return;
+    button.textContent = label;
+    form.dataset.confirmLabel = label;
+    form.dataset.confirmTitle = label;
+  }
+
+  function applyIssueStatus(root, dialog, data) {
+    const active = ['starting','running'].includes(data.batch?.state);
+    if (!startingBatch || active) {
+      const batch = data.batch;
+      const count = batch ? `Обработано ${batch.processed} из ${batch.total}. Требуют проверки ${batch.errors}.` : '';
+      const task = {batch:'Массовый выпуск',sample:'Пробный выпуск на 5 компаний','sample-rollback':'Откат пробных УПД'};
+      const status = {
+        starting: 'запускается.',
+        running: 'идёт. ' + count,
+        finished: 'завершён. ' + count,
+        paused: 'приостановлен. ' + count + (batch?.notice ? ' '+batch.notice : ''),
+      };
+      showBatchStatus(root, batch ? `${task[batch.kind] || task.batch} ${status[batch.state] || ''}` : '');
+    }
+
+    for (const cell of root.querySelectorAll('[data-upd-issue-id],[data-upd-registry-issue]')) {
+      const id = cell.dataset.updIssueId || cell.dataset.updRegistryIssue;
+      const record = data.rows?.[id];
+      if (!record || cell.dataset.updIssueVersion === record.version) continue;
+      cell.dataset.updIssueVersion = record.version;
+      if (cell.hasAttribute('data-upd-issue-id')) {
+        cell.dataset.updIssueUnavailable = record.selectable ? '0' : '1';
+        cell.innerHTML = record.html;
+      } else cell.innerHTML = record.registry;
+    }
+    if (!dialog || closingRunning) return;
+    const batchForm = dialog.querySelector('[data-upd-closing-action="upd.closing-batch"]');
+    batchForm.querySelector('button').disabled = active || startingBatch || !data.batchReady;
+    setActionLabel(batchForm, data.pending ? 'Продолжить массовый выпуск' : 'Запустить массовый выпуск');
+    const trial = dialog.querySelector('#upd-closing-trial button');
+    trial.disabled = active || startingBatch || !data.trialAvailable || !dialog.querySelector('input[form="upd-closing-trial"]');
+    const sampleForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample"]');
+    const rollbackForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample-rollback"]');
+    const canSample = data.sample.pending || (!data.sample.started && sampleIds(root).length === Number(root.dataset.updSampleSize));
+    sampleForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready || !canSample;
+    setActionLabel(sampleForm, data.sample.pending ? 'Продолжить пробу на 5 компаний' : 'Пробный выпуск на 5 компаний');
+    rollbackForm.hidden = !data.sample.started;
+    rollbackForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready;
+    for (const retry of dialog.querySelectorAll('[data-upd-batch-row] button')) retry.disabled = active || startingBatch;
+    if (!active && !startingBatch) checkExchange(dialog);
+  }
+
+  async function pollIssues(root) {
+    if (issuePolls.has(root)) return;
+    issuePolls.add(root);
+    const dialog = root.closest('dialog');
+    const url = localURL(root.dataset.updIssueUrl);
+    try {
+      while (root.isConnected && (!dialog || dialog.open)) {
+        try {
+          const response = await fetch(url, {headers:{Accept:'application/json'},cache:'no-store',signal:AbortSignal.timeout(8000)});
+          if (response.status === 401 || response.status === 403 || response.redirected) return;
+          if (response.ok && root.isConnected) applyIssueStatus(root, dialog, await response.json());
+        } catch { /* Refresh the saved status after the connection returns. */ }
+        await new Promise(resolve => setTimeout(resolve, 2500));
+      }
+    } finally {
+      issuePolls.delete(root);
+    }
+  }
+
+  function observeIssues(container) {
+    for (const root of container.querySelectorAll('[data-upd-issue-url]')) void pollIssues(root);
+  }
+
+  document.addEventListener('rental:dialog-open', event => observeIssues(event.target));
+  observeIssues(document);
+
+  async function startBatch(dialog, endpoint, body) {
+    if (startingBatch) return;
+    startingBatch = true;
+    const root = dialog.querySelector('[data-upd-issue-url]');
+    const list = document.querySelector('[data-upd-list][data-upd-issue-url]');
+    const exchange = exchangeChecks.get(dialog);
+    if (exchange) exchange.stopped = true;
+    const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button:enabled')];
+    buttons.forEach(button => { button.disabled = true; });
+    const show = message => {
+      showBatchStatus(root, message);
+      if (list) showBatchStatus(list, message);
+    };
+    show('Запускается очередь УПД.');
+    if (body.get('action') === 'upd.closing-sample') body.set('sample_ids', sampleIds(root).join(','));
+    body.set('command_key', crypto.randomUUID());
+    try {
+      const response = await fetch(endpoint, {method:'POST',body,headers:{'X-Upd-Closing':'1',Accept:'application/json'},
+        signal:AbortSignal.timeout(12000),keepalive:true});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || 'Не удалось запустить массовый выпуск.');
+      show(result.message);
+    } catch (error) {
+      const message = error instanceof TypeError || error.name === 'TimeoutError' || error instanceof SyntaxError
+        ? 'Связь прервалась. ERP проверяет, запустилась ли очередь.' : error.message;
+      show(message);
+      // The POST may have committed; read the journal before the user can launch it again.
+      buttons.forEach(button => { button.disabled = true; });
+    } finally {
+      startingBatch = false;
+    }
+  }
 
   document.addEventListener('submit', async event => {
     const form = event.target.closest('form[data-upd-closing-action]');
@@ -18,22 +200,28 @@
 
     const body = new FormData(form);
     const endpoint = new URL(form.getAttribute('action'), location.href);
+    const dialog = form.closest('dialog');
+    if (backgroundActions.has(action)) {
+      await startBatch(dialog, endpoint, body);
+      return;
+    }
     const view = new URL(endpoint);
     view.search = new URLSearchParams({month: body.get('month'), flag: body.get('flag'), view: 'prepare'}).toString();
-    const dialog = form.closest('dialog');
     const progressDialog = dialog.querySelector('#upd-closing-progress');
     const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button')];
     const progressUI = window.PlanexOperationProgress;
     const progress = progressUI.open(progressDialog, event.submitter?.textContent.trim(), 'Проверяем состояние выпуска…');
+    const connectionLost = 'Связь с ERP прервалась. Откройте журнал и проверьте сохранённый статус.';
     const request = async () => {
-      const response = await fetch(endpoint, {method:'POST', body, headers:{'X-Upd-Closing':'1', Accept:progressUI.streamType}});
-      const type = response.headers.get('Content-Type') || '';
+      let response;
       let result;
-      if (type.startsWith(progressUI.streamType)) result = await progressUI.read(response, progress);
-      if (type.includes('application/json')) result = await response.json();
-      if (!result) {
-        throw new Error('Связь с ERP прервалась. Откройте журнал и проверьте сохранённый статус.');
-      }
+      try {
+        response = await fetch(endpoint, {method:'POST', body, headers:{'X-Upd-Closing':'1', Accept:progressUI.streamType}});
+        const type = response.headers.get('Content-Type') || '';
+        if (type.startsWith(progressUI.streamType)) result = await progressUI.read(response, progress);
+        if (type.includes('application/json')) result = await response.json();
+      } catch { throw new Error(connectionLost); }
+      if (!result) throw new Error(connectionLost);
       if (!response.ok || result.status >= 400) throw new Error(result.message);
       return result;
     };
@@ -41,24 +229,13 @@
     closingRunning = true;
     buttons.forEach(button => { button.disabled = true; });
     try {
-      let result = await request();
-      let conclusion = result.message;
-      let failed = Boolean(result.failed);
-      if (action === 'upd.closing-batch') {
-        body.set('action', 'upd.closing-next');
-        let count = 0;
-        let errors = 0;
-        do {
-          body.set('command_key', crypto.randomUUID());
-          result = await request();
-          if (result.processed) count++;
-          if (result.failed) errors++;
-          progress.setState(`Обработано ${count}. Требуют проверки ${errors}.`);
-        } while (result.processed && dialog.open);
-        conclusion = `Обработано ${count}. Требуют проверки ${errors}.`;
-        failed = errors > 0;
+      const exchange = exchangeChecks.get(dialog);
+      if (exchange) {
+        exchange.stopped = true;
+        await exchange.pending;
       }
-      progress.finish(conclusion, failed);
+      const result = await request();
+      progress.finish(result.message, Boolean(result.failed));
     } catch (error) {
       progress.finish(error.message, true);
     } finally {
@@ -139,6 +316,7 @@
     if (revision !== generation) return false;
     for (const root of workspace.querySelectorAll('[data-registry-id]')) window.PlanexRegistry?.unmount(root);
     workspace.replaceChildren(...replacement.childNodes);
+    observeIssues(workspace);
     const noticeProjection=doc.querySelector('#rental-notices-bootstrap');
     if(noticeProjection)window.dispatchEvent(new CustomEvent('rental:notices',{detail:JSON.parse(noticeProjection.textContent)}));
     for (const root of workspace.querySelectorAll('[data-registry-id]')) window.PlanexRegistry?.mount(root, {managedMarkup:root.hasAttribute('data-registry-managed-markup')});

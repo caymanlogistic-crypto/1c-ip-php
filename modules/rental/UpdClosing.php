@@ -12,10 +12,14 @@ final class UpdClosing
 {
     public const TRIAL='upd.closing-trial';
     public const BATCH='upd.closing-batch';
+    public const SAMPLE='upd.closing-sample';
+    public const SAMPLE_ROLLBACK='upd.closing-sample-rollback';
     public const NEXT='upd.closing-next';
     public const RETRY='upd.closing-retry';
     public const ROLLBACK='upd.closing-rollback';
-    public const ACTIONS=[self::TRIAL,self::BATCH,self::NEXT,self::RETRY,self::ROLLBACK];
+    public const BACKGROUND=[self::BATCH,self::SAMPLE,self::SAMPLE_ROLLBACK];
+    public const ACTIONS=[self::TRIAL,self::NEXT,self::RETRY,self::ROLLBACK,...self::BACKGROUND];
+    public const SAMPLE_SIZE=5;
     private const FACT='rental_upd_closing';
 
     public static function date(string $month): ?string
@@ -40,7 +44,9 @@ final class UpdClosing
 
     public static function reviewed(array $journal): bool
     {
-        foreach ($journal as $row) if ($row['mode']==='trial' && !empty($row['was_saved'])) return true;
+        foreach ($journal as $row) {
+            if (!empty($row['trial_proof']) || (in_array($row['mode'],['trial','sample'],true) && !empty($row['was_saved']))) return true;
+        }
         return false;
     }
 
@@ -53,11 +59,19 @@ final class UpdClosing
         $journal=self::journal($db,$month);
         $invoiceId=(int)($input['id'] ?? 0);
         if ($action===self::NEXT) {
+            $batch=UpdClosingBatch::current($db,$month);
+            if (PHP_SAPI!=='cli' || ($batch['state'] ?? null)!=='running' || $batch['actor']!==(int)$actor['id']
+                || ($input['batch'] ?? null)!==$batch['key']) throw new RuntimeException('Нет действующего массового выпуска.',409);
+            $unreadable=false;
             foreach ($journal as $id=>$row) {
-                if ($row['mode']==='batch' && $row['state']==='queued' && self::readable($db,$month,$id)) {
-                    return ['next'=>$id,'operation'=>$row['operation'],'message'=>'Запущена следующая строка.'];
+                if (!self::jobPending($row,$batch) || ($batch['items'][$id] ?? null)!==$row['operation']) continue;
+                if (self::readable($db,$month,$id)) {
+                    return ['next'=>$id,'operation'=>$row['operation'],'rollback'=>($batch['kind'] ?? '')==='sample-rollback',
+                        'message'=>'Запущена следующая строка.'];
                 }
+                $unreadable=true;
             }
+            if ($unreadable) throw new RuntimeException('Остались счета, к которым у автора выпуска больше нет доступа.',403);
             return ['message'=>'Обработка очереди завершилась. Проверьте статусы строк.'];
         }
         if (in_array($action,[self::RETRY,self::ROLLBACK],true)) {
@@ -69,11 +83,29 @@ final class UpdClosing
             if ($action===self::RETRY && !in_array($row['state'],['queued','error','running'],true)) {
                 throw new RuntimeException('Строка уже обработана. Обновите журнал.',409);
             }
+            if ($action===self::RETRY && in_array($row['mode'],['batch','sample'],true) && self::batchActive($db,$month)) {
+                throw new RuntimeException('Дождитесь завершения массового выпуска.',409);
+            }
             if (($input['operation'] ?? null)!==$row['operation']) throw new RuntimeException('Строка изменилась. Обновите журнал.',409);
             return ['next'=>$invoiceId,'operation'=>$row['operation'],'message'=>'Запрошена повторная проверка строки.'];
         }
 
         if (($input['confirmed'] ?? null)!=='1') throw new RuntimeException('Подтвердите выпуск документов.',422);
+        if (self::batchActive($db,$month)) {
+            throw new RuntimeException('Дождитесь завершения текущей очереди УПД.',409);
+        }
+        $sampleRows=self::sampleRows($journal);
+        $items=[];
+        if ($action===self::SAMPLE_ROLLBACK || ($action===self::SAMPLE && $sampleRows)) {
+            foreach ($sampleRows as $id=>$row) {
+                if ($action===self::SAMPLE && !self::issuePending($row,'sample')) continue;
+                if (!self::readable($db,$month,$id)) throw new RuntimeException('Один из пробных счетов недоступен.',403);
+                $items[$id]=$row['operation'];
+            }
+            if (!$items) throw new RuntimeException($action===self::SAMPLE
+                ? 'Сначала откатите предыдущий пробный выпуск на пять компаний.' : 'Пробные документы для отката не найдены.',409);
+            return UpdClosingBatch::reserve($db,$month,$actor,$items,$action===self::SAMPLE ? 'sample' : 'sample-rollback');
+        }
         if ($action===self::TRIAL) {
             foreach ($journal as $existing) {
                 if ($existing['mode']==='trial' && $existing['state']!=='rolled_back') {
@@ -81,28 +113,69 @@ final class UpdClosing
                 }
             }
             if (!$invoiceId) throw new RuntimeException('Выберите один счёт для пробного УПД.',422);
-        } elseif (!self::reviewed($journal)) {
-            throw new RuntimeException('Сначала проверьте пробный УПД в черновиках Диадока.',409);
         }
+        if ($action===self::BATCH) {
+            $readable=array_column(UpdRegister::invoices($db,$month),null,'id');
+            foreach ($journal as $id=>$row) {
+                if (isset($readable[$id]) && self::issuePending($row,'batch')) $items[$id]=$row['operation'];
+            }
+            if ($items) return UpdClosingBatch::reserve($db,$month,$actor,$items);
+            if (!self::reviewed($journal)) throw new RuntimeException('Сначала проверьте пробный УПД в черновиках Диадока.',409);
+        }
+        $selected=$action===self::SAMPLE ? self::sampleIds($input['sample_ids'] ?? null) : [];
+        $parties=[];
+        $onecParties=[];
         $invoices=UpdRegister::invoices($db,$month,$action===self::TRIAL ? $invoiceId : 0);
         $checks=UpdOnecCheck::load($db,$month);
         $count=0;
         foreach ($invoices as $invoice) {
             $id=(int)$invoice['id'];
+            if ($selected && !isset($selected[$id])) continue;
             if (isset($journal[$id]) && $journal[$id]['state']!=='rolled_back') continue;
             $proof=self::eligible($db,$invoice,$checks[$id] ?? [],$month);
             if (isset($proof['reason'])) continue;
+            if ($selected) {
+                if (isset($parties[$invoice['party_id']]) || isset($onecParties[$proof['party']])) continue;
+                $parties[$invoice['party_id']]=true;
+                $onecParties[$proof['party']]=true;
+            }
             $intent=['month'=>$month,'date'=>$date,'invoice_id'=>$id,'actor'=>(int)$actor['id'],'basis'=>$proof,
-                'mode'=>$action===self::TRIAL ? 'trial' : 'batch','state'=>'queued','sale'=>Support::uuid(),'upd'=>Support::uuid(),
+                'mode'=>match ($action) {self::TRIAL=>'trial',self::SAMPLE=>'sample',default=>'batch'},
+                'state'=>'queued','sale'=>Support::uuid(),'upd'=>Support::uuid(),
                 'operation'=>Support::uuid(),'stage'=>'preflight'];
+            if (isset($journal[$id]) && self::reviewed([$journal[$id]])) $intent['trial_proof']=true;
             self::write($db,$intent,$journal[$id] ?? null);
+            $items[$id]=$intent['operation'];
             if (++$count>=UpdRegister::MAX_DRAFTS) break;
         }
         if ($action===self::TRIAL) {
             if (!$count) throw new RuntimeException('Этот счёт пока не готов к пробному выпуску. Проверьте его статус.',409);
             return ['next'=>$invoiceId,'operation'=>$intent['operation'],'message'=>'Пробный УПД поставлен в очередь.'];
         }
-        return ['message'=>$count ? 'Документы поставлены в очередь.' : 'Новых готовых документов нет. Продолжается сохранённая очередь.'];
+        if ($selected && count($items)!==self::SAMPLE_SIZE) {
+            throw new RuntimeException('Для пробы нужны пять готовых счетов пяти разных компаний. Откройте окно выпуска заново.',409);
+        }
+        return UpdClosingBatch::reserve($db,$month,$actor,$items,$selected ? 'sample' : 'batch');
+    }
+
+    public static function sampleRows(array $journal): array
+    {
+        return array_filter($journal,static fn(array $row): bool=>$row['mode']==='sample' && $row['state']!=='rolled_back');
+    }
+
+    private static function sampleIds(mixed $raw): array
+    {
+        if (!is_string($raw) || !preg_match('/\A[1-9]\d{0,17}(?:,[1-9]\d{0,17}){'.(self::SAMPLE_SIZE-1).'}\z/D',$raw)) {
+            throw new RuntimeException('Выберите пять готовых счетов для пробы.',422);
+        }
+        $ids=array_fill_keys(explode(',',$raw),true);
+        if (count($ids)!==self::SAMPLE_SIZE) throw new RuntimeException('Выберите счета пяти разных компаний.',422);
+        return $ids;
+    }
+
+    private static function batchActive(PDO $db,string $month): bool
+    {
+        return in_array(UpdClosingBatch::state($db,$month,UpdClosingBatch::current($db,$month)),['starting','running'],true);
     }
 
     public static function eligible(PDO $db,array $invoice,array $check,string $month): array
@@ -127,13 +200,31 @@ final class UpdClosing
         return (bool)UpdRegister::invoices($db,$month,$id);
     }
 
-    public static function run(string $month,int $id,?string $operation,bool $rollback=false,?YakovlevTestProgress $progress=null): array
+    public static function issuePending(array $row,string $mode): bool
+    {
+        return $row['mode']===$mode && in_array($row['state'],['queued','running'],true) && empty($row['rollback_started']);
+    }
+
+    public static function jobPending(array $row,array $job): bool
+    {
+        $kind=$job['kind'] ?? 'batch';
+        if ($kind!=='sample-rollback') return self::issuePending($row,$kind);
+        return $row['mode']==='sample' && $row['state']!=='rolled_back'
+            && ($row['state']!=='error' || ($row['rollback_run'] ?? null)!==$job['key']);
+    }
+
+    public static function run(string $month,int $id,?string $operation,bool $rollback=false,
+        ?YakovlevTestProgress $progress=null,bool $batchStep=false,bool $willRetry=false,?string $rollbackRun=null): array
     {
         $db=DB::pdo();
-        $lock=$db->prepare('SELECT GET_LOCK(?,0)');
+        $lock=$db->prepare($batchStep ? 'SELECT GET_LOCK(?,20)' : 'SELECT GET_LOCK(?,0)');
         $lockName='rental-upd-closing:'.$month;
         $lock->execute([$lockName]);
-        if (!(int)$lock->fetchColumn()) throw new RuntimeException('Выполняется другая операция по УПД. Повторите проверку после её завершения.',409);
+        if (!(int)$lock->fetchColumn()) {
+            $message='Выполняется другая операция по УПД. Повторите проверку после её завершения.';
+            if ($batchStep) return ['message'=>$message,'processed'=>false,'retryable'=>true];
+            throw new RuntimeException($message,409);
+        }
         try {
             $actor=Auth::user();
             if (!UpdAmountDecision::canDecide() || !$actor) throw new RuntimeException('Нет доступа к выпуску УПД.',403);
@@ -141,10 +232,14 @@ final class UpdClosing
             $old=UpdEvidence::fact($db,self::FACT,$key);
             $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? null;
             if (!$invoice || !$old || ($operation!==null && $operation!==$old['operation'])) throw new RuntimeException('Запись выпуска изменилась.',409);
-            if (($rollback && $old['mode']!=='trial') || (!$rollback && in_array($old['state'],['saved','rolled_back'],true))) {
+            if (($rollback && ($old['mode']!==($rollbackRun===null ? 'trial' : 'sample') || $old['state']==='rolled_back'))
+                || (!$rollback && in_array($old['state'],['saved','onec_only','rolled_back'],true))) {
                 return ['message'=>'Строка уже обработана.'];
             }
             if (!$rollback && !empty($old['rollback_started'])) throw new RuntimeException('Сначала завершите откат пробного документа.',409);
+            if ($batchStep && !$rollback && $old['state']==='error') {
+                return ['message'=>$old['error'],'failed'=>true];
+            }
             $intent=$old;
             $stored=$old;
             $persist=static function(array $data)use($db,&$stored):void {
@@ -155,6 +250,7 @@ final class UpdClosing
                 $intent['state']='running';
                 $intent['last_actor']=(int)$actor['id'];
                 if ($rollback) $intent['rollback_started']=true;
+                if ($rollbackRun!==null) $intent['rollback_run']=$rollbackRun;
                 unset($intent['error']);
                 $persist($intent);
                 if (!$rollback) {
@@ -175,17 +271,30 @@ final class UpdClosing
                 $provider=new YakovlevClosingDocuments($client,progress:$progress);
                 if ($rollback) $provider->rollback($intent,$persist);
                 else $provider->issue($intent,$invoice,$persist);
-                return ['message'=>$rollback ? 'Пробный выпуск откачен.' : 'УПД создан и сохранён в черновиках Диадока.'];
+                return ['message'=>$rollback ? 'Пробный выпуск откачен.' : ($intent['state']==='onec_only'
+                    ? 'УПД создан в 1С. В ЭДО не отправлено. '.$intent['edo_reason']
+                    : 'УПД создан и сохранён в черновиках Диадока.')];
             } catch (\Throwable $error) {
                 $failed=$intent;
-                $failed['state']='error';
+                $retryable=$batchStep && self::temporary($error);
+                $failed['state']=$retryable && $willRetry ? 'running' : 'error';
                 $failed['error']=self::error($error);
                 $persist($failed);
-                return ['message'=>$failed['error'],'failed'=>true];
+                return ['message'=>$failed['error'],'failed'=>true,'retryable'=>$retryable];
             }
         } finally {
             $db->prepare('SELECT RELEASE_LOCK(?)')->execute([$lockName]);
         }
+    }
+
+    private static function temporary(\Throwable $error): bool
+    {
+        if ($error instanceof YakovlevOnecHttpError || $error instanceof YakovlevDiadocHttpError) {
+            $status=$error instanceof YakovlevOnecHttpError ? (int)$error->details['http'] : $error->getCode();
+            return in_array($status,[408,429,502,503,504],true);
+        }
+        return str_starts_with($error->getMessage(),'ONEC_SANDBOX_NETWORK_')
+            || in_array($error->getMessage(),['DIADOC_LOCAL_BUSY','DIADOC_LOCAL_NETWORK','DIADOC_LOCAL_RECEIPT'],true);
     }
 
     public static function error(\Throwable $error): string
@@ -214,7 +323,7 @@ final class UpdClosing
             $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
                 ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([self::FACT,$key,$json,$json]);
             $summary=static fn(array $row): array=>array_intersect_key($row,array_flip(['month','invoice_id','actor','last_actor','mode',
-                'state','sale','upd','operation','stage','number','error','draft','rollback_started']));
+                'state','sale','upd','operation','stage','number','error','draft','edo_reason','rollback_started']));
             Audit::record('upd.closing','invoice',$intent['invoice_id'],$prior ? $summary($prior) : null,$summary($intent));
         });
     }

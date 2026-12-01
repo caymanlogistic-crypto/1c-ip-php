@@ -87,6 +87,7 @@
       activeRental=saved.dialog;
       lastFocus=saved.lastFocus;
       activeRental.showModal();
+      activeRental.dispatchEvent(new CustomEvent('rental:dialog-open',{bubbles:true}));
       const body=activeRental.querySelector('.modal-body');
       if(body)body.scrollTop=saved.scroll;
       saved.opener?.isConnected&&saved.opener.focus({
@@ -136,6 +137,7 @@
       closeRental(dialog);
     });
     dialog.showModal();
+    dialog.dispatchEvent(new CustomEvent('rental:dialog-open',{bubbles:true}));
     showRentalNotices(dialog);
     window.PlanexInterfaceDesign?.mount(dialog);
     window.RentalPickers?.enhance(dialog);

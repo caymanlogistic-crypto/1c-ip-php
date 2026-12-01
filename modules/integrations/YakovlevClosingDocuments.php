@@ -11,6 +11,8 @@ use RuntimeException;
 /** Operates only on the two new 1C references allocated to the release intent. */
 final class YakovlevClosingDocuments
 {
+    public const NO_EXCHANGE='В Диадоке нет действующего обмена с контрагентом по ИНН и КПП.';
+
     public function __construct(
         private readonly YakovlevSandbox $onec,
         private readonly ?Closure $diadoc=null,
@@ -67,6 +69,12 @@ final class YakovlevClosingDocuments
         if (!$record || !$record['Posted']) throw new RuntimeException('1С не подтвердила проведение счёта-фактуры.',409);
 
         $intent['number']=$record['Number'];
+        if (!empty($case['without_edo'])) {
+            $intent['state']='onec_only';
+            $intent['edo_reason']=self::NO_EXCHANGE;
+            self::stage($intent,$persist,'УПД проведён в 1С');
+            return;
+        }
         if (!isset($intent['xml_path'])) {
             $intent['formed']=(new \DateTimeImmutable())->format(DATE_ATOM);
             $xml=YakovlevReferenceDocuments::closingUpd($intent,$record,$sale,$case);
@@ -149,12 +157,16 @@ final class YakovlevClosingDocuments
             throw new RuntimeException('В договоре 1С требуется подтвердить номер и дату.',409);
         }
         $buyer=$this->buyer($basis['party'],(int)$invoice['party_id']);
-        $boxes=$this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api):array=>
-            $api->closingBoxes($buyer['inn'],$buyer['kpp'],$intent['month']));
-        [$sellerBox,$buyerBox]=$boxes;
+        $exchange=$this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api):array=>
+            $api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month']));
+        if ($exchange['status']==='ambiguous') {
+            throw new RuntimeException('Диадок не подтвердил один действующий ящик арендатора. Проверьте обмен в Диадоке.',409);
+        }
+        $sellerBox=$exchange['seller'];
+        $buyerBox=$exchange['buyer'];
         $seller=$this->onec->reference['rent']['seller'] ?? [];
         if (!$seller || ($seller['edo'] ?? null)!==$sellerBox['edo']) throw new RuntimeException('Реквизиты продавца расходятся с ящиком Диадока.',409);
-        $buyer['edo']=$buyerBox['edo'];
+        if ($buyerBox) $buyer['edo']=$buyerBox['edo'];
         $samples=[];
         $items=[];
         $lines=[];
@@ -178,7 +190,8 @@ final class YakovlevClosingDocuments
         }
         $saleBody=OnecMapping::json(YakovlevClosingSale::body($intent,$basis,$source,$samples));
         $reference=['contract_number'=>$contractNumber,'contract_date'=>$contractDate,'lines'=>$xmlLines,'rent'=>compact('seller','buyer')];
-        return ['sale_body'=>$saleBody,'buyer'=>$buyer,'boxes'=>$boxes,'reference'=>$reference,'lines'=>$lines];
+        return ['sale_body'=>$saleBody,'buyer'=>$buyer,'boxes'=>$buyerBox ? [$sellerBox,$buyerBox] : null,
+            'without_edo'=>$exchange['status']==='not_connected','reference'=>$reference,'lines'=>$lines];
     }
 
     private function buyer(string $ref,int $partyId): array
