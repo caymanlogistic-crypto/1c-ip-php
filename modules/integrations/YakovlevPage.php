@@ -31,6 +31,9 @@ final class YakovlevPage
                     'pending' => 'Этот запуск уже зарегистрирован. Проверьте журнал загрузок.',
                     default => 'Этот запуск завершился ошибкой. Подробности в журнале загрузок.',
                 };
+                if ($result['status']==='success' && isset($result['coverage']['party_requisites'])) {
+                    $_SESSION['yakovlev_notice'] .= ' '.self::partySummary($result['coverage']['party_requisites']).'.';
+                }
             } catch (\Throwable $error) {
                 $_SESSION['yakovlev_notice'] = match($error->getMessage()) {
                     'IMPORT_BUSY' => 'Загрузка уже выполняется.',
@@ -80,7 +83,7 @@ final class YakovlevPage
                 $html .= '<div class="field"><label class="field-label" for="'.$id.'">'.$label.'</label><input class="field-input" id="'.$id.'" type="date" name="'.$key.'" min="'.$first.'" max="'.$end.'" value="'.$value.'" required></div>';
             }
         } else {
-            $html .= '<p class="registry-ui-modal-text">Будет загружен справочник контрагентов из 1С.</p>';
+            $html .= '<p class="registry-ui-modal-text">ERP загрузит справочник 1С и дополнит пустые КПП и адреса в связанных карточках организаций. Расхождения будут отмечены в журнале загрузок.</p>';
         }
         return $html.'</div><div class="modal-foot"><div class="modal-foot-actions">'
             .'<button type="button" class="btn btn-secondary" data-dialog-close>Отмена</button>'
@@ -101,8 +104,13 @@ final class YakovlevPage
             if ($tab === 'bank') $where .= " AND account_id IN ('bank_in','bank_out')";
             else { $where .= ' AND account_id=?'; $args[] = $tab; }
             if ($search !== '') {
-                $where .= ' AND (number LIKE ? OR title LIKE ?)';
+                $where .= ' AND (number LIKE ? OR title LIKE ?';
                 array_push($args,'%'.$search.'%','%'.$search.'%');
+                if ($parties && preg_match('/^\d{9}$/D',$search)) {
+                    $where .= ' OR EXISTS (SELECT 1 FROM external_document_details x WHERE x.document_id=external_documents.id AND x.search_text LIKE ?)';
+                    $args[]='%→ КПП '.$search.'%';
+                }
+                $where .= ')';
             }
         }
         $table = $history?'integration_runs':'external_documents';
@@ -111,6 +119,7 @@ final class YakovlevPage
         $count = (int)$query->fetchColumn();
         $order = $history?'created_at DESC,id':($parties?'title,id':'document_date DESC,number DESC,id');
         $columns = $history?'id,operation,status,result_code,created_at,finished_at,coverage_json':'id,number,title,document_date,amount,status';
+        if ($parties) $columns .= ',raw_path,raw_sha256';
         $query = $db->prepare("SELECT $columns FROM $table WHERE $where ORDER BY $order LIMIT 50 OFFSET $offset");
         $query->execute($args);
         $rows = $query->fetchAll(\PDO::FETCH_ASSOC);
@@ -124,11 +133,12 @@ final class YakovlevPage
             .'<table class="table registry-ui-table registry-ui-data registry-ui-data--columns" data-column-profile="'.$profile.'" data-column-spec="'.$e(Support::json($spec)).'"><thead><tr>';
         foreach ($labels as $label) $html .= '<th scope="col">'.$e($label).'</th>';
         $html .= '</tr></thead><tbody id="records-body" data-onec-next="'.$e($next).'">';
+        $store = $parties ? Config::store() : null;
         foreach ($rows as $row) {
             if ($history) {
                 $values = self::journalValues($row);
             } else {
-                $values = $parties?[$row['title'],$row['number']?:'—',$row['status']]
+                $values = $parties?self::partyValues($store,$row)
                     :[date('d.m.Y',strtotime($row['document_date'])),$row['number'],$row['title'],RegistryView::money($row['amount']),$row['status']];
             }
             $url = '?tab='.$tab.'&document='.$row['id'];
@@ -143,15 +153,27 @@ final class YakovlevPage
         return $html.'</tbody></table></div></section><div id="onec-load-feedback" aria-live="polite"></div>';
     }
 
+    private static function partyValues(PrivateStore $store,array $row): array
+    {
+        $record=[];
+        try {
+            $record=Support::decode($store->read($row['raw_path'],$row['raw_sha256']))['fields']['record'] ?? [];
+        } catch (\RuntimeException $error) {
+            if (!in_array($error->getMessage(),['PRIVATE_FILE_MISSING','PRIVATE_FILE_CORRUPT'],true)) throw $error;
+        }
+        return [trim((string)($record['НаименованиеПолное'] ?? '')) ?: $row['title'], $row['number'] ?: '—',
+            trim((string)($record['КПП'] ?? '')) ?: '—', $row['status']];
+    }
+
     private static function columns(string $tab): array
     {
         $definitions = match($tab) {
             'history' => [
                 ['Запуск','text','long'],['Завершение','text','long'],['Раздел','text','long'],
                 ['Период','text','long'],['Результат','text','long'],['Получено из 1С','text','long'],
-                ['Изменения','text','flex'],
+                ['Изменения в архиве','text','flex'],['Карточки ERP','text','long'],
             ],
-            'parties' => [['Контрагент','text','flex'],['ИНН','identifier','code'],['Статус','text','long']],
+            'parties' => [['Контрагент','text','flex'],['ИНН','identifier','code'],['КПП из 1С','identifier','code'],['Статус','text','long']],
             default => [['Дата','date','short'],['Номер','identifier','code'],['Документ','text','flex'],
                 ['Сумма','money','short'],['Статус','text','long']],
         };
@@ -194,8 +216,14 @@ final class YakovlevPage
         $summary = $stats===null?'—':'Новых '.$stats['new'].' · Изменено '.$stats['changed'].' · Без изменений '.$stats['unchanged'];
         if (($stats['missing']??0)>0) $summary .= ' · Исчезло '.$stats['missing'];
         if (($stats['returned']??0)>0) $summary .= ' · Вернулось '.$stats['returned'];
+        $requisites = isset($coverage['party_requisites']) ? self::partySummary($coverage['party_requisites']) : '—';
         $sectionLabel = YakovlevImport::TABS[$section]??'—';
         if (($scope['trigger']??null)==='hourly') $sectionLabel .= ' · По расписанию';
-        return [$start,$finish,$sectionLabel,$period,$status,implode(' · ',$downloaded)?:'—',$summary];
+        return [$start,$finish,$sectionLabel,$period,$status,implode(' · ',$downloaded)?:'—',$summary,$requisites];
+    }
+
+    private static function partySummary(array $summary): string
+    {
+        return 'Дополнено '.$summary['updated'].' · Требуют сверки '.$summary['review'];
     }
 }

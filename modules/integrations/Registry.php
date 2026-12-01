@@ -101,6 +101,9 @@ final class Registry
                 Details::save($this->db,$id,$d['raw']);$this->db->prepare('INSERT INTO external_document_versions(document_id,version,raw_sha256,raw_path,batch_id) VALUES(?,?,?,?,?)')->execute([$id,$version,$d['hash'],$path,$batch]);
             }
             if($mirror)$changes['missing']=$this->markMissingParties($docs);
+            if($pendingRun!==null && $actor>0 && $scope['kind']==='yakovlev-parties' && ($scope['party_requisites']??false)===true){
+                $coverage['party_requisites']=YakovlevPartyRequisites::apply($this->db,$docs,$context['party_address_kinds'],$batch,$actor);
+            }
             if($pendingRun!==null){
                 $coverage['changes']=$changes;
                 $this->db->prepare("UPDATE integration_runs SET status='success',result_code='IMPORTED',coverage_json=?,finished_at=NOW(6) WHERE id=?")->execute([Support::json($coverage+['original_path'=>$originalPath]),$batch]);
