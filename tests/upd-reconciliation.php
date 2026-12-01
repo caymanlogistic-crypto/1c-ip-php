@@ -4,8 +4,8 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
-use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
+use Modules\Integrations\{Config,OnecMapping,Support,YakovlevImport};
+use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdClosing,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -71,8 +71,9 @@ try {
     $expect(str_contains($withoutArchive,'&amp;id='.$invoice.'&amp;flag=figures')
         && str_contains($withoutArchive,'Нет данных о счёте 1С'),
         'The common discrepancies filter also includes a row without data from 1C.');
-    $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц'),
-        'Open discrepancies hide the draft action.');
+    $expect(!str_contains($withoutArchive,'Подготовить УПД за месяц')
+        || str_contains($withoutArchive,'data-upd-prepare-review-only hidden><a'),
+        'The discrepancies tab hides preparation when it is offered only for reviewed rows.');
     $db->exec('SAVEPOINT upd_revoked');
     $revokedInvoice=$invoice+1;
     $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
@@ -165,18 +166,21 @@ try {
     $mapping=hash('sha256',$suffix);
     $binding->execute(['Catalog_ДоговорыКонтрагентов',$contractRef,'contract',$contract,'rental_contract',$mapping]);
     $binding->execute(['Document_СчетНаОплатуПокупателю',$invoiceRef,'invoice',$invoice,'invoice_control',$mapping]);
-    $archive=static function(string $kind,string $ref,string $date,array $record) use ($db,$suffix,&$fixtureBlobs): void {
+    $archive=static function(string $kind,string $ref,string $date,array $record,string $amount='10000.00') use ($db,$suffix,&$fixtureBlobs): void {
         $raw=Support::json(['fields'=>['record'=>['Ref_Key'=>$ref]+$record]]);
         $path=Config::store()->put('records',$raw);
         $fixtureBlobs[]=$path;
         $db->prepare("INSERT INTO external_documents(id,provider,source_id,account_id,document_date,number,title,amount,status,raw_sha256,raw_path,batch_id)
-            VALUES(?,?,?,?,?,?,?,10000,'Проведён',?,?,?)")
+            VALUES(?,?,?,?,?,?,?,?,'Проведён',?,?,?)")
             ->execute([Support::uuid(),YakovlevImport::PROVIDER,$kind.':'.$ref,$kind,$date,'LOCAL-UPD-'.$suffix,
-                'Локальная сверка УПД',hash('sha256',$raw),$path,Support::uuid()]);
+                'Локальная сверка УПД',$amount,hash('sha256',$raw),$path,Support::uuid()]);
     };
     $archive('invoices',$invoiceRef,'2026-11-20',[
+        'Number'=>'LOCAL-UPD-'.$suffix,'Date'=>'2026-11-20T00:00:00','Posted'=>true,'DeletionMark'=>false,
+        'Организация_Key'=>OnecMapping::ORGANIZATION,'СуммаДокумента'=>'10000.00',
         'Контрагент_Key'=>$partyRef,'ДоговорКонтрагента_Key'=>$contractRef,'ВалютаДокумента_Key'=>$currency,
-        'СуммаВключаетНДС'=>true,'Услуги'=>[['Содержание'=>'Аренда офиса за ноябрь 2026 г.','Сумма'=>'10000.00']],
+        'СуммаВключаетНДС'=>true,'Услуги'=>[['Содержание'=>'Аренда офиса за ноябрь 2026 г.','Сумма'=>'10000.00',
+            'Количество'=>'1','Цена'=>'10000.00','СтавкаНДС'=>'НДС5','СуммаНДС'=>'476.19','Номенклатура'=>Support::uuid()]],
     ]);
     $compare=static fn(): array=>UpdOnecCheck::load($db,$month)[$invoice];
     $decide=static fn(string $source,string $token,string $commandKey): array=>Service::command(UpdAmountDecision::SAVE,[
@@ -205,13 +209,14 @@ try {
         'Decision to issue closes the question without creating or sending a UPD.');
     $db->prepare('UPDATE contract_terms SET amount=10000 WHERE contract_id=?')->execute([$contract]);
     $db->exec('SAVEPOINT upd_shortfall');
+    $archive('parties',$partyRef,'1000-01-01',['ЮридическоеФизическоеЛицо'=>'ЮридическоеЛицо','DeletionMark'=>false]);
     $partialBank=Support::uuid();
     $archive('bank_in',$partialBank,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
         'Контрагент_Key'=>$partyRef,'ВалютаДокумента_Key'=>$currency,
         'РасшифровкаПлатежа'=>[['LineNumber'=>1,'СчетНаОплату_Key'=>$invoiceRef,'СуммаПлатежа'=>'9999.97',
             'СуммаВозврата'=>'0.00','СуммаВзаиморасчетов'=>'9999.97']],
-    ]);
+    ],'9999.97');
     $db->prepare('UPDATE payments SET source_json=?,amount=9999.97 WHERE id=?')->execute([Support::json(['bank_external_id'=>$partialBank]),$payment]);
     $db->prepare('UPDATE payment_allocations SET amount=9999.97 WHERE invoice_id=? AND payment_id=?')->execute([$invoice,$payment]);
     $db->prepare('UPDATE invoices SET paid=9999.97 WHERE id=?')->execute([$invoice]);
@@ -222,7 +227,8 @@ try {
     $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
     $shortForm=UpdCard::page();
     $expect(str_contains($shortForm,'Согласовать расхождение') && str_contains($shortForm,'name="explanation"')
-        && str_contains($shortForm,'0,03') && !str_contains($shortForm,'Не выставлять УПД'),
+        && str_contains($shortForm,'0,03') && str_contains($shortForm,'Выпустить УПД на сумму оплаты')
+        && !str_contains($shortForm,'Не выставлять УПД'),
         'The shortfall form shows the exact amount, required explanation, and the matching action only.');
     $shortInput=['month'=>$month,'id'=>$invoice,'source'=>UpdAmountDecision::SHORTFALL,'token'=>$shortToken,
         'explanation'=>'Расхождение в три копейки сверено с выпиской.','command_key'=>bin2hex(random_bytes(16))];
@@ -240,6 +246,8 @@ try {
     Service::command(UpdAmountDecision::SAVE,$shortInput);
     Service::command(UpdAmountDecision::SAVE,$shortInput);
     $accepted=UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true);
+    $eligible=static fn(): array=>UpdClosing::eligible($db,$row()['invoice'],$compare(),$month);
+    $expect(isset($eligible()['reason']),'Approval of the shortfall alone does not admit a release.');
     $expect($accepted['shortfall']==='0.03' && $accepted['explanation']===$shortInput['explanation']
         && $accepted['actor_id']===(int)$accountant['user_id'] && $compare()===$shortCheck
         && $row()['invoice']['paid']==='9999.97','Acceptance is recorded once under the actor and preserves sources and payment.');
@@ -257,6 +265,41 @@ try {
     $_GET=['month'=>$month,'flag'=>'figures'];
     $expect(UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true)===[]
         && str_contains(UpdCard::page(),'Оплата расходится'),'Reopening restores the actual discrepancy.');
+    $paidInput=array_replace($shortInput,['source'=>UpdAmountDecision::PAID_AMOUNT,'command_key'=>bin2hex(random_bytes(16))]);
+    $db->exec('SAVEPOINT paid_authority');
+    $db->prepare("UPDATE external_documents SET amount=9999.98 WHERE provider=? AND source_id=?")
+        ->execute([YakovlevImport::PROVIDER,'bank_in:'.$partialBank]);
+    try {
+        Service::command(UpdAmountDecision::SAVE,$paidInput);
+        throw new LogicException('An unconfirmed payment was accepted.');
+    } catch (RuntimeException $error) {
+        $expect($error->getCode()===409,'A conflicting bank receipt blocks the new choice.');
+    }
+    $db->exec('ROLLBACK TO SAVEPOINT paid_authority');
+    Service::command(UpdAmountDecision::SAVE,$paidInput);
+    Service::command(UpdAmountDecision::SAVE,$paidInput);
+    $paidDecision=UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true);
+    $basis=$eligible();
+    $expect($paidDecision['amount']==='9999.97' && $paidDecision['shortfall']==='0.03'
+        && $basis['amount']==='9999.97' && $basis['billed_amount']==='10000.00'
+        && $basis['lines'][0]['gross']==='9999.97' && $basis['tax']==='476.19'
+        && $row()['invoice']['amount']==='10000.00' && $row()['invoice']['paid']==='9999.97',
+        'The explicit paid decision admits the exact journal amount and preserves the invoice debt.');
+    $expect(isset(UpdClosing::eligible($db,$row()['invoice'],array_replace($compare(),['party_type'=>'person']),$month)['reason']),
+        'Physical persons stay out of closing even after a payment decision.');
+    $expect(isset(UpdClosing::eligible($db,array_replace($row()['invoice'],['payer_snapshot'=>'{"party_type":"person"}']),
+        $compare(),$month)['reason']),'A conflicting personal payer snapshot also blocks closing.');
+    $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
+        VALUES(?,'OPEN-UPD-DIFFERENCE',?,'Аренда',?,3000,0,'2026-11-20','2026-11-30','active',0,'{}')")
+        ->execute([$invoice+1,$contract,$month]);
+    $_GET=['month'=>$month,'flag'=>'review'];
+    $html=UpdCard::page();
+    $expect(str_contains($html,'data-upd-prepare-review-only><a') && str_contains($html,'Подготовить УПД за месяц'),
+        'The no-discrepancies tab allows preparation while a separate invoice needs review.');
+    $_GET['view']='prepare';
+    $html=UpdCard::page();
+    $expect(str_contains($html,'Сумма оплаты принята для УПД') && !str_contains($html,'В списке снова есть открытые расхождения.')
+        && !str_contains($html,'OPEN-UPD-DIFFERENCE'),'Preparation uses the approved payment and leaves out the unresolved invoice.');
     $db->exec('ROLLBACK TO SAVEPOINT upd_shortfall');
     $archive('bank_in',$bankRef,'2026-11-21',[
         'Posted'=>true,'DeletionMark'=>false,'ВидОперации'=>'ОплатаПокупателя','Организация_Key'=>YakovlevImport::ORGANIZATION,
@@ -323,7 +366,7 @@ try {
         'A matched invoice for a verified physical person is excluded even without an ERP payer type.');
     $_GET=['month'=>$month,'flag'=>'review'];
     $page=UpdCard::page();
-    $expect(str_contains($page,'Суммы совпали</span><div class="registry-ui-reason">'.UpdRegister::PERSON_NOTICE),
+    $expect(str_contains($page,'Суммы совпали</span><div class="registry-ui-reason"><span class="registry-ui-status registry-ui-error">'.UpdRegister::PERSON_NOTICE),
         'The payer restriction follows the amount status on a separate line.');
     $_GET=[];
     try {

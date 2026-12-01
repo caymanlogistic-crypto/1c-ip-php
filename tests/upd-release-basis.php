@@ -47,6 +47,16 @@ $included = array_replace($record, ['СуммаВключаетНДС'=>true, '�
 ]]);
 $row = $read($included, $bill)['lines'][0];
 releaseExpect([$row['net'],$row['tax'],$row['gross']], ['100.00','5.00','105.00'], 'VAT already included in the invoice total');
+$paidBasis=UpdReleaseBasis::onPayment($read($included,$bill),'104.97');
+releaseExpect([$paidBasis['billed_amount'],$paidBasis['amount'],$paidBasis['lines'][0]['price'],$paidBasis['tax']],
+    ['105.00','104.97','104.97000000','5.00'],'paid amount preserves the source and recomputes the VAT-inclusive price');
+$several=$result;
+$several['amount']='210.00';
+$several['lines'][]=$several['lines'][0];
+$distributed=UpdReleaseBasis::onPayment($several,'209.97');
+releaseExpect([array_column($distributed['lines'],'gross'),$distributed['amount']], [['104.99','104.98'],'209.97'],
+    'proportional lines sum to the exact paid amount after cent rounding');
+releaseReject(fn()=>UpdReleaseBasis::onPayment($result,'105.01'),'paid amount cannot exceed the billed amount');
 $decimalLine = Support::decode('{"Сумма":100.03,"СуммаНДС":5.00}');
 releaseExpect($decimalLine, ['Сумма'=>'100.03','СуммаНДС'=>'5.00'], 'source decimals keep exact precision');
 releaseReject(fn()=> $read(array_replace($record, ['Posted'=>false]), $bill), 'unposted originals are rejected');

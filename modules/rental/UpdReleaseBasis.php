@@ -11,23 +11,41 @@ use RuntimeException;
 /** Basis of a closing UPD for fixed rent, taken from an exact 1C invoice original. */
 final class UpdReleaseBasis
 {
-    public static function inspect(PDO $db, array $invoice, array $check, array $decision, string $month): array
+    public static function inspect(PDO $db, array $invoice, array $check, array $decision, string $month, bool $onPayment=false): array
     {
         $id = (int)$invoice['id'];
         $bills = array_values(array_filter($check['bills'] ?? [], static fn(array $bill): bool => (int)$bill['invoice_id'] === $id));
         $amount = count($bills) === 1 ? UpdEvidence::money($bills[0]['amount']) : null;
+        $payer=Importer::decodeExact(($invoice['payer_snapshot'] ?? null) ?: '{}');
         $reason = match (true) {
             $invoice['status'] !== 'active' => 'Уточните, действует ли этот счёт.',
-            ($check['party_type'] ?? null) !== 'company' => 'Подтвердите тип арендатора по карточке 1С.',
+            ($check['party_type'] ?? null) !== 'company' || ($payer['party_type'] ?? null)==='person'
+                => 'Подтвердите тип арендатора по карточке 1С.',
             count($bills) !== 1 => 'Уточните связь счёта ERP с одним оригиналом 1С.',
-            default => self::comparison($check, $decision),
+            default => self::comparison($check, $decision,$onPayment),
         };
         if ($reason !== null) return compact('amount','reason');
-        if (isset(UpdReconciliation::payments($db, $invoice)['payment_question'])) {
+        $payments=UpdReconciliation::payments($db,$invoice);
+        if (isset($payments['payment_question'])) {
             return ['amount'=>$amount, 'reason'=>'Сверьте распределение банковских поступлений по счёту ERP.'];
         }
         try {
-            return self::archive($db, $invoice, $bills[0], $month);
+            $basis=self::archive($db, $invoice, $bills[0], $month);
+            if (!$onPayment) return $basis;
+            $received=$check['received'];
+            if (count($check['bills'])!==1 || $payments['allocated_paid']!==$received
+                || UpdEvidence::money($invoice['amount'])!==$basis['amount']) {
+                throw new DomainException('Уточните оплату по одному счёту за этот месяц.');
+            }
+            $store=Config::store();
+            $originals=array_column((new MonthlyInvoiceArchive($db,$store))->rows(),null,'reference');
+            $target=$originals[$basis['ref']] ?? null;
+            if (!$target || array_keys($target['periods'] ?? [])!==[$month]
+                || ((new MonthlyBankEvidence($db,$store))->settled(
+                    [$basis['ref']=>$target],$originals,date('Y-m-d'))[$basis['ref']] ?? null)!==$received) {
+                throw new DomainException('Подтвердите частичную оплату по выписке 1С.');
+            }
+            return self::onPayment($basis,$received);
         } catch (DomainException $error) {
             return ['amount'=>$amount, 'reason'=>$error->getMessage()];
         } catch (\InvalidArgumentException) {
@@ -35,21 +53,56 @@ final class UpdReleaseBasis
         }
     }
 
-    public static function comparison(array $check, array $decision): ?string
+    public static function comparison(array $check, array $decision,bool $onPayment=false): ?string
     {
         if (empty($check['all_linked']) || empty($check['bills'])) {
             return 'Свяжите все счета по договору за месяц с оригиналами 1С.';
         }
-        if (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check) !== null) {
+        if ($onPayment && UpdAmountDecision::shortfall($check)===null) {
+            return 'Подтвердите частичную оплату по выписке 1С.';
+        }
+        if (!$onPayment && (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check) !== null)) {
             return 'Подтвердите полную оплату по выписке 1С.';
         }
-        if (!empty($check['matched'])) return null;
+        if (!empty($check['matched']) || ($onPayment && $check['calculated']===$check['billed'])) return null;
         $billed = UpdEvidence::money($check['billed'] ?? null);
         if ($billed !== null && bccomp($billed, '0', 2) > 0
             && ($decision['source'] ?? null) === 'onec' && ($decision['amount'] ?? null) === $billed) {
             return null;
         }
         return 'Согласуйте сумму выпуска со строками выставленных счетов 1С.';
+    }
+
+    public static function onPayment(array $basis,string $amount): array
+    {
+        $original=$basis['amount'];
+        if (bccomp($amount,'0',2)<=0 || bccomp($amount,$original,2)>=0) {
+            throw new DomainException('Сумма оплаты должна быть больше нуля и меньше суммы счёта.');
+        }
+        $referenceTotal='0.00';
+        $releasedTotal='0.00';
+        $taxTotal='0.00';
+        foreach ($basis['lines'] as &$line) {
+            $referenceTotal=bcadd($referenceTotal,$line['gross'],2);
+            $boundary=bcadd(bcdiv(bcmul($referenceTotal,$amount,4),$original,8),'0.005',2);
+            $gross=bcsub($boundary,$releasedTotal,2);
+            $tax=bcadd(bcdiv(bcmul($gross,'5',2),'105',8),'0.005',2);
+            $net=bcsub($gross,$tax,2);
+            if (bccomp($net,'0',2)<=0) throw new DomainException('Уточните разбивку оплаты по строкам счёта.');
+            $priceBase=$basis['includesTax'] ? $gross : $net;
+            $price=bcadd(bcdiv($priceBase,$line['quantity'],9),'0.000000005',8);
+            if (bcadd(bcmul($price,$line['quantity'],8),'0.005',2)!==$priceBase) {
+                throw new DomainException('Сверьте количество и цену строки для выпуска на сумму оплаты.');
+            }
+            $line=array_replace($line,compact('gross','tax','net','price'));
+            $releasedTotal=$boundary;
+            $taxTotal=bcadd($taxTotal,$tax,2);
+        }
+        unset($line);
+        if ($referenceTotal!==$original || $releasedTotal!==$amount) {
+            throw new DomainException('Суммы строк счёта расходятся с итогом УПД.');
+        }
+        return array_replace($basis,['billed_amount'=>$original,'amount'=>$amount,'tax'=>$taxTotal]);
     }
 
     public static function archive(PDO $db, array $invoice, array $bill, string $month): array

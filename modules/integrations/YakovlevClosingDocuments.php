@@ -139,7 +139,8 @@ final class YakovlevClosingDocuments
         $basis=$intent['basis'];
         $source=$this->onec->get('invoice',$basis['ref']);
         $fresh=UpdReleaseBasis::fromInvoice($source ?? [],$basis['ref'],$invoice,
-            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['amount']],$intent['month']);
+            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['billed_amount'] ?? $basis['amount']],$intent['month']);
+        if (isset($basis['billed_amount'])) $fresh=UpdReleaseBasis::onPayment($fresh,$basis['amount']);
         if (Importer::canonicalJson($fresh)!==Importer::canonicalJson(array_diff_key($basis,['archive_sha256'=>true]))) {
             throw new RuntimeException('Счёт в 1С изменился после сверки ERP.',409);
         }

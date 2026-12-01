@@ -13,6 +13,7 @@ final class UpdCard
     private const FORM='upd-confirm';
     private const DRAFT_ACTION='Подготовить УПД за месяц';
     private const ERROR_NOTICE='rental_upd_error';
+    private const REFRESH_NOTICE='rental_upd_refresh_notice';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -25,6 +26,16 @@ final class UpdCard
             unset($input['_csrf']);
             $month=UpdRegister::month($input['month'] ?? null);
             $filter=self::filter($input['flag'] ?? null);
+            if (($input['action'] ?? null)===UpdOnecRefresh::ACTION) {
+                try {
+                    $review=UpdOnecRefresh::run($month,$input['command_key'] ?? null);
+                    if ($review) $_SESSION[self::REFRESH_NOTICE]='Данные 1С загружены. Записей, требующих проверки в ERP: '.$review.'.';
+                } catch (RuntimeException $error) {
+                    if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
+                    $_SESSION[self::ERROR_NOTICE]=$error->getMessage();
+                }
+                Http::redirect(self::route($month,filter:$filter));
+            }
             if (in_array($input['action'] ?? null,UpdClosing::ACTIONS,true)) return self::closing($input,$month,$filter);
             $action=match ($input['action'] ?? null) {
                 UpdAmountDecision::SAVE=>UpdAmountDecision::SAVE,
@@ -171,18 +182,21 @@ final class UpdCard
             $issueDecision=$group==='figures' && !$moneyMismatch
                 ? UpdAmountDecision::basisDecision($db,$invoice,$month,UpdAmountDecision::basisToken($invoice,$row,$check)) : $paymentDecision;
             if (($amountDecision && $paymentIssue===null) || $issueDecision) $group='resolved';
-            if ($prepare && $rent && (isset($journal[(int)$invoice['id']]) || ($status!=='Исключён' && ($issueDecision['source'] ?? null)!=='skip'))) {
+            $reviewed=in_array($group,['review','resolved','ready'],true);
+            if ($prepare && $rent && (isset($journal[(int)$invoice['id']]) || ($status!=='Исключён'
+                && ($filter!=='review' || $reviewed) && ($issueDecision['source'] ?? null)!=='skip'))) {
                 $proof=isset($row['original'])
                     ? ['amount'=>$row['amount'],'reason'=>'Есть УПД в 1С. Сверьте его перед выпуском.']
-                    : UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month);
+                    : UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month,
+                        onPayment:($paymentDecision['source'] ?? null)===UpdAmountDecision::PAID_AMOUNT);
                 $release[]=['invoice'=>$invoice,'amount'=>$proof['amount'],'reason'=>$proof['reason'] ?? null,
-                    'amount_decision'=>(bool)$amountDecision];
+                    'amount_decision'=>(bool)$amountDecision,'on_payment'=>isset($proof['billed_amount'])];
             }
             $counts['all']++;
             $counts[$group]++;
-            if ($group==='resolved') $counts['review']++;
-            $visible=$filter==='all' || $filter===$group || ($filter==='review' && $group==='resolved');
-            $bucket=$group==='resolved' ? 'review' : $group;
+            if ($reviewed && $group!=='review') $counts['review']++;
+            $visible=$filter==='all' || $filter===$group || ($filter==='review' && $reviewed);
+            $bucket=$reviewed ? 'review' : $group;
             foreach (isset($totals[$bucket]) ? ['all',$bucket] : ['all'] as $key) {
                 $totals[$key]['invoices'][(int)$invoice['id']]=UpdEvidence::money($invoice['amount']);
                 if (isset($row['original'])) $totals[$key]['upd'][$row['original']['record']['id']]=$row['amount'];
@@ -281,13 +295,16 @@ final class UpdCard
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
             profile:'rental-amount-comparison',horizontalScroll:true,showEmptyRow:$counts[$filter]===0);
         $draftAction='';
-        if ($counts['all']>0 && ($counts['figures']===0 || $closingDate!==null) && UpdAmountDecision::canDecide()) {
+        $reviewOnly=$counts['figures']>0 && $closingDate===null;
+        $showDraftAction=!$reviewOnly || $filter==='review';
+        if ($counts['all']>0 && (!$reviewOnly || $counts['review']>0) && UpdAmountDecision::canDecide()) {
             $preview=self::route($month,filter:$filter).'&view=prepare';
-            $draftAction='<div class="inline-actions"><a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
+            $draftAction='<div class="inline-actions"'.($reviewOnly?' data-upd-prepare-review-only':'')
+                .($showDraftAction?'':' hidden').'><a class="btn btn-success-solid registry-ui-return-link" href="'.View::e($preview)
                 .'" data-rental-open="'.View::e($preview).'">'.self::DRAFT_ACTION.'</a></div>';
         }
         $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"'
-            .($draftAction!==''?' data-upd-toolbar-with-draft':'').'>'.$draftAction
+            .($draftAction!=='' && $showDraftAction?' data-upd-toolbar-with-draft':'').'>'.$draftAction
             .self::totalsMarkup($totals,$filter).'<div class="toolbar-right">'
             .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
             .'Вернуться к графику</a></div></div></div>';
@@ -298,7 +315,19 @@ final class UpdCard
             $tabs[$key]=[$label,$counts[$key]];
         }
         $tracking=$track ? ' data-upd-issue-url="'.View::e(self::route($month,filter:$filter).'&view=issue-status').'"' : '';
-        $body=View::heading($title,'Сверка за месяц начисления').self::errorNotice().Controller::tabs($tabs,$filter,context:['month'=>$month])
+        $refresh='';
+        if (UpdAmountDecision::canDecide()) {
+            $refresh='<form method="post" action="'.self::ROUTE.'" data-upd-refresh>';
+            foreach (['_csrf'=>Http::csrf(),'action'=>UpdOnecRefresh::ACTION,'month'=>$month,'flag'=>$filter,
+                'command_key'=>\Modules\Integrations\Support::uuid()] as $name=>$value) {
+                $refresh.=PremisesActsCard::hidden($name,$value);
+            }
+            $refresh.='<button type="submit" class="btn btn-secondary">Обновить данные 1С</button></form>';
+        }
+        $notice=$_SESSION[self::REFRESH_NOTICE] ?? null;
+        unset($_SESSION[self::REFRESH_NOTICE]);
+        $body=View::heading($title,'Сверка за месяц начисления',actions:$refresh).self::errorNotice()
+            .($notice ? RentalUI::alert($notice,tone:'warning') : '').Controller::tabs($tabs,$filter,context:['month'=>$month])
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list'.$tracking.'>'
             .$toolbar.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
@@ -328,7 +357,7 @@ final class UpdCard
     {
         if ($closingDate!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$closingDate);
         $actions='';
-        if ($issues>0) {
+        if ($issues>0 && $filter!=='review') {
             $body=RentalUI::alert('В списке снова есть открытые расхождения.','','warning');
         } else {
             $limit=UpdRegister::MAX_DRAFTS;
@@ -352,8 +381,11 @@ final class UpdCard
                         .View::e($record['token']).'"'.($checked?' checked':'').'> '.$number.'</label>';
                 }
                 $reason=$record['reason'] ?? null;
-                $decision=$record['amount_decision'] ?? false;
-                $status=View::e($reason ?? $record['project'] ?? ($decision ? 'Сумма 1С принята, оплата подтверждена' : 'Строки счёта и оплата подтверждены'));
+                $onPayment=$record['on_payment'] ?? false;
+                $decision=$onPayment || ($record['amount_decision'] ?? false);
+                $status=View::e($reason ?? $record['project'] ?? ($onPayment
+                    ? UpdAmountDecision::PAYMENT_CHOICES[UpdAmountDecision::PAID_AMOUNT]
+                    : ($decision ? 'Сумма 1С принята, оплата подтверждена' : 'Строки счёта и оплата подтверждены')));
                 if ($reason!==null || $decision) {
                     $destination=self::route($month,$id,$filter,amount:$decision);
                     $status.='<div class="registry-ui-reason">'.self::issueAction($destination,$decision ? 'Решение' : 'Разобрать').'</div>';
@@ -410,17 +442,20 @@ final class UpdCard
                 $number='<label class="radio-item"><input form="upd-closing-trial" type="radio" name="id" required value="'.$id.'">'
                     .'<span class="radio-mark" aria-hidden="true"></span><span>'.$number.'</span></label>';
             }
+            $approved=$item['amount_decision'] || $item['on_payment'];
             $cell=$entry ? self::closingEntry($month,$filter,$entry,$date!==null)
-                : View::e($item['reason'] ?? ($item['amount_decision'] ? 'Сумма 1С принята' : 'Готов к выпуску'));
-            if (!$entry && ($item['reason']!==null || $item['amount_decision'])) {
-                $url=self::route($month,$id,$filter,amount:$item['amount_decision'] && $item['reason']===null);
+                : View::e($item['reason'] ?? ($item['on_payment'] ? UpdAmountDecision::PAYMENT_CHOICES[UpdAmountDecision::PAID_AMOUNT]
+                    : ($item['amount_decision'] ? 'Сумма 1С принята' : 'Готов к выпуску')));
+            if (!$entry && ($item['reason']!==null || $approved)) {
+                $url=self::route($month,$id,$filter,amount:$approved && $item['reason']===null);
                 $cell.='<div class="registry-ui-reason">'.self::issueAction($url,$item['reason']===null ? 'Решение' : 'Разобрать').'</div>';
             }
             $cell='<div data-upd-issue-id="'.$id.'" data-upd-issue-version="'.($entry ? self::closingVersion($entry) : '').'"'
                 .' data-upd-issue-unavailable="'.($entry && $state!=='rolled_back' ? '1' : '0').'">'.$cell.'</div>';
             $sample=$item['reason']===null && $date!==null ? ' data-upd-sample-id="'.$id.'"' : '';
             $exchange='<span class="registry-ui-status" data-upd-exchange-party="'.(int)$invoice['party_id'].'"'.$sample.'>Не проверен</span>';
-            $rows[]=[$number,View::e($invoice['party_name']),self::money($item['amount'] ?? $entry['basis']['amount'] ?? null),$exchange,$cell];
+            $rows[]=[$number,View::e($invoice['party_name']),self::money($state==='rolled_back' ? $item['amount']
+                : ($entry['basis']['amount'] ?? $item['amount'])),$exchange,$cell];
         }
         $batchReady=$date!==null && ($pending || UpdClosing::reviewed($journal));
         $sampleRows=UpdClosing::sampleRows($journal);
@@ -764,9 +799,13 @@ final class UpdCard
                 ['Источник',UpdAmountDecision::SOURCES[$amountDecision['source']]],['Сумма',self::moneyText($amountDecision['amount'])]]));
         }
         if ($paymentDecision) {
-            $acceptedShortfall=$paymentDecision['source']===UpdAmountDecision::SHORTFALL;
+            $acceptedShortfall=isset($paymentDecision['shortfall']);
             $fields=[[$acceptedShortfall ? 'Решение' : 'По УПД',UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']]]];
             if ($acceptedShortfall) $fields[]=['Пояснение',$paymentDecision['explanation']];
+            if ($paymentDecision['source']===UpdAmountDecision::PAID_AMOUNT) {
+                $fields[]=['Сумма для выпуска',self::moneyText($paymentDecision['amount'])];
+                $fields[]=['Остаток по счёту',self::moneyText($paymentDecision['shortfall'])];
+            }
             $fields[]=['Сохранено',self::timestamp($paymentDecision['created_at'])];
             $body.=RentalUI::reviewSection(self::decisionTitle($paymentDecision),RentalUI::pairs($fields));
         }
@@ -789,12 +828,19 @@ final class UpdCard
                 $actions='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision" data-submit-requires-choice disabled>'
                     .'Принять сумму</button>';
             } elseif ($shortfall!==null) {
-                $form.=PremisesActsCard::hidden('source',UpdAmountDecision::SHORTFALL)
-                    .'<label class="field"><span class="field-label">Пояснение</span>'
+                $form.='<label class="field"><span class="field-label">Пояснение</span>'
                     .'<input class="field-input" name="explanation" type="text" required minlength="8" maxlength="300"></label></form>';
+                $paidBasis=UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month,onPayment:true);
+                $canUsePaid=!isset($paidBasis['reason']) && !UpdClosing::hasReservedInvoice($db,$month,(int)$invoice['id']);
                 $body.=RentalUI::reviewSection('Согласование оплаты',$form
-                    .'<p class="registry-ui-modal-help">Согласование закрывает расхождение в сверке. Фактическая сумма оплаты сохраняется.</p>');
-                $actions='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision">Согласовать расхождение</button>';
+                    .'<p class="registry-ui-modal-help">'.View::e($canUsePaid
+                        ? 'Согласование закрывает вопрос в сверке. Если выбрать выпуск на сумму оплаты, в УПД будет '
+                            .self::moneyText($paidBasis['amount']).'. Остаток сохранится по счёту. Запуск — в окне «Подготовить УПД за месяц».'
+                        : ($paidBasis['reason'] ?? 'Этот счёт уже в журнале выпуска УПД.')).'</p>');
+                $actions='<button type="submit" class="btn '.($canUsePaid ? 'btn-secondary' : 'btn-success-solid')
+                    .'" form="upd-amount-decision" name="source" value="'.UpdAmountDecision::SHORTFALL.'">Согласовать расхождение</button>';
+                if ($canUsePaid) $actions.='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision" name="source" value="'
+                    .UpdAmountDecision::PAID_AMOUNT.'">Выпустить УПД на сумму оплаты</button>';
             } else {
                 $body.=$form.'</form><p class="registry-ui-modal-help">Выбор сохранится в сверке. Отправка выполняется отдельно.</p>';
                 $actions=self::issueDecisionButtons('upd-amount-decision');

@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
-use Modules\Rental\UpdClosing;
+use Modules\Rental\{UpdClosing,UpdReleaseBasis};
 
 function closingCheck(bool $valid,string $case): void
 {
@@ -254,6 +254,28 @@ try {
     $localProvider->rollback($localOnly,$persist);
     closingCheck($localOnly['state']==='rolled_back' && !$documents && count($drafts)===1,
         'rollback of a 1C-only UPD never touches an unrelated Diadoc draft');
+
+    $exchangeScenario='confirmed';
+    $partial=$intent;
+    unset($partial['xml_path'],$partial['xml_sha'],$partial['draft'],$partial['was_saved']);
+    $partial=array_replace($partial,['state'=>'running','sale'=>Support::uuid(),'upd'=>Support::uuid(),
+        'operation'=>Support::uuid(),'basis'=>UpdReleaseBasis::onPayment($basis,'104.97')]);
+    $expected=YakovlevClosingSale::body($partial,$partial['basis'],['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
+    $partial['case']['sale_body']=OnecMapping::json($expected);
+    $partial['case']['lines']=[array_replace($partial['basis']['lines'][0],['unit'=>'362'])];
+    $partialOnec=new YakovlevSandbox(['username'=>'fixture','password'=>'fixture'],$item,1,exchange:$onecExchange,
+        reference:['rent'=>true],closing:array_replace($scope,['sale'=>$partial['sale'],'upd'=>$partial['upd']]));
+    $partialProvider=new YakovlevClosingDocuments($partialOnec,static fn(string $month,Closure $work):mixed=>$work($api));
+    $partialProvider->issue($partial,[],$persist);
+    $rendered=base64_decode($drafts[$partial['operation']]['Entities'][0]['Content']['Data'],true);
+    $xml=simplexml_load_string($rendered,SimpleXMLElement::class,LIBXML_NONET);
+    $table=$xml->Документ->ТаблСчФакт;
+    closingCheck($partial['state']==='saved' && $documents[$partial['sale']]['СуммаДокумента']==='104.97'
+        && (string)$table->ВсегоОпл['СтТовУчНалВсего']==='104.97'
+        && (string)$table->СведТов['СтТовБезНДС']==='99.97'
+        && (string)$table->СведТов->СумНал->СумНал==='5.00',
+        'partial release uses the same payable total and VAT in 1C and in the Diadoc XML');
+    $partialProvider->rollback($partial,$persist);
 } finally {
     if (is_file($journal)) unlink($journal);
 }

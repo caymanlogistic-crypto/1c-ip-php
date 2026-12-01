@@ -17,6 +17,11 @@ final class MonthlyBankEvidence
 
     public function fullyPaid(array $targets,array $invoices,string $through): array
     {
+        return $this->settled($targets,$invoices,$through,wholeOnly:true);
+    }
+
+    public function settled(array $targets,array $invoices,string $through,bool $wholeOnly=false): array
+    {
         if (!$targets) return [];
         $paid=[];
         foreach ($this->records('bank_in',$through) as [$header,$record]) {
@@ -37,7 +42,8 @@ final class MonthlyBankEvidence
         }
 
         foreach ($paid as $ref=>$amount) {
-            if (bccomp($amount,$targets[$ref]['amount'],2)!==0) unset($paid[$ref]);
+            $comparison=bccomp($amount,$targets[$ref]['amount'],2);
+            if ($wholeOnly ? $comparison!==0 : $comparison>0) unset($paid[$ref]);
         }
         $thirdParty=$this->confirmedThirdParty($targets,$through);
         foreach ($thirdParty as $ref=>$fact) $paid[$ref]=$fact['amount'];

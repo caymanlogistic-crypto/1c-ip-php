@@ -50,6 +50,12 @@ final class UpdClosing
         return false;
     }
 
+    public static function hasReservedInvoice(PDO $db,string $month,int $id): bool
+    {
+        $row=UpdEvidence::fact($db,self::FACT,$month.':'.$id);
+        return $row && $row['state']!=='rolled_back';
+    }
+
     public static function save(PDO $db,array $actor,string $action,array $input): array
     {
         if (!UpdAmountDecision::canDecide()) throw new RuntimeException('Выпуск УПД доступен бухгалтеру или администратору.',403);
@@ -192,7 +198,8 @@ final class UpdClosing
             return ['reason'=>'По этому счёту принято решение не выпускать УПД.'];
         }
         if (isset($row['original'])) return ['reason'=>'По этому счёту есть подтверждённый УПД 1С.'];
-        return UpdReleaseBasis::inspect($db,$invoice,$check,$decision,$month);
+        return UpdReleaseBasis::inspect($db,$invoice,$check,$decision,$month,
+            onPayment:($payment['source'] ?? null)===UpdAmountDecision::PAID_AMOUNT && $payment['amount']===$check['received']);
     }
 
     private static function readable(PDO $db,string $month,int $id): bool
@@ -257,7 +264,8 @@ final class UpdClosing
                     $check=UpdOnecCheck::load($db,$month)[$id] ?? [];
                     $proof=self::eligible($db,$invoice,$check,$month);
                     if (Importer::canonicalJson($proof)!==Importer::canonicalJson($intent['basis'])) {
-                        if (!isset($intent['case']) && !isset($proof['reason'])) {
+                        if (!isset($intent['case']) && !isset($proof['reason'])
+                            && !isset($intent['basis']['billed_amount']) && !isset($proof['billed_amount'])) {
                             $intent['basis']=$proof;
                             $persist($intent);
                         } else {

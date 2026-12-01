@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Audit, BusinessIds, OperatingMembership};
+use App\{Audit, Auth, BusinessIds, OperatingMembership};
 use DomainException;
 use Modules\Integrations\{Config, PrivateStore, Support, YakovlevChanges, YakovlevImport};
 use PDO;
@@ -171,16 +171,21 @@ final class YakovlevRentalSync
         return [$row,$document['fields']['record'],$record,self::fingerprint($document)];
     }
 
-    /** Both successful archive loads must belong to the same scheduled window. */
-    public function afterLoads(string $invoices, string $bank, string $from, string $until): array
+    /** Both successful archive loads must belong to the same import window. */
+    public function afterLoads(string $invoices, string $bank, string $from, string $until, ?int $refreshActor=null): array
     {
-        $scope = self::settings($this->db);
+        if ($refreshActor!==null) {
+            RegularInvoice::requireAccess(2);
+            if (!UpdAmountDecision::canDecide() || $refreshActor!==(int)Auth::user()['id'])
+                throw new RuntimeException('Обновление данных УПД недоступно.',403);
+        }
+        $scope = self::settings($this->db,manual:$refreshActor!==null);
         if (!$scope) return ['state'=>'disabled'];
         if (!self::guid($invoices) || !self::guid($bank) || $invoices === $bank || $this->db->inTransaction())
             throw new RuntimeException('YAKOVLEV_ARCHIVE_PAIR_REQUIRED');
         $q = $this->db->prepare("SELECT id,request_key,coverage_json FROM integration_runs
-            WHERE id IN (?,?) AND provider=? AND actor_id=0 AND operation='yakovlev-load' AND status='success'");
-        $q->execute([$invoices,$bank,YakovlevImport::PROVIDER]);
+            WHERE id IN (?,?) AND provider=? AND actor_id=? AND operation='yakovlev-load' AND status='success'");
+        $q->execute([$invoices,$bank,YakovlevImport::PROVIDER,$refreshActor ?? 0]);
         $runs = array_column($q->fetchAll(PDO::FETCH_ASSOC),null,'id');
         $cycle = null;
         $docs = [];
@@ -191,7 +196,8 @@ final class YakovlevRentalSync
             $suffix = ':'.$tab.':'.$from;
             $key = $run['request_key'] ?? '';
             $current = substr($key,0,-strlen($suffix));
-            if (($window['trigger'] ?? '') !== 'hourly' || ($window['kind'] ?? '') !== 'yakovlev-'.$tab
+            if (($window['trigger'] ?? '') !== ($refreshActor===null ? 'hourly' : 'upd-refresh')
+                || ($window['kind'] ?? '') !== 'yakovlev-'.$tab
                 || ($window['from'] ?? '') !== $from || ($window['to'] ?? '') !== $until
                 || !str_ends_with($key,$suffix) || !self::guid($current) || ($cycle !== null && $cycle !== $current))
                 throw new RuntimeException('YAKOVLEV_ARCHIVE_PAIR_REQUIRED');
