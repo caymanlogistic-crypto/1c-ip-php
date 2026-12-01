@@ -36,6 +36,8 @@ final class YakovlevImport
             if (PHP_SAPI !== 'cli' || $actor !== 0) throw new \RuntimeException('SCHEDULED_IMPORT_NOT_ALLOWED');
             $scope['trigger'] = 'hourly';
             if ($tab === 'parties') $scope['party_mirror'] = true;
+        } elseif ($tab === 'parties') {
+            $scope['party_requisites'] = true;
         }
         $fingerprint = hash('sha256',Support::json($scope));
         $id = Support::uuid();
@@ -73,8 +75,20 @@ final class YakovlevImport
                 $received[$kind] = count($records);
                 array_push($documents, ...$records);
             }
+            $context=[];
+            if (($scope['party_requisites'] ?? false)===true) {
+                $keys=[];
+                foreach ($documents as $document) {
+                    $record=$document['fields']['record'];
+                    if ($record['DeletionMark'] || ($record['ЮридическоеФизическоеЛицо'] ?? null)!=='ЮридическоеЛицо') continue;
+                    foreach ($record['КонтактнаяИнформация'] ?? [] as $contact) {
+                        if (($contact['Тип'] ?? null)==='Адрес' && !empty($contact['Вид_Key'])) $keys[$contact['Вид_Key']]=true;
+                    }
+                }
+                $context['party_address_kinds']=$reader->yakovlevAddressKinds(array_keys($keys));
+            }
             $snapshot = Support::json(['provider' => self::PROVIDER, 'documents' => $documents, 'scope' => $scope,
-                'coverage' => ['received_by_kind'=>$received]]);
+                'coverage' => ['received_by_kind'=>$received]]+($context ? ['context'=>$context] : []));
             return (new Registry($this->db,$this->store))->import(self::PROVIDER,$snapshot,$actor,$requestKey,$id);
         } catch (\Throwable $error) {
             $this->db->prepare("UPDATE integration_runs SET status='failed',result_code=?,coverage_json=?,finished_at=NOW(6)

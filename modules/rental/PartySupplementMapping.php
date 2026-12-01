@@ -26,6 +26,14 @@ final class PartySupplementMapping
         }
         return array_map(self::unique(...),$out);
     }
+
+    public static function addresses(array $row,array $kinds): array
+    {
+        $typed=array_filter($kinds,static fn(array $kind): bool=>($kind['Тип'] ?? null)==='Адрес'
+            && in_array($kind['PredefinedDataName'] ?? null,['ЮрАдресКонтрагента','ПочтовыйАдресКонтрагента'],true));
+        $info=self::info($row,$typed);
+        return ['legal_address'=>$info['legal'],'postal_address'=>$info['postal']];
+    }
     private static function contactName(array $c): string
     {
         $name=trim((string)($c['Description']??''));$role=trim((string)($c['Должность']??''));

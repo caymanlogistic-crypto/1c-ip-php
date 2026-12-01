@@ -71,6 +71,17 @@ final class Reader
         }
     }
 
+    public function yakovlevAddressKinds(array $keys): array
+    {
+        if (!$this->yakovlev) throw new \RuntimeException('READ_ROUTE_REJECTED');
+        $rows=[];
+        foreach (array_chunk($keys,100) as $chunk) {
+            $rows+=$this->supplementRefs('Catalog_ВидыКонтактнойИнформации',$chunk,
+                'Ref_Key,DataVersion,DeletionMark,Description,PredefinedDataName,ИмяПредопределенногоВида,Тип');
+        }
+        return $rows;
+    }
+
     private function get(string $resource,array $query=[]):array
     {
         if(!in_array($resource,['','$metadata',...self::FRESH_CATALOGS,...self::SUPPLEMENT_CATALOGS,...array_values(self::COLLECTIONS)],true))throw new \RuntimeException('READ_ROUTE_REJECTED');
