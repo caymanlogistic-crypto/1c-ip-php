@@ -428,7 +428,8 @@ try {
     $fragment=$postDecision('review',['action'=>UpdAmountDecision::REOPEN,'context'=>'amount',
         'token'=>UpdAmountDecision::reopenToken($amountDecision),'command_key'=>$reopenKey]);
     $expect(str_starts_with($fragment,'<main id="workspace">') && str_contains($fragment,'data-upd-totals="review">')
-        && str_contains($fragment,'&amp;id='.$invoice.'&amp;flag=review&amp;view=amount'),
+        && str_contains($fragment,'&amp;id='.$invoice.'&amp;flag=review&amp;view=amount')
+        && !str_contains($fragment,'Решение отменено. Строка возвращена в расхождения.'),
         'Reopen returns the refreshed current review tab in the same response.');
     $reopen($reopenKey);
     $expect($current($compare())===[] && $compare()===$comparison,'Reopening removes the decision from current reconciliation only.');
@@ -437,7 +438,7 @@ try {
     $fragment=$postDecision('figures',['action'=>UpdAmountDecision::SAVE,'source'=>'onec',
         'token'=>$token,'command_key'=>bin2hex(random_bytes(16))]);
     $expect(str_starts_with($fragment,'<main id="workspace">') && str_contains($fragment,'data-upd-totals="figures">')
-        && str_contains($fragment,'Сумма принята'),
+        && str_contains($fragment,'Сумма принята') && !str_contains($fragment,'Решение сохранено.'),
         'Accepting the amount updates the current discrepancies tab in the same response.');
     try {
         $reopen(bin2hex(random_bytes(16)));
@@ -445,6 +446,11 @@ try {
     } catch (RuntimeException $error) {
         $expect($error->getCode()===409 && $current($compare())!==[],'A stale reopen must preserve a newer decision.');
     }
+    $failure=$postDecision('review',['action'=>UpdAmountDecision::REOPEN,'context'=>'amount',
+        'token'=>UpdAmountDecision::reopenToken($amountDecision),'command_key'=>bin2hex(random_bytes(16))]);
+    $expect(http_response_code()===409 && str_contains($failure,'alert-error')
+        && str_contains($failure,'Решение изменилось. Откройте его заново.'),'A failed decision still explains why it did not complete.');
+    http_response_code(200);
     $db->exec('ROLLBACK TO SAVEPOINT upd_reopen');
     $_GET=[];
     try {

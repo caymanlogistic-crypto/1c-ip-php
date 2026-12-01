@@ -11,6 +11,7 @@ final class UpdCard
     public const ROUTE='/rental/upd';
     private const FORM='upd-confirm';
     private const DRAFT_ACTION='Подготовить УПД за месяц';
+    private const ERROR_NOTICE='rental_upd_error';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -33,16 +34,15 @@ final class UpdCard
             $fetch=($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch';
             unset($input['flag'],$input['action']);
             try {
-                $result=Service::command($action,$input);
+                Service::command($action,$input);
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                 if ($fetch) {
                     http_response_code($error->getCode());
                     return RentalUI::alert($error->getMessage(),'','error');
                 }
-                $result=['message'=>$error->getMessage()];
+                $_SESSION[self::ERROR_NOTICE]=$error->getMessage();
             }
-            $_SESSION['rental_notice']=$result['message'];
             if (!$fetch) Http::redirect(self::route($month,filter:$filter));
             header('X-Rental-Completion-URL: '.self::route($month,filter:$filter));
             if ($action!==UpdRegister::SAVE && ($_SERVER['HTTP_X_RENTAL_COMPLETION_FRAGMENT'] ?? '')==='1') {
@@ -75,11 +75,18 @@ final class UpdCard
         } catch (RuntimeException $error) {
             if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
             if ($json) Http::json(['message'=>$error->getMessage()],$error->getCode());
-            $result=['message'=>$error->getMessage()];
+            $_SESSION[self::ERROR_NOTICE]=$error->getMessage();
+            Http::redirect(self::route($month,filter:$filter).'&view=prepare');
         }
         if ($json) Http::json(['message'=>$result['message'],'processed'=>!empty($result['processed']),'failed'=>!empty($result['failed'])]);
-        $_SESSION['rental_notice']=$result['message'];
         Http::redirect(self::route($month,filter:$filter).'&view=prepare');
+    }
+
+    private static function errorNotice(): string
+    {
+        $message=$_SESSION[self::ERROR_NOTICE] ?? null;
+        unset($_SESSION[self::ERROR_NOTICE]);
+        return is_string($message) ? RentalUI::alert($message,'','error') : '';
     }
 
     public static function route(string $month,int $id=0,string $filter='all',bool $amount=false): string
@@ -253,7 +260,7 @@ final class UpdCard
             if ($key==='excluded' && $counts[$key]===0 && $filter!==$key) continue;
             $tabs[$key]=[$label,$counts[$key]];
         }
-        $body=View::heading($title,'Сверка за месяц начисления').RentalUI::notice().Controller::tabs($tabs,$filter,context:['month'=>$month])
+        $body=View::heading($title,'Сверка за месяц начисления').self::errorNotice().Controller::tabs($tabs,$filter,context:['month'=>$month])
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list>'.$toolbar.$table.'</section>'
             .'<script defer src="/design/system/registry-interactions.js"></script>';
         return $fragment ? View::workspaceFragment($body) : View::page($title,$body,DocumentSchedulePage::MENU_KEY);
@@ -338,7 +345,7 @@ final class UpdCard
             }
             $body.=$queue;
         }
-        return RentalUI::reviewModal(self::DRAFT_ACTION,$body,$actions,DocumentSchedulePage::MENU_KEY,
+        return RentalUI::reviewModal(self::DRAFT_ACTION,self::errorNotice().$body,$actions,DocumentSchedulePage::MENU_KEY,
             closeLabel:$actions ? 'Отмена' : 'Закрыть',returnUrl:self::route($month,filter:$filter));
     }
 
@@ -391,7 +398,7 @@ final class UpdCard
         if ($date!==null && UpdClosing::reviewed($journal)) {
             $actions.=self::closingForm($month,$filter,UpdClosing::BATCH,$pending ? 'Продолжить очередь' : 'Запустить остальные');
         }
-        $body=RentalUI::notice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status">'
+        $body=self::errorNotice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status">'
             .($date===null ? 'Для выпуска за этот месяц требуется подтвердить дату.' : 'Дата УПД '.Documents::dateText($date)).'</p>';
         $body.='<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД','Статус'],$rows,
             ['text','flex','money','text'],inferRowLinks:false,profile:'rental-upd-drafts').'</div>';
