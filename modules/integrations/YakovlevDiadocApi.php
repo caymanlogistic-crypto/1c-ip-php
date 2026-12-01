@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Integrations;
 
+use App\Auth;
 use Closure;
 use DOMDocument;
 use DOMXPath;
@@ -34,7 +35,12 @@ final class YakovlevDiadocApi
 
     public static function workingSite(YakovlevSandbox $sandbox,int $actor): ?self
     {
-        if (getenv('APP_STAND')!=='ui' || $sandbox->actor!==$actor) return null;
+        if (getenv('APP_STAND')!=='ui') return null;
+        if ($sandbox->actor!==$actor) {
+            $user=Auth::user();
+            if ((int)($user['id'] ?? 0)!==$actor || !$sandbox->isTrainingAccountant($user)
+                || !Auth::canFor($user,'finance.write')) return null;
+        }
         if (!$sandbox->production) return self::configured();
         return self::configured(journal:APP_ROOT.self::PRODUCTION_JOURNAL,draftOnly:true);
     }

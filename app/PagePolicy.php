@@ -201,6 +201,11 @@ final class PagePolicy {
             if($m[2]==='check')$key='connections.'.$m[1];
             else{Auth::requirePermission('rental.read');return;} // The shared owner checks finance/packet authority.
         }
+        elseif ($path==='/connections/onec-yakovlev' && $write && ($_GET['tab'] ?? null)==='testing'
+            && $u['role']==='accountant' && Auth::canFor($u,'finance.write')) {
+            if (self::level('connections.onec-yakovlev',$u)<1) throw new \RuntimeException('Недостаточно прав для этой страницы.',403);
+            return; // The training handler checks the selected base, account and CSRF.
+        }
         elseif(preg_match('~^/(?:connections|external-documents)/([a-z-]+)$~D', $path, $m))$key = 'connections.'
         . $m[1];
         elseif(in_array($path, [
