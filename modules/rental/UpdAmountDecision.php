@@ -14,8 +14,9 @@ final class UpdAmountDecision
     public const SOURCES=['erp'=>'ERP','onec'=>'1С'];
     public const SHORTFALL='accept-shortfall';
     public const PAID_AMOUNT='issue-paid-amount';
+    public const BILLED_AMOUNT='issue-billed-amount';
     public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД',
-        self::SHORTFALL=>'Расхождение по оплате согласовано',self::PAID_AMOUNT=>'Сумма оплаты принята для УПД'];
+        self::PAID_AMOUNT=>'Сумма оплаты принята для УПД',self::BILLED_AMOUNT=>'Сумма счёта 1С принята для УПД'];
     private const NS='rental_upd_amount_decision';
     private const PAYMENT_NS='rental_upd_payment_decision';
     private const BASIS_NS='rental_upd_basis_decision';
@@ -69,6 +70,12 @@ final class UpdAmountDecision
         return bcsub($billed,$received,2);
     }
 
+    public static function releaseChoice(array $decision): ?string
+    {
+        $source=$decision['source'] ?? null;
+        return in_array($source,[self::PAID_AMOUNT,self::BILLED_AMOUNT],true) ? $source : null;
+    }
+
     public static function current(PDO $db,array $invoice,string $month,array $check,bool $payment=false): array
     {
         $token=$payment ? self::paymentToken($check) : self::token($check);
@@ -114,7 +121,7 @@ final class UpdAmountDecision
         if (!$id || !is_string($source) || !isset((self::SOURCES+self::PAYMENT_CHOICES)[$source]) || !is_string($submitted))
             throw new RuntimeException('Выберите решение.',422);
         $payment=isset(self::PAYMENT_CHOICES[$source]);
-        $acceptShortfall=in_array($source,[self::SHORTFALL,self::PAID_AMOUNT],true);
+        $acceptShortfall=self::releaseChoice(['source'=>$source])!==null;
         if ($context!==null && ($context!=='basis' || !$payment || $acceptShortfall))
             throw new RuntimeException('Выберите решение.',422);
         $basis=$context==='basis';
@@ -137,25 +144,21 @@ final class UpdAmountDecision
         $shortfall=$payment && !$basis ? self::shortfall($check) : null;
         if ($payment && !$basis && $acceptShortfall!==($shortfall!==null))
             throw new RuntimeException('Выберите решение для текущего расхождения по оплате.',422);
-        $explanation=$input['explanation'] ?? null;
-        $explanation=is_string($explanation) ? trim($explanation) : '';
-        if ($acceptShortfall && (mb_strlen($explanation)<8 || mb_strlen($explanation)>300))
-            throw new RuntimeException('Укажите пояснение к согласованию оплаты, от 8 до 300 символов.',422);
         $message=$payment ? 'Решение сохранено. '.self::PAYMENT_CHOICES[$source].'.'
             : 'Решение сохранено. Принята сумма из '.self::SOURCES[$source].'.';
         $key=$basis ? $id.':'.$month : self::key($invoice,$month);
         $previous=UpdEvidence::fact($db,$namespace,$key);
-        if (($previous['token'] ?? null)===$token) {
+        if (($previous['token'] ?? null)===$token && $previous['source']!==self::SHORTFALL) {
             if ($previous['source']===$source) return compact('message');
             throw new RuntimeException('По этому вопросу уже принято решение. Обновите список.',409);
         }
         if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён')
             throw new RuntimeException('Решение недоступно для этого счёта.',409);
         $amount=$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'];
-        if ($source===self::PAID_AMOUNT) {
+        if ($acceptShortfall) {
             if (UpdClosing::hasReservedInvoice($db,$month,$id))
                 throw new RuntimeException('Счёт уже в журнале выпуска. Сначала завершите текущую операцию.',409);
-            $proof=UpdReleaseBasis::inspect($db,$invoice,$check,self::current($db,$invoice,$month,$check),$month,onPayment:true);
+            $proof=UpdReleaseBasis::inspect($db,$invoice,$check,self::current($db,$invoice,$month,$check),$month,$source);
             if (isset($proof['reason'])) throw new RuntimeException($proof['reason'],409);
             $amount=$proof['amount'];
         }
@@ -164,7 +167,7 @@ final class UpdAmountDecision
             'invoice_id'=>$id,'contract_id'=>(int)$invoice['contract_id'],'month'=>$month,'actor_id'=>(int)$actor['id'],
             'actor_role'=>$actor['role'],'decision_key'=>$input['command_key'],
             'created_at'=>(new \DateTimeImmutable())->format(DATE_ATOM)];
-        if ($acceptShortfall) $record+=['shortfall'=>$shortfall,'explanation'=>$explanation];
+        if ($acceptShortfall) $record['shortfall']=$shortfall;
         $json=Importer::json($record);
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
             ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([$namespace,$key,$json,$json]);
@@ -207,7 +210,7 @@ final class UpdAmountDecision
         $token=self::reopenToken(...array_values($decisions));
         if ($token===null || !hash_equals($token,$submitted))
             throw new RuntimeException('Решение изменилось. Откройте его заново.',409);
-        if (($decisions[self::PAYMENT_NS]['source'] ?? null)===self::PAID_AMOUNT
+        if (self::releaseChoice($decisions[self::PAYMENT_NS] ?? [])!==null
             && UpdClosing::hasReservedInvoice($db,$month,$id))
             throw new RuntimeException('Счёт уже в журнале выпуска. Сначала завершите текущую операцию.',409);
 

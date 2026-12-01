@@ -159,7 +159,8 @@ final class UpdCard
         $matched=[];
         $rentAmounts=[];
         $onec=UpdOnecCheck::load($db,$month);
-        $closingDate=UpdClosing::date($month);
+        $availability=UpdClosing::availability($month);
+        $closingDate=$availability['date'];
         $canTrack=$prepare || UpdAmountDecision::canDecide();
         $journal=$canTrack ? UpdClosing::journal($db,$month) : [];
         $track=$canTrack && ($closingDate!==null || $journal);
@@ -186,6 +187,7 @@ final class UpdCard
             $amountDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check) : [];
             $paymentIssue=$moneyMismatch ? UpdAmountDecision::paymentIssue($check) : null;
             $paymentDecision=$moneyMismatch ? UpdAmountDecision::current($db,$invoice,$month,$check,payment:true) : [];
+            if (($paymentDecision['source'] ?? null)===UpdAmountDecision::SHORTFALL) $paymentDecision=[];
             $issueDecision=$group==='figures' && !$moneyMismatch
                 ? UpdAmountDecision::basisDecision($db,$invoice,$month,UpdAmountDecision::basisToken($invoice,$row,$check)) : $paymentDecision;
             $skip=($issueDecision['source'] ?? null)==='skip';
@@ -195,10 +197,9 @@ final class UpdCard
                 && ($filter!=='review' || $reviewed) && ($issueDecision['source'] ?? null)!=='skip'))) {
                 $proof=isset($row['original'])
                     ? ['amount'=>$row['amount'],'reason'=>'Есть УПД в 1С. Сверьте его перед выпуском.']
-                    : UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month,
-                        onPayment:($paymentDecision['source'] ?? null)===UpdAmountDecision::PAID_AMOUNT);
+                    : UpdReleaseBasis::forDecision($db,$invoice,$check,$amountDecision,$month,$paymentDecision);
                 $release[]=['invoice'=>$invoice,'amount'=>$proof['amount'],'reason'=>$proof['reason'] ?? null,
-                    'amount_decision'=>(bool)$amountDecision,'on_payment'=>isset($proof['billed_amount'])];
+                    'amount_decision'=>(bool)$amountDecision,'payment_choice'=>UpdAmountDecision::releaseChoice($paymentDecision)];
             }
             $counts['all']++;
             $counts[$group]++;
@@ -297,7 +298,7 @@ final class UpdCard
                 '_attrs'=>'data-upd-group="figures" data-upd-position="'.$counts['all'].'"'
                     .(in_array($filter,['all','figures'],true)?'':' hidden')];
         }
-        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready,$drafts,$release,$journal,$closingDate);
+        if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready,$drafts,$release,$journal,$availability);
         $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
             'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
@@ -360,9 +361,9 @@ final class UpdCard
         return self::money(array_reduce($amounts,static fn(string $sum,string $amount): string=>bcadd($sum,$amount,2),'0.00'));
     }
 
-    private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts,array $release,array $journal=[],?string $closingDate=null): string
+    private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts,array $release,array $journal,array $availability): string
     {
-        if ($closingDate!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$closingDate);
+        if ($availability['date']!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$availability);
         $actions='';
         if ($issues>0 && $filter!=='review') {
             $body=RentalUI::alert('В списке снова есть открытые расхождения.','','warning');
@@ -388,10 +389,10 @@ final class UpdCard
                         .View::e($record['token']).'"'.($checked?' checked':'').'> '.$number.'</label>';
                 }
                 $reason=$record['reason'] ?? null;
-                $onPayment=$record['on_payment'] ?? false;
-                $decision=$onPayment || ($record['amount_decision'] ?? false);
-                $status=View::e($reason ?? $record['project'] ?? ($onPayment
-                    ? UpdAmountDecision::PAYMENT_CHOICES[UpdAmountDecision::PAID_AMOUNT]
+                $paymentChoice=$record['payment_choice'] ?? null;
+                $decision=$paymentChoice!==null || ($record['amount_decision'] ?? false);
+                $status=View::e($reason ?? $record['project'] ?? ($paymentChoice!==null
+                    ? UpdAmountDecision::PAYMENT_CHOICES[$paymentChoice]
                     : ($decision ? 'Сумма 1С принята, оплата подтверждена' : 'Строки счёта и оплата подтверждены')));
                 if ($reason!==null || $decision) {
                     $destination=self::route($month,$id,$filter,amount:$decision,purpose:$reason===UpdPaymentPurpose::ISSUE,issue:true);
@@ -416,10 +417,12 @@ final class UpdCard
             }
             $body='';
             if ($release) {
-                $calendar=PaymentDayCalendar::lastWorkdayOfMonth($month);
                 $confirmed=count(array_filter($release,static fn(array $record): bool=>$record['reason']===null));
                 $body='<p class="registry-ui-modal-help">Подтверждено '.$confirmed.' из '.count($release).'.</p>';
-                if (isset($calendar['question'])) $body.=RentalUI::alert($calendar['question'],'','warning');
+                $body.='<p class="registry-ui-modal-text" id="upd-closing-batch-note">'
+                    .View::e(UpdClosing::availabilityText($availability)).'</p>';
+                $actions.=self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД',disabled:true)
+                    .self::closingForm($month,$filter,UpdClosing::BATCH,'Запустить массовый выпуск',disabled:true);
             }
             $body.=$queue;
         }
@@ -427,8 +430,9 @@ final class UpdCard
             closeLabel:$actions ? 'Отмена' : 'Закрыть',returnUrl:self::route($month,filter:$filter));
     }
 
-    private static function closingPreview(string $month,string $filter,array $release,array $journal,?string $date): string
+    private static function closingPreview(string $month,string $filter,array $release,array $journal,array $availability): string
     {
+        $date=$availability['date'];
         $trialAvailable=$date!==null;
         $pending=false;
         foreach ($journal as $entry) {
@@ -449,9 +453,9 @@ final class UpdCard
                 $number='<label class="radio-item"><input form="upd-closing-trial" type="radio" name="id" required value="'.$id.'">'
                     .'<span class="radio-mark" aria-hidden="true"></span><span>'.$number.'</span></label>';
             }
-            $approved=$item['amount_decision'] || $item['on_payment'];
+            $approved=$item['amount_decision'] || $item['payment_choice']!==null;
             $cell=$entry ? self::closingEntry($month,$filter,$entry,$date!==null)
-                : View::e($item['reason'] ?? ($item['on_payment'] ? UpdAmountDecision::PAYMENT_CHOICES[UpdAmountDecision::PAID_AMOUNT]
+                : View::e($item['reason'] ?? ($item['payment_choice']!==null ? UpdAmountDecision::PAYMENT_CHOICES[$item['payment_choice']]
                     : ($item['amount_decision'] ? 'Сумма 1С принята' : 'Готов к выпуску')));
             if (!$entry && ($item['reason']!==null || $approved)) {
                 $url=self::route($month,$id,$filter,amount:$approved && $item['reason']===null,
@@ -476,7 +480,7 @@ final class UpdCard
                 disabled:!$batchReady);
         $body=self::errorNotice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status"'
             .($date===null ? ' id="upd-closing-batch-note"' : '').'>'
-            .($date===null ? 'Для выпуска за этот месяц требуется подтвердить дату.' : 'Дата УПД '.Documents::dateText($date)).'</p>';
+            .View::e($date===null ? UpdClosing::availabilityText($availability) : 'Дата УПД '.Documents::dateText($date)).'</p>';
         if ($date!==null && !$batchReady) {
             $body.='<p class="registry-ui-modal-help" id="upd-closing-batch-note">Массовый выпуск доступен после сохранения пробного УПД в черновиках Диадока.</p>';
         }
@@ -874,7 +878,8 @@ final class UpdCard
         $amountToken=UpdAmountDecision::token($check);
         $amountDecision=UpdAmountDecision::current($db,$invoice,$month,$check);
         $paymentToken=UpdAmountDecision::paymentToken($check);
-        $paymentDecision=UpdAmountDecision::current($db,$invoice,$month,$check,payment:true);
+        $storedPaymentDecision=UpdAmountDecision::current($db,$invoice,$month,$check,payment:true);
+        $paymentDecision=($storedPaymentDecision['source'] ?? null)===UpdAmountDecision::SHORTFALL ? [] : $storedPaymentDecision;
         $paymentIssue=UpdAmountDecision::paymentIssue($check);
         $shortfall=UpdAmountDecision::shortfall($check);
         $chooseAmount=$amountToken!==null && !$amountDecision;
@@ -888,7 +893,7 @@ final class UpdCard
         }
         if ($paymentDecision) {
             $result=UpdAmountDecision::PAYMENT_CHOICES[$paymentDecision['source']].'.';
-            if ($paymentDecision['source']===UpdAmountDecision::PAID_AMOUNT) {
+            if (UpdAmountDecision::releaseChoice($paymentDecision)!==null) {
                 $result='Сумма для выпуска '.self::moneyText($paymentDecision['amount'])
                     .'. Остаток по счёту '.self::moneyText($paymentDecision['shortfall']).'.';
             }
@@ -914,21 +919,27 @@ final class UpdCard
                 $actions='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision" data-submit-requires-choice disabled>'
                     .'Принять сумму</button>';
             } elseif ($shortfall!==null) {
-                $form.='<label class="field"><span class="field-label">Пояснение</span>'
-                    .'<input class="field-input" name="explanation" type="text" required minlength="8" maxlength="300"></label></form>';
-                $paidBasis=UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month,onPayment:true);
-                $canUsePaid=!isset($paidBasis['reason']) && !UpdClosing::hasReservedInvoice($db,$month,(int)$invoice['id']);
-                $body.=self::decisionHelp(
-                        '«Согласовать расхождение» сохранит решение в сверке. Подготовка УПД по этой оплате останется заблокирована.',
-                        $canUsePaid
-                            ? 'Чтобы подготовить УПД на '.self::moneyText($paidBasis['amount']).', выберите «Выпустить УПД на сумму оплаты». '
-                                .'Остаток сохранится по счёту. Сам выпуск запускается отдельно.'
-                            : ($paidBasis['reason'] ?? 'Этот счёт уже в журнале выпуска УПД.'))
-                    .$form;
-                $actions='<button type="submit" class="btn '.($canUsePaid ? 'btn-secondary' : 'btn-success-solid')
-                    .'" form="upd-amount-decision" name="source" value="'.UpdAmountDecision::SHORTFALL.'">Согласовать расхождение</button>';
-                if ($canUsePaid) $actions.='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision" name="source" value="'
-                    .UpdAmountDecision::PAID_AMOUNT.'">Выпустить УПД на сумму оплаты</button>';
+                $fullBasis=UpdReleaseBasis::inspect($db,$invoice,$check,$amountDecision,$month,UpdAmountDecision::BILLED_AMOUNT);
+                $reason=$fullBasis['reason'] ?? (UpdClosing::hasReservedInvoice($db,$month,(int)$invoice['id'])
+                    ? 'Этот счёт уже в журнале выпуска УПД.' : null);
+                if ($reason!==null) {
+                    $body.=self::decisionHelp($reason);
+                } else {
+                    $body.=$form.'</form>';
+                    $actions='<button type="submit" class="btn btn-danger" form="upd-amount-decision" name="source" value="'
+                        .UpdAmountDecision::BILLED_AMOUNT.'">Выпустить УПД на сумму счёта 1С</button>';
+                    $help=['Красная кнопка выберет полную сумму счёта '.self::moneyText($fullBasis['amount']).'.'];
+                    try {
+                        $paidBasis=UpdReleaseBasis::onPayment($fullBasis,$fullBasis['received_amount']);
+                        array_unshift($help,'Зелёная кнопка выберет сумму оплаты '.self::moneyText($paidBasis['amount']).'.');
+                        $actions.='<button type="submit" class="btn btn-success-solid" form="upd-amount-decision" name="source" value="'
+                            .UpdAmountDecision::PAID_AMOUNT.'">Выпустить УПД на сумму оплаты</button>';
+                    } catch (\DomainException $error) {
+                        $help[]=$error->getMessage();
+                    }
+                    $body.=self::decisionHelp('Выберите сумму УПД. Оплата и долг по счёту останутся прежними.',...$help)
+                        .'<p class="registry-ui-modal-text">Сам выпуск запускается в окне «Подготовить УПД за месяц».</p>';
+                }
             } else {
                 $body.=$form.'</form>';
                 $actions=self::issueDecisionButtons('upd-amount-decision');
@@ -936,7 +947,7 @@ final class UpdCard
         }
         if (($amountDecision || $paymentDecision) && $invoice['status']==='active' && empty($row['draft'])
             && !isset($row['original']) && $row['status']!=='Исключён' && UpdAmountDecision::canDecide()) {
-            $body.=self::reopenForm($invoice,$month,$filter,'amount',$amountDecision,$paymentDecision);
+            $body.=self::reopenForm($invoice,$month,$filter,'amount',$amountDecision,$storedPaymentDecision);
             $actions=self::reopenButton().$actions;
         }
         if ($body==='') $body=self::decisionHelp('По этому счёту больше нет расхождения в суммах.');

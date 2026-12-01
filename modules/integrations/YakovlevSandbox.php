@@ -161,9 +161,10 @@ final class YakovlevSandbox
 
     public static function closingSettings(string $month): array
     {
-        if (getenv('APP_STAND')!=='ui') return [];
-        $path=APP_ROOT.'/.local/onec-yakovlev-monthly-closing.json';
-        if (!is_file($path)) return [];
+        if (getenv('APP_STAND')!=='ui' || !preg_match('/\A[0-9]{4}-(?:0[1-9]|1[0-2])\z/D',$month)) return [];
+        $path=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-'.$month.'.json';
+        if (!file_exists($path) && !is_link($path)) $path=APP_ROOT.'/.local/onec-yakovlev-monthly-closing.json';
+        if (!is_file($path) && !is_link($path)) return [];
         if (is_link($path) || filesize($path)>8192) throw new \RuntimeException('ONEC_MONTHLY_CONFIG');
         $setting=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
         if (($setting['scope'] ?? null)!=='yakovlev-monthly-rent-draft' || ($setting['month'] ?? null)!==$month
