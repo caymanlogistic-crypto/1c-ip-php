@@ -21,23 +21,29 @@
     const view = new URL(endpoint);
     view.search = new URLSearchParams({month: body.get('month'), flag: body.get('flag'), view: 'prepare'}).toString();
     const dialog = form.closest('dialog');
-    const progress = dialog?.querySelector('[data-upd-closing-progress]');
+    const progressDialog = dialog.querySelector('#upd-closing-progress');
     const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button')];
+    const progressUI = window.PlanexOperationProgress;
+    const progress = progressUI.open(progressDialog, event.submitter?.textContent.trim(), 'Проверяем состояние выпуска…');
     const request = async () => {
-      const response = await fetch(endpoint, {method:'POST', body, headers:{'X-Upd-Closing':'1'}});
-      if (!(response.headers.get('Content-Type') || '').includes('application/json')) {
+      const response = await fetch(endpoint, {method:'POST', body, headers:{'X-Upd-Closing':'1', Accept:progressUI.streamType}});
+      const type = response.headers.get('Content-Type') || '';
+      let result;
+      if (type.startsWith(progressUI.streamType)) result = await progressUI.read(response, progress);
+      if (type.includes('application/json')) result = await response.json();
+      if (!result) {
         throw new Error('Связь с ERP прервалась. Откройте журнал и проверьте сохранённый статус.');
       }
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message);
+      if (!response.ok || result.status >= 400) throw new Error(result.message);
       return result;
     };
 
     closingRunning = true;
     buttons.forEach(button => { button.disabled = true; });
-    if (progress) progress.textContent = 'Выполняется проверка в 1С и Диадоке…';
     try {
       let result = await request();
+      let conclusion = result.message;
+      let failed = Boolean(result.failed);
       if (action === 'upd.closing-batch') {
         body.set('action', 'upd.closing-next');
         let count = 0;
@@ -47,15 +53,16 @@
           result = await request();
           if (result.processed) count++;
           if (result.failed) errors++;
-          if (progress) progress.textContent = `Обработано ${count}. Требуют проверки ${errors}.`;
+          progress.setState(`Обработано ${count}. Требуют проверки ${errors}.`);
         } while (result.processed && dialog.open);
+        conclusion = `Обработано ${count}. Требуют проверки ${errors}.`;
+        failed = errors > 0;
       }
-      if (dialog.open) location.assign(view);
+      progress.finish(conclusion, failed);
     } catch (error) {
-      if (progress) progress.textContent = error.message;
+      progress.finish(error.message, true);
     } finally {
-      closingRunning = false;
-      buttons.forEach(button => { button.disabled = false; });
+      progressDialog.addEventListener('close', () => location.assign(view), {once:true});
     }
   }, true);
 

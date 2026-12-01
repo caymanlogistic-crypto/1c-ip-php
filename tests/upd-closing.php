@@ -78,7 +78,9 @@ $onecExchange=static function(string $method,string $url,array $headers,?array $
 };
 $drafts=[];
 $draftLost=true;
-$diadocExchange=static function(string $method,string $url,array $headers,?string $body)use(&$drafts,&$draftLost,$seller,$buyer,$sellerBox,$buyerBox):array {
+$duplicateOnNextPage=false;
+$diadocExchange=static function(string $method,string $url,array $headers,?string $body)use(
+    &$drafts,&$draftLost,&$duplicateOnNextPage,$seller,$buyer,$sellerBox,$buyerBox):array {
     $path=parse_url($url,PHP_URL_PATH);
     parse_str(parse_url($url,PHP_URL_QUERY) ?? '',$query);
     return match ($path) {
@@ -87,7 +89,20 @@ $diadocExchange=static function(string $method,string $url,array $headers,?strin
             'Boxes'=>[['BoxIdGuid'=>$sellerBox['box']]]]]]],
         '/V3/GetCounteragents'=>[200,['Counteragents'=>[['CurrentStatus'=>'IsMyCounteragent','Organization'=>['Inn'=>$buyer['inn'],
             'Kpp'=>$buyer['kpp'],'IsActive'=>true,'FnsParticipantId'=>$buyer['edo'],'Boxes'=>[['BoxIdGuid'=>$buyerBox['box']]]]]]]],
-        '/V3/GetDocuments'=>[200,['Documents'=>[]]],
+        '/V3/GetDocuments'=>(static function()use($method,$query,$sellerBox,$buyerBox,$duplicateOnNextPage):array {
+            $firstPage=['boxId'=>$sellerBox['box'],'counteragentBoxId'=>$buyerBox['box'],
+                'filterCategory'=>'UniversalTransferDocument.Outbound','fromDocumentDate'=>'30.11.2026','toDocumentDate'=>'30.11.2026'];
+            if ($method!=='GET' || !in_array($query,[$firstPage,$firstPage+['afterIndexKey'=>'next page/+']],true)) {
+                throw new LogicException('Search must use recipient and date without documentNumber.');
+            }
+            $other=['DocumentNumber'=>'999','DocumentDate'=>'30.11.2026','IndexKey'=>'next page/+'];
+            if (isset($query['afterIndexKey'])) {
+                return [200,['Documents'=>[['DocumentNumber'=>'1235','DocumentDate'=>'30.11.2026']]]];
+            }
+            if ($duplicateOnNextPage) return [200,['Documents'=>array_fill(0,100,$other)]];
+            $removed=['DocumentNumber'=>'1235','DocumentDate'=>'30.11.2026','IsDeleted'=>true];
+            return [200,['Documents'=>[$other,$removed]]];
+        })(),
         '/V3/PostMessage'=>(static function()use($body,$query,&$drafts,&$draftLost):array {
             $payload=json_decode($body,true,16,JSON_THROW_ON_ERROR);
             $title=$payload['DocumentAttachments'][0];
@@ -123,6 +138,17 @@ $persist=static function(array $row)use(&$stages):void { $stages[]=$row['stage']
 
 try {
     for ($attempt=0;$attempt<2;$attempt++) {
+        if ($attempt===1) {
+            $duplicateOnNextPage=true;
+            try {
+                $provider->issue($intent,[],$persist);
+                throw new LogicException('Expected an existing outgoing UPD to block the draft.');
+            } catch (RuntimeException $error) {
+                closingCheck($error->getMessage()==='УПД с этим номером и датой уже есть в исходящих Диадока.' && !$drafts,
+                    'existing outgoing UPD on the next page blocks creation before PostMessage');
+            }
+            $duplicateOnNextPage=false;
+        }
         try {
             $provider->issue($intent,[],$persist);
             throw new LogicException('Expected lost confirmation.');
