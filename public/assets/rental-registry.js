@@ -172,6 +172,15 @@
   }
 
   document.addEventListener('submit', async event => {
+    const refresh = event.target.closest('form[data-upd-refresh]');
+    if (refresh) {
+      const button = refresh.querySelector('button');
+      if (button.disabled) event.preventDefault();
+      refresh.elements.flag.value = new URLSearchParams(location.search).get('flag') || 'all';
+      button.disabled = true;
+      button.textContent = 'Обновляем данные 1С…';
+      return;
+    }
     const form = event.target.closest('form[data-upd-closing-action]');
     if (!form) return;
     event.preventDefault();
@@ -360,13 +369,18 @@
     const empty = tbody.querySelector('[data-registry-empty]');
     for (const row of rows) {
       const group = row.dataset.updGroup;
-      row.hidden = flag!=='all' && group!==flag && !(flag==='review' && group==='resolved');
+      row.hidden = flag!=='all' && group!==flag && !(flag==='review' && ['resolved','ready'].includes(group));
       if (!row.hidden) visible++;
       tbody.insertBefore(row,empty);
     }
     empty.hidden = visible!==0;
     for (const summary of list.querySelectorAll('[data-upd-totals]')) {
       summary.hidden = summary.dataset.updTotals!==flag;
+    }
+    const prepare = list.querySelector('[data-upd-prepare-review-only]');
+    if (prepare) {
+      prepare.hidden = flag!=='review';
+      prepare.parentElement.toggleAttribute('data-upd-toolbar-with-draft', !prepare.hidden);
     }
     for (const link of list.querySelectorAll('a[data-rental-open]')) {
       const url = localURL(link.href);

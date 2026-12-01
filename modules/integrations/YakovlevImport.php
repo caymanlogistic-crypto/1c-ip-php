@@ -25,14 +25,19 @@ final class YakovlevImport
 
     public function __construct(private \PDO $db, private PrivateStore $store) {}
 
-    public function import(string $tab, string $from, string $to, int $actor, string $requestKey, bool $scheduled = false): array
+    public function import(string $tab, string $from, string $to, int $actor, string $requestKey, bool $scheduled = false,
+        bool $updRefresh = false): array
     {
         if (!isset(self::TABS[$tab])) throw new \InvalidArgumentException('INVALID_IMPORT_TAB');
         if ($tab !== 'parties') self::validatePeriod($from, $to);
         Support::identity($requestKey);
         $scope = ['kind' => 'yakovlev-'.$tab, 'scope_limited' => true];
         if ($tab !== 'parties') $scope += ['from' => $from,'to' => $to];
-        if ($scheduled) {
+        if ($updRefresh) {
+            if ($scheduled || $actor<1 || !in_array($tab,['bank','invoices'],true))
+                throw new \RuntimeException('UPD_REFRESH_IMPORT_NOT_ALLOWED');
+            $scope['trigger']='upd-refresh';
+        } elseif ($scheduled) {
             if (PHP_SAPI !== 'cli' || $actor !== 0) throw new \RuntimeException('SCHEDULED_IMPORT_NOT_ALLOWED');
             $scope['trigger'] = 'hourly';
             if ($tab === 'parties') $scope['party_mirror'] = true;

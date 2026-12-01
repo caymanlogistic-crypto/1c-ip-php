@@ -13,8 +13,9 @@ final class UpdAmountDecision
     public const REOPEN='upd.reopen-discrepancy';
     public const SOURCES=['erp'=>'ERP','onec'=>'1С'];
     public const SHORTFALL='accept-shortfall';
+    public const PAID_AMOUNT='issue-paid-amount';
     public const PAYMENT_CHOICES=['skip'=>'Не выставлять УПД','issue'=>'Выставить УПД',
-        self::SHORTFALL=>'Расхождение по оплате согласовано'];
+        self::SHORTFALL=>'Расхождение по оплате согласовано',self::PAID_AMOUNT=>'Сумма оплаты принята для УПД'];
     private const NS='rental_upd_amount_decision';
     private const PAYMENT_NS='rental_upd_payment_decision';
     private const BASIS_NS='rental_upd_basis_decision';
@@ -113,7 +114,7 @@ final class UpdAmountDecision
         if (!$id || !is_string($source) || !isset((self::SOURCES+self::PAYMENT_CHOICES)[$source]) || !is_string($submitted))
             throw new RuntimeException('Выберите решение.',422);
         $payment=isset(self::PAYMENT_CHOICES[$source]);
-        $acceptShortfall=$source===self::SHORTFALL;
+        $acceptShortfall=in_array($source,[self::SHORTFALL,self::PAID_AMOUNT],true);
         if ($context!==null && ($context!=='basis' || !$payment || $acceptShortfall))
             throw new RuntimeException('Выберите решение.',422);
         $basis=$context==='basis';
@@ -150,7 +151,15 @@ final class UpdAmountDecision
         }
         if ($invoice['status']!=='active' || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён')
             throw new RuntimeException('Решение недоступно для этого счёта.',409);
-        $record=['token'=>$token,'source'=>$source,'amount'=>$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'],
+        $amount=$payment ? null : $check[$source==='erp' ? 'calculated' : 'billed'];
+        if ($source===self::PAID_AMOUNT) {
+            if (UpdClosing::hasReservedInvoice($db,$month,$id))
+                throw new RuntimeException('Счёт уже в журнале выпуска. Сначала завершите текущую операцию.',409);
+            $proof=UpdReleaseBasis::inspect($db,$invoice,$check,self::current($db,$invoice,$month,$check),$month,onPayment:true);
+            if (isset($proof['reason'])) throw new RuntimeException($proof['reason'],409);
+            $amount=$proof['amount'];
+        }
+        $record=['token'=>$token,'source'=>$source,'amount'=>$amount,
             'erp'=>$check['calculated'],'onec'=>$check['billed'],'received'=>$check['received'],
             'invoice_id'=>$id,'contract_id'=>(int)$invoice['contract_id'],'month'=>$month,'actor_id'=>(int)$actor['id'],
             'actor_role'=>$actor['role'],'decision_key'=>$input['command_key'],
@@ -198,6 +207,9 @@ final class UpdAmountDecision
         $token=self::reopenToken(...array_values($decisions));
         if ($token===null || !hash_equals($token,$submitted))
             throw new RuntimeException('Решение изменилось. Откройте его заново.',409);
+        if (($decisions[self::PAYMENT_NS]['source'] ?? null)===self::PAID_AMOUNT
+            && UpdClosing::hasReservedInvoice($db,$month,$id))
+            throw new RuntimeException('Счёт уже в журнале выпуска. Сначала завершите текущую операцию.',409);
 
         $disable=$db->prepare('UPDATE rental_facts SET operative=0 WHERE namespace=? AND source_key=? AND operative=1');
         foreach (array_filter($decisions) as $namespace=>$decision) {
