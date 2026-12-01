@@ -413,9 +413,11 @@
     for (const summary of list.querySelectorAll('[data-upd-totals]')) {
       summary.hidden = summary.dataset.updTotals!==flag;
     }
-    const prepare = list.querySelector('[data-upd-prepare-review-only]');
+    const prepare = list.querySelector('[data-upd-prepare]');
     if (prepare) {
-      prepare.hidden = flag!=='review';
+      prepare.hidden = flag!=='review' && !(flag==='all' && prepare.hasAttribute('data-upd-prepare-all'));
+      prepare.querySelector('a').textContent = flag==='review'
+        ? prepare.dataset.updPrepareLabelReview : prepare.dataset.updPrepareLabelAll;
       prepare.parentElement.toggleAttribute('data-upd-toolbar-with-draft', !prepare.hidden);
     }
     for (const link of list.querySelectorAll('a[data-rental-open]')) {

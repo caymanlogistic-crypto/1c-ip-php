@@ -352,7 +352,7 @@ final class UpdClosing
                 $provider=new YakovlevClosingDocuments($client,progress:$progress);
                 if ($rollback) $provider->rollback($intent,$persist);
                 else $provider->issue($intent,$invoice,$persist);
-                return ['message'=>$rollback ? 'Пробный выпуск откачен.' : ($intent['state']==='onec_only'
+                return ['message'=>$rollback ? 'Счёт снова на сверке.' : ($intent['state']==='onec_only'
                     ? 'УПД создан в 1С. В ЭДО не отправлено. '.$intent['edo_reason']
                     : 'УПД создан и сохранён в черновиках Диадока.')];
             } catch (\Throwable $error) {
