@@ -203,19 +203,73 @@ final class UpdClosing
         return in_array(UpdClosingBatch::state($db,$month,UpdClosingBatch::current($db,$month)),['starting','running'],true);
     }
 
-    public static function eligible(PDO $db,array $invoice,array $check,string $month): array
+    public static function scheduleCounts(PDO $db,string $month): array
     {
-        if (!in_array($invoice['kind'],['Аренда','Первый период'],true) || ($check['party_type'] ?? null)!=='company') {
+        $checks=UpdOnecCheck::load($db,$month);
+        $journal=self::journal($db,$month);
+        $counts=['issued'=>0,'ready'=>0,'discrepancies'=>0,'pending'=>0,'failed'=>0,'samples'=>0];
+        $issued=[];
+        $rentAmounts=[];
+        foreach (UpdRegister::invoices($db,$month) as $invoice) {
+            if (!in_array($invoice['kind'],['Аренда','Первый период'],true)) continue;
+            $id=(int)$invoice['id'];
+            $entry=$journal[$id] ?? [];
+            $state=$entry['state'] ?? null;
+            if ($state!==null && $state!=='rolled_back') {
+                if ($state==='saved' || $state==='onec_only') {
+                    if ($entry['mode']==='sample') $counts['samples']++;
+                    else $issued[$entry['sale'] ?? 'invoice:'.$id]=[
+                        'state'=>$state,'party'=>$invoice['party_name'],'reason'=>$entry['edo_reason'] ?? null,
+                    ];
+                } elseif ($state==='running' || $state==='queued') $counts['pending']++;
+                else $counts['failed']++;
+                continue;
+            }
+            $check=$checks[$id] ?? [];
+            $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$check['party_type'] ?? null);
+            if (isset($row['original'])) {
+                $original=$row['original']['record'];
+                // A saved archive can lag behind a confirmed rollback.
+                if ($state==='rolled_back' && ($entry['sale'] ?? null)===$original['source_key']) $counts['discrepancies']++;
+                else $issued[$original['source_key']] ??= ['state'=>'unknown'];
+                continue;
+            }
+            $proof=self::eligible($db,$invoice,$check,$month,$row);
+            if (!empty($proof['excluded'])) continue;
+            $counts[isset($proof['reason']) ? 'discrepancies' : 'ready']++;
+        }
+        $counts['issued']=count($issued);
+        $counts['drafts']=$counts['onec_only']=$counts['edo_unknown']=0;
+        $counts['no_exchange']=[];
+        foreach ($issued as $document) {
+            if ($document['state']==='saved') $counts['drafts']++;
+            elseif ($document['state']==='onec_only') {
+                $counts['onec_only']++;
+                if ($document['reason']===YakovlevClosingDocuments::NO_EXCHANGE) {
+                    $counts['no_exchange'][$document['party']]=true;
+                }
+            } else $counts['edo_unknown']++;
+        }
+        $counts['no_exchange']=array_keys($counts['no_exchange']);
+        $counts['remaining']=$counts['ready']+$counts['discrepancies']+$counts['pending']+$counts['failed']+$counts['samples'];
+        return $counts;
+    }
+
+    public static function eligible(PDO $db,array $invoice,array $check,string $month,?array $row=null): array
+    {
+        if (!in_array($invoice['kind'],['Аренда','Первый период'],true)) {
             return ['reason'=>'Выпуск доступен для проверенной аренды организаций.'];
         }
         $amounts=[];
-        $row=UpdRegister::row($db,$invoice,$month,$amounts,$check['party_type']);
+        $row ??= UpdRegister::row($db,$invoice,$month,$amounts,$check['party_type'] ?? null);
+        if (!$check) $check=UpdOnecCheck::compare(UpdReconciliation::amounts($db,$invoice,$row,$month,$amounts)['charge'],null,null);
         $decision=UpdAmountDecision::current($db,$invoice,$month,$check);
         $payment=UpdAmountDecision::current($db,$invoice,$month,$check,payment:true);
         $basisDecision=UpdAmountDecision::basisDecision($db,$invoice,$month,UpdAmountDecision::basisToken($invoice,$row,$check));
         if ($row['status']==='Исключён' || ($payment['source'] ?? null)==='skip' || ($basisDecision['source'] ?? null)==='skip') {
-            return ['reason'=>'По этому счёту принято решение не выпускать УПД.'];
+            return ['reason'=>'По этому счёту принято решение не выпускать УПД.','excluded'=>true];
         }
+        if (($check['party_type'] ?? null)!=='company') return ['reason'=>'Выпуск доступен для проверенной аренды организаций.'];
         if (isset($row['original'])) return ['reason'=>'По этому счёту есть подтверждённый УПД 1С.'];
         return UpdReleaseBasis::forDecision($db,$invoice,$check,$decision,$month,$payment);
     }

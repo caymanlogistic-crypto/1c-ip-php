@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Auth, PagePolicy, View};
+use App\{Auth, DB, Http, PagePolicy, View};
 use DateTimeImmutable;
+use DateTimeZone;
 use RuntimeException;
 
 final class DocumentSchedulePage
@@ -22,8 +23,12 @@ final class DocumentSchedulePage
     public static function page(): string
     {
         RegularInvoice::requireAccess(1);
-        $month = UpdRegister::month($_GET['month'] ?? date('Y-m'));
+        $month = UpdRegister::month($_GET['month'] ?? self::defaultMonth());
         $type = $_GET['type'] ?? '';
+        if ($type === '' && ($_GET['upd_status'] ?? null)==='1') {
+            header('Cache-Control: no-store');
+            Http::json(self::updStatus($month));
+        }
         if ($type === '') return self::listing($month);
         if (!is_string($type) || !isset(self::ENTRIES[$type]) || $type === 'upd') {
             throw new RuntimeException('Выпуск не найден.',404);
@@ -46,24 +51,78 @@ final class DocumentSchedulePage
             $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
                 .'<div class="registry-ui-reason">За '.View::e(mb_strtolower(MonthlyRentReconciliationPage::monthLabel($period))).'</div>';
             if ($type === 'upd') {
-                $status = 'Доступна сверка УПД';
+                $summary = self::updStatus($period);
+                $status = '<div role="status" data-upd-schedule-status="'.View::e(self::route($period).'&upd_status=1').'"'
+                    .' data-upd-schedule-watch="'.($summary['watch'] ? '1' : '0').'">'.$summary['html'].'</div>';
                 $action = '<a class="btn btn-primary" href="'.View::e(UpdCard::route($period)).'">Сверить УПД</a>';
             } else {
-                $status = 'Расчёт не выполнен';
+                $status = $reviewDate === '—' || $issueDate === '—' ? 'Уточнить рабочий календарь' : 'Расчёт не выполнен';
                 $action = '<button class="btn btn-secondary" type="button" disabled aria-label="'
                     .View::e('Подробности: '.$title).'" aria-description="'.View::e($status).'">Подробности</button>';
+                $status = View::e($status);
             }
-            if ($reviewDate === '—' || $issueDate === '—') $status = 'Уточнить рабочий календарь';
-            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), View::e($status), $action];
+            $rows[] = [$document, View::e($reviewDate), View::e($issueDate), $status, $action];
         }
 
         $table = Controller::table(['Документы','Проверка','Плановый выпуск','Состояние','Действия'],$rows,
             ['text','text','text','text','text'],inferRowLinks:false,profile:'rental-issue-schedule');
         $cycle = MonthlyRentReconciliationPage::monthLabel($month).' — '
             .MonthlyRentReconciliationPage::monthLabel($nextMonth);
-        $body = View::heading(self::TITLE,$cycle)
+        $previousMonth = (new DateTimeImmutable($month.'-01'))->modify('-1 month')->format('Y-m');
+        $months = '';
+        foreach ([$previousMonth,$nextMonth] as $neighbor) {
+            $months .= '<a class="btn btn-secondary" href="'.View::e(self::route($neighbor)).'">'
+                .View::e(MonthlyRentReconciliationPage::monthLabel($neighbor)).'</a>';
+        }
+        $body = View::heading(self::TITLE,$cycle,actions:$months)
             .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$table.'</section>';
-        return View::page(self::TITLE,$body,self::MENU_KEY);
+        return View::page(self::TITLE,$body,self::MENU_KEY,['upd-schedule-status.js']);
+    }
+
+    private static function defaultMonth(): string
+    {
+        $today = new DateTimeImmutable('today',new DateTimeZone('Europe/Moscow'));
+        $month = $today->format('Y-m');
+        $issue = PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null;
+        return $issue!==null && $today->format('Y-m-d') >= $issue
+            ? $month : $today->modify('first day of previous month')->format('Y-m');
+    }
+
+    private static function updStatus(string $month): array
+    {
+        $counts = UpdClosing::scheduleCounts(DB::pdo(),$month);
+        $watch = $counts['pending']>0 || ($counts['ready']>0 && UpdClosing::date($month)!==null);
+        $finished = $counts['remaining']===0;
+        if ($finished && !$counts['issued']) {
+            return ['watch'=>$watch,'html'=>'За этот месяц нет счетов, по которым нужно оформить УПД.'];
+        }
+        $html = $finished
+            ? '<strong class="registry-ui-success registry-ui-schedule-complete">Выпуск УПД за месяц завершён</strong>' : '';
+        $html .= '<div>УПД оформлено <strong>'.$counts['issued'].'</strong></div>';
+        if ($counts['issued']) {
+            $html .= '<div>Сохранено в черновиках Диадока <strong>'.$counts['drafts'].'</strong></div>'
+                .'<div>Оформлено только в 1С <strong>'.$counts['onec_only'].'</strong></div>';
+            if ($counts['no_exchange']) {
+                $html .= '<div class="registry-ui-error">В ЭДО не отправлено. Нет активного обмена с '
+                    .View::e(implode(', ',$counts['no_exchange'])).'.</div>';
+            }
+            if ($counts['edo_unknown']) $html .= '<div>Нет данных об ЭДО по УПД из 1С <strong>'.$counts['edo_unknown'].'</strong></div>';
+        }
+        if ($finished) {
+            $html .= '<div>Больше выпускать УПД за этот месяц не нужно.</div>';
+            if ($counts['drafts']) $html .= '<div>Черновики можно подписать и отправить в Диадоке.</div>';
+            return compact('html','watch');
+        }
+        $html .= '<div>Готово к выпуску ещё <strong>'.$counts['ready'].'</strong></div>'
+            .'<div>Счетов с расхождениями <strong>'.$counts['discrepancies'].'</strong></div>';
+        foreach (['pending'=>'В очереди или в работе','failed'=>'Выпуск нужно проверить','samples'=>'Оформлено в пробе на пять компаний'] as $key=>$label) {
+            if ($counts[$key]) $html .= '<div>'.View::e($label).' <strong>'.$counts[$key].'</strong></div>';
+        }
+        if ($counts['discrepancies']) {
+            $html .= '<div class="registry-ui-reason">Примите решение по расхождениям и запустите массовый выпуск'
+                .($counts['issued'] ? ' ещё раз' : '').'.</div>';
+        }
+        return compact('html','watch');
     }
 
     private static function detail(string $month,string $type): string

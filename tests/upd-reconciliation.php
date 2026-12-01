@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,OnecMapping,Support,YakovlevImport};
-use Modules\Rental\{Access,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdClosing,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
+use Modules\Rental\{Access,DocumentSchedulePage,InvoiceReport,Service,UpdAmountDecision,UpdCard,UpdClosing,UpdEvidence,UpdInvoiceDifference,UpdOnecCheck,UpdPaymentPurpose,UpdReconciliation,UpdRegister};
 
 $db=DB::pdo();
 if (PHP_SAPI!=='cli' || !preg_match('/^ipphp_task_[a-z0-9_]{1,20}$/D',(string)$db->query('SELECT DATABASE()')->fetchColumn()))
@@ -316,6 +316,20 @@ try {
     $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
         VALUES(?,'OPEN-UPD-DIFFERENCE',?,'Аренда',?,3000,0,'2026-11-20','2026-11-30','active',0,'{}')")
         ->execute([$invoice+1,$contract,$month]);
+    $schedule=static function() use ($month): string {
+        $previous=$_GET;
+        try {
+            $_GET=['month'=>$month];
+            return DocumentSchedulePage::page();
+        } finally { $_GET=$previous; }
+    };
+    $counts=UpdClosing::scheduleCounts($db,$month);
+    $scheduleHtml=$schedule();
+    $expect($counts['ready']>=1 && $counts['discrepancies']>=1
+        && str_contains($scheduleHtml,'Готово к выпуску ещё <strong>'.$counts['ready'].'</strong>')
+        && str_contains($scheduleHtml,'Счетов с расхождениями <strong>'.$counts['discrepancies'].'</strong>')
+        && str_contains($scheduleHtml,'/rental/upd?month='.$month)
+        && str_contains($scheduleHtml,'30.11.2026'),'The schedule shows the actual eligible accounts and open issues for its selected period.');
     $_GET=['month'=>$month,'flag'=>'review'];
     $html=UpdCard::page();
     $expect(str_contains($html,'data-upd-prepare-review-only><a') && str_contains($html,'Подготовить УПД за месяц'),
@@ -326,7 +340,7 @@ try {
         && !str_contains($html,'OPEN-UPD-DIFFERENCE'),'Preparation uses the approved payment and leaves out the unresolved invoice.');
     $expect(str_contains($html,'Дата УПД по графику — 30.11.2026.')
         && str_contains($html,'нужно настроить выпуск в 1С и Диадоке')
-        && preg_match('~<button[^>]+ disabled[^>]*>Запустить массовый выпуск</button>~',$html)===1
+        && preg_match('~<button[^>]+ disabled[^>]*>Массовый выпуск по счетам без расхождений</button>~',$html)===1
         && preg_match('~<button[^>]+ disabled[^>]*>Создать пробный УПД</button>~',$html)===1,
         'The forecast shows why the two visible release buttons are unavailable before configuration.');
     $profilePath=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-'.$month.'.json';
@@ -350,12 +364,46 @@ try {
         $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?")
             ->execute([Support::json($entry),$month.':'.$invoice]);
         $livePreview=UpdCard::page();
-        $expect(preg_match('~<button[^>]+>Запустить массовый выпуск</button>~',$livePreview,$batchButton)===1
+        $expect(preg_match('~<button[^>]+>Массовый выпуск по счетам без расхождений</button>~',$livePreview,$batchButton)===1
             && !str_contains($batchButton[0],' disabled'),'Successful trial evidence enables mass release.');
+        foreach (['all','figures'] as $filtered) {
+            $_GET=['month'=>$month,'view'=>'prepare','flag'=>$filtered];
+            $expect(!str_contains(UpdCard::page(),'data-upd-closing-action="upd.closing-batch"'),
+                'Mass release is hidden in All with unresolved issues and in Discrepancies.');
+        }
         $batch=Service::command(UpdClosing::BATCH,['month'=>$month,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))]);
         $journal=UpdClosing::journal($db,$month);
         $expect(isset($batch['batch']) && $journal[$invoice]['mode']==='batch' && !isset($journal[$invoice+1]),
             'Mass release reserves ready invoices while leaving unresolved ones out.');
+        $queued=UpdClosing::scheduleCounts($db,$month);
+        $expect($queued['pending']===$counts['pending']+1 && $queued['ready']===$counts['ready']-1,
+            'A reserved invoice moves from ready to the queue in the schedule.');
+        $finish=$db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?");
+        $edoReason='В Диадоке нет действующего обмена с контрагентом по ИНН и КПП.';
+        $finish->execute([Support::json(array_replace($journal[$invoice],['state'=>'onec_only','edo_reason'=>$edoReason])),$month.':'.$invoice]);
+        $issued=UpdClosing::scheduleCounts($db,$month);
+        $incompleteSchedule=$schedule();
+        $expect($issued['issued']===$counts['issued']+1 && $issued['onec_only']===$counts['onec_only']+1
+            && in_array('Локальная сверка УПД',$issued['no_exchange'],true) && $issued['discrepancies']===$counts['discrepancies']
+            && str_contains($incompleteSchedule,'Примите решение по расхождениям и запустите массовый выпуск ещё раз.')
+            && !str_contains($incompleteSchedule,'Выпуск УПД за месяц завершён'),
+            'A completed 1C release counts as issued while the open discrepancy prevents the final message.');
+        $_GET=['month'=>$month];
+        $expect(str_contains(UpdCard::page(),'<span class="registry-ui-status registry-ui-error">В ЭДО не отправлено. '.$edoReason.'</span>'),
+            'The register highlights the reason for issuing only in 1C in red.');
+        $db->prepare("UPDATE invoices SET status='revoked' WHERE id=?")->execute([$invoice+1]);
+        $remaining=UpdClosing::scheduleCounts($db,$month);
+        $expect($remaining['discrepancies']===$issued['discrepancies']-1
+            && str_contains($schedule(),'Выпуск УПД за месяц завершён')===($remaining['remaining']===0),
+            'An excluded invoice does not hold up the final status.');
+        $finish->execute([Support::json(array_replace($journal[$invoice],['state'=>'saved'])),$month.':'.$invoice]);
+        $drafts=UpdClosing::scheduleCounts($db,$month);
+        $expect($drafts['issued']===$remaining['issued'] && $drafts['drafts']===$remaining['drafts']+1
+            && $drafts['onec_only']===$remaining['onec_only']-1 && str_contains($schedule(),'Сохранено в черновиках Диадока'),
+            'A confirmed Diadoc draft is counted once in the release and remains identified as a draft.');
+        $_GET=['month'=>$month,'view'=>'prepare'];
+        $expect(str_contains(UpdCard::page(),'>Запустить массовый выпуск</button>'),
+            'All shows the mass release control after the last discrepancy is resolved.');
         $decemberPath=APP_ROOT.'/.local/onec-yakovlev-monthly-closing-2026-12.json';
         $decemberProfile=fopen($decemberPath,'xb');
         if (!$decemberProfile) throw new RuntimeException('An unused December closing profile is required.');

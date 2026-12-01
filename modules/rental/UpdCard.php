@@ -363,7 +363,8 @@ final class UpdCard
 
     private static function draftPreview(string $month,string $filter,int $issues,array $ready,array $drafts,array $release,array $journal,array $availability): string
     {
-        if ($availability['date']!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$availability);
+        $showBatch=$filter==='review' || ($filter==='all' && $issues===0);
+        if ($availability['date']!==null || $journal) return self::closingPreview($month,$filter,$release,$journal,$availability,$showBatch);
         $actions='';
         if ($issues>0 && $filter!=='review') {
             $body=RentalUI::alert('В списке снова есть открытые расхождения.','','warning');
@@ -421,8 +422,8 @@ final class UpdCard
                 $body='<p class="registry-ui-modal-help">Подтверждено '.$confirmed.' из '.count($release).'.</p>';
                 $body.='<p class="registry-ui-modal-text" id="upd-closing-batch-note">'
                     .View::e(UpdClosing::availabilityText($availability)).'</p>';
-                $actions.=self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД',disabled:true)
-                    .self::closingForm($month,$filter,UpdClosing::BATCH,'Запустить массовый выпуск',disabled:true);
+                $actions.=self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД',disabled:true);
+                if ($showBatch) $actions.=self::closingForm($month,$filter,UpdClosing::BATCH,self::batchLabel($filter),disabled:true);
             }
             $body.=$queue;
         }
@@ -430,7 +431,13 @@ final class UpdCard
             closeLabel:$actions ? 'Отмена' : 'Закрыть',returnUrl:self::route($month,filter:$filter));
     }
 
-    private static function closingPreview(string $month,string $filter,array $release,array $journal,array $availability): string
+    private static function batchLabel(string $filter,bool $pending=false): string
+    {
+        if ($pending) return $filter==='review' ? 'Продолжить выпуск без расхождений' : 'Продолжить массовый выпуск';
+        return $filter==='review' ? 'Массовый выпуск по счетам без расхождений' : 'Запустить массовый выпуск';
+    }
+
+    private static function closingPreview(string $month,string $filter,array $release,array $journal,array $availability,bool $showBatch): string
     {
         $date=$availability['date'];
         $trialAvailable=$date!==null;
@@ -475,13 +482,14 @@ final class UpdCard
         $actions=self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД',disabled:$choices===0)
             .self::closingForm($month,$filter,UpdClosing::SAMPLE,$samplePending ? 'Продолжить пробу на 5 компаний' : 'Пробный выпуск на 5 компаний',
                 disabled:!$samplePending)
-            .self::closingForm($month,$filter,UpdClosing::SAMPLE_ROLLBACK,'Откатить пробные УПД',disabled:$date===null,hidden:!$sampleRows)
-            .self::closingForm($month,$filter,UpdClosing::BATCH,$pending ? 'Продолжить массовый выпуск' : 'Запустить массовый выпуск',
-                disabled:!$batchReady);
+            .self::closingForm($month,$filter,UpdClosing::SAMPLE_ROLLBACK,'Откатить пробные УПД',disabled:$date===null,hidden:!$sampleRows);
+        if ($showBatch) {
+            $actions.=self::closingForm($month,$filter,UpdClosing::BATCH,self::batchLabel($filter,$pending),disabled:!$batchReady);
+        }
         $body=self::errorNotice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status"'
             .($date===null ? ' id="upd-closing-batch-note"' : '').'>'
             .View::e($date===null ? UpdClosing::availabilityText($availability) : 'Дата УПД '.Documents::dateText($date)).'</p>';
-        if ($date!==null && !$batchReady) {
+        if ($showBatch && $date!==null && !$batchReady) {
             $body.='<p class="registry-ui-modal-help" id="upd-closing-batch-note">Массовый выпуск доступен после сохранения пробного УПД в черновиках Диадока.</p>';
         }
         $url=self::route($month,filter:$filter).'&view=';
@@ -533,7 +541,7 @@ final class UpdCard
             default=>'',
         };
         return '<span class="registry-ui-status'.$class.'">'.View::e($status).'</span>'
-            .($state==='onec_only' ? self::note('В ЭДО не отправлено. '.($entry['edo_reason'] ?? '')) : '');
+            .($state==='onec_only' ? self::note('В ЭДО не отправлено. '.($entry['edo_reason'] ?? ''),error:true) : '');
     }
 
     private static function closingRegistryEntry(array $entry): string
@@ -586,7 +594,8 @@ final class UpdCard
         $id=$action===UpdClosing::TRIAL ? ' id="upd-closing-trial"' : '';
         $prompt=match ($action) {
             UpdClosing::TRIAL=>'Создать один УПД в 1С? При действующем обмене ERP сохранит черновик в Диадоке.',
-            UpdClosing::BATCH=>'Запустить выпуск по всем готовым счетам за выбранный месяц? Выбор счёта в таблице относится только к пробному УПД.',
+            UpdClosing::BATCH=>($filter==='review' ? 'Запустить выпуск только по счетам без расхождений за выбранный месяц?'
+                : 'Запустить выпуск по всем готовым счетам за выбранный месяц?').' Выбор счёта в таблице относится только к пробному УПД.',
             UpdClosing::SAMPLE=>'Создать по одному УПД в 1С для пяти компаний? При действующем обмене ERP сохранит черновики в Диадоке.',
             UpdClosing::SAMPLE_ROLLBACK=>'Удалить черновики Диадока и документы 1С, созданные пробным выпуском на пять компаний?',
             UpdClosing::ROLLBACK=>'Удалить черновик Диадока и созданные пробным выпуском документы 1С?',
@@ -596,7 +605,10 @@ final class UpdCard
             .'" data-confirm-label="'.View::e($label).'"'.(in_array($action,[UpdClosing::ROLLBACK,UpdClosing::SAMPLE_ROLLBACK],true) ? '' : ' data-confirm-tone="success"');
         $form='<form'.$id.' method="post" action="'.self::ROUTE.'" data-upd-closing-action="'.View::e($action)
             .'" class="inline-actions"'.(in_array($entry['mode'] ?? null,['batch','sample'],true) ? ' data-upd-batch-row' : '')
-            .($hidden ? ' hidden' : '').$confirmation.'>';
+            .($hidden ? ' hidden' : '').$confirmation;
+        if ($action===UpdClosing::BATCH) $form.=' data-upd-batch-start="'.View::e(self::batchLabel($filter))
+            .'" data-upd-batch-resume="'.View::e(self::batchLabel($filter,true)).'"';
+        $form.='>';
         $fields=['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'action'=>$action,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))];
         if ($entry) $fields+=['id'=>(string)$entry['invoice_id'],'operation'=>$entry['operation']];
         foreach ($fields as $field=>$value) $form.=PremisesActsCard::hidden($field,$value);
