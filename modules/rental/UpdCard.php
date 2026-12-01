@@ -379,13 +379,14 @@ final class UpdCard
             $eligible=$item['reason']===null && (!$entry || $state==='rolled_back');
             if ($eligible && $trialAvailable) {
                 ++$choices;
-                $number='<label class="registry-ui-checkbox"><input form="upd-closing-trial" type="radio" name="id" required value="'.$id.'"> '.$number.'</label>';
+                $number='<label class="radio-item"><input form="upd-closing-trial" type="radio" name="id" required value="'.$id.'">'
+                    .'<span class="radio-mark" aria-hidden="true"></span><span>'.$number.'</span></label>';
             }
             $status=match ($state) {
                 'saved'=>'Черновик в Диадоке · УПД № '.InvoiceDocument::number($entry['number']),
                 'queued'=>'В очереди', 'running'=>'Выполняется · '.$entry['stage'],
                 'error'=>($entry['stage']==='preflight' ? 'Проверка перед выпуском' : $entry['stage']).'. '.$entry['error'],
-                'rolled_back'=>'Пробный выпуск откачен',
+                'rolled_back'=>$entry['mode']==='trial' ? 'Пробный выпуск откачен' : $entry['stage'],
                 default=>$item['reason'] ?? ($item['amount_decision'] ? 'Сумма 1С принята' : 'Готов к выпуску'),
             };
             $cell=View::e($status);
@@ -405,25 +406,29 @@ final class UpdCard
             }
             $rows[]=[$number,View::e($invoice['party_name']),self::money($item['amount'] ?? $entry['basis']['amount'] ?? null),$cell];
         }
-        $actions=$choices ? self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД') : '';
-        if ($date!==null && UpdClosing::reviewed($journal)) {
-            $actions.=self::closingForm($month,$filter,UpdClosing::BATCH,$pending ? 'Продолжить очередь' : 'Запустить остальные');
-        }
-        $body=self::errorNotice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status">'
+        $batchReady=$date!==null && UpdClosing::reviewed($journal);
+        $actions=self::closingForm($month,$filter,UpdClosing::TRIAL,'Создать пробный УПД',disabled:$choices===0)
+            .self::closingForm($month,$filter,UpdClosing::BATCH,$pending ? 'Продолжить массовый выпуск' : 'Запустить массовый выпуск',
+                disabled:!$batchReady);
+        $body=self::errorNotice().'<p class="registry-ui-modal-help" data-upd-closing-progress role="status"'
+            .($date===null ? ' id="upd-closing-batch-note"' : '').'>'
             .($date===null ? 'Для выпуска за этот месяц требуется подтвердить дату.' : 'Дата УПД '.Documents::dateText($date)).'</p>';
+        if ($date!==null && !$batchReady) {
+            $body.='<p class="registry-ui-modal-help" id="upd-closing-batch-note">Массовый выпуск доступен после сохранения пробного УПД в черновиках Диадока.</p>';
+        }
         $body.='<div class="registry-ui-review-terms">'.Controller::table(['Счёт','Арендатор','Сумма УПД','Статус'],$rows,
             ['text','flex','money','text'],inferRowLinks:false,profile:'rental-upd-drafts').'</div>';
         $body.=YakovlevTestProgress::dialog('upd-closing-progress');
         return RentalUI::reviewModal('Выпуск УПД за месяц',$body,$actions,DocumentSchedulePage::MENU_KEY,
-            returnUrl:self::route($month,filter:$filter));
+            returnUrl:self::route($month,filter:$filter),fullWidth:true);
     }
 
-    private static function closingForm(string $month,string $filter,string $action,string $label,?array $entry=null): string
+    private static function closingForm(string $month,string $filter,string $action,string $label,?array $entry=null,bool $disabled=false): string
     {
         $id=$action===UpdClosing::TRIAL ? ' id="upd-closing-trial"' : '';
         $prompt=match ($action) {
             UpdClosing::TRIAL=>'Создать один УПД в 1С и сохранить его в черновиках Диадока?',
-            UpdClosing::BATCH=>'Пробный УПД проверен. Запустить остальные готовые документы?',
+            UpdClosing::BATCH=>'Запустить выпуск по всем готовым счетам за выбранный месяц? Выбор счёта в таблице относится только к пробному УПД.',
             UpdClosing::ROLLBACK=>'Удалить черновик Диадока и созданные пробным выпуском документы 1С?',
             default=>null,
         };
@@ -434,7 +439,10 @@ final class UpdCard
         $fields=['_csrf'=>Http::csrf(),'month'=>$month,'flag'=>$filter,'action'=>$action,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))];
         if ($entry) $fields+=['id'=>(string)$entry['invoice_id'],'operation'=>$entry['operation']];
         foreach ($fields as $field=>$value) $form.=PremisesActsCard::hidden($field,$value);
-        return $form.'<button class="btn '.($entry ? 'btn-secondary' : 'btn-success-solid').'" type="submit">'.View::e($label).'</button></form>';
+        $buttonClass=$action===UpdClosing::TRIAL ? 'btn-success-solid' : 'btn-secondary';
+        $description=$disabled && $action===UpdClosing::BATCH ? ' aria-describedby="upd-closing-batch-note"' : '';
+        return $form.'<button class="btn '.$buttonClass.'" type="submit"'.($disabled ? ' disabled' : '').$description.'>'
+            .View::e($label).'</button></form>';
     }
 
     private static function issueAction(string $url,string $label): string
