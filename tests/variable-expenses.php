@@ -54,7 +54,8 @@ try {
     $attachment = $db->prepare("INSERT INTO external_files(id,document_id,source_id,filename,mime,sha256,byte_size,private_path,provenance)
         VALUES(?,?,?,'receipt.pdf','application/pdf',?,5,?,'native')");
     $receipt = ['period'=>$month.'-01','charge'=>'1000.20','charge_correct'=>'-10.00','total'=>'900.00'];
-    $archiveShapes = [['fields'=>['record'=>$receipt]],['fields'=>['record'=>['value'=>$receipt]]],$receipt];
+    $positive = array_replace($receipt,['charge_correct'=>'25.00','total'=>'1025.20']);
+    $archiveShapes = [['fields'=>['record'=>$receipt]],['fields'=>['record'=>['value'=>$positive]]],$receipt];
     $pdf = "%PDF-";
     $pdfPath = Config::store()->put('native',$pdf);
     foreach ($offices as $index=>[$name,$number,$pik,$water,$waterId]) {
@@ -73,17 +74,48 @@ try {
             $attachment->execute([$uid,$uid,$uid,hash('sha256',$pdf),$pdfPath]);
         }
     }
+    $cadastre->execute([999995,'77:07:0013001:99999']);
+    $db->exec("INSERT INTO rental_objects(id,name,type,area,cadastre_id,source_json)
+        VALUES(999995,'М1.99','Машиноместо',14,999995,'{}')");
+    $relation->execute([999995]);
 
     $registry = VariableExpenses::registry($db,$month);
     verify($registry['summary']['expected']===46 && $registry['summary']['received']===6,'Receipt coverage');
-    foreach (array_column($offices,0) as $office) {
+    foreach (['3Н/5'=>'-10.00','15Н/5'=>'25.00','06Н/6'=>'-10.00'] as $office=>$adjustment) {
         $pik = $registry['rooms'][$office]['sources']['pik'];
-        verify($pik['amount']==='1000.20' && $pik['adjustment']==='-10.00','Archived PIK receipt shape for '.$office);
+        verify($pik['amount']==='1000.20' && $pik['adjustment']===$adjustment,'Separate PIK current charges and corrections for '.$office);
     }
-    verify($registry['summary']['vacant_total']==='1023.65','Vacant costs should use current charges, excluding balances and adjustments');
+    verify(!isset($registry['rooms']['М1.99']),'Parking is excluded even when it is on the same contract');
+    verify($registry['summary']['noncompensated_total']==='2047.29',
+        'Uncompensated costs include vacant days of both partially occupied offices');
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];
     verify(count($group['rooms'])===2 && $group['ready'],'One invoice group for both premises on the same contract');
+    verify($group['supplier_total']==='2047.30' && $registry['summary']['needs_amount']===1
+        && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
+    verify($group['compensation_total']==='1023.66','Round each partial office to kopecks, then sum by contract');
+    $priorBasis = static fn(array $group): string =>
+        hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
+    verify($group['basis']!==$priorBasis($group),'Old partial-month approval requires another confirmation');
+
+    $db->exec("UPDATE contracts SET start_date='2026-11-01',return_confirmed='2026-11-15' WHERE id=999991");
+    $movedOut = VariableExpenses::registry($db,$month);
+    verify($movedOut['rooms']['3Н/5']['days']===range(1,15) && $movedOut['groups'][999991]['compensation_total']==='1023.66',
+        'Charge through the confirmed return date when the tenant moves out mid-month');
+    $db->exec("UPDATE contracts SET return_confirmed=NULL WHERE id=999991");
+    $fullMonth = VariableExpenses::registry($db,$month);
+    $fullGroup = $fullMonth['groups'][999991];
+    verify($fullGroup['compensation_total']==='2047.30' && $fullMonth['summary']['noncompensated_total']==='1023.65',
+        'Full-month rent carries the complete current charges and only the vacant office remains uncompensated');
+    verify($fullGroup['basis']===$priorBasis($fullGroup),'Existing full-month approvals keep their basis');
+    $db->exec("UPDATE contracts SET start_date='2026-11-16' WHERE id=999991");
+    $pdfMime = $db->prepare('UPDATE external_files SET mime=? WHERE id=?');
+    $pdfMime->execute(['application/octet-stream',$offices[0][4]]);
+    $missing = VariableExpenses::registry($db,$month);
+    verify($missing['groups'][999991]['supplier_total']===null && $missing['groups'][999991]['compensation_total']===null
+        && $missing['summary']['needs_sources']===1
+        && $missing['summary']['needs_amount']===0,'Incomplete sources are kept out of the invoice amount counter');
+    $pdfMime->execute(['application/pdf',$offices[0][4]]);
     $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1535,47',
         'command_key'=>bin2hex(random_bytes(16))];
     $_SESSION=['user_id'=>$manager,'auth_version'=>1];
@@ -105,7 +137,7 @@ try {
     Service::command(VariableExpenses::RECORD,$record);
     $summary = VariableExpenses::registry($db,$month)['summary'];
     verify($summary['approved_total']==='1535.47' && $summary['onec']===1 && $summary['sent']===0
-        && $summary['without_edo']===1,'The invoice amount and separate EDO state are preserved');
+        && $summary['without_edo']===1 && $summary['needs_amount']===0,'The invoice amount and separate EDO state are preserved');
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
     Service::command(VariableExpenses::RECORD,['version'=>2,'command_key'=>bin2hex(random_bytes(16)),
         'edo'=>'sent','edo_reference'=>'проверка-отправки-1']+$record);
