@@ -43,22 +43,25 @@ final class VariableExpensesPage
         $previewSettings=$month===VariableExpenses::MONTH ? YakovlevSandbox::expensePreviewSettings() : [];
         $issueEnabled=(bool)$settings;
         $trialContract=$settings['trial_contract'] ?? null;
+        $canManage=self::canIssue();
+        $canIssueContract=static fn(int $id): bool => $issueEnabled && !$busy && ($trialContract===null || $trialContract===$id);
         $ready=VariableExpenseIssue::selection($registry['groups'],$jobs,'mass',trialContract:$trialContract);
         $controlJobs=$trialContract===null ? $jobs : array_intersect_key($jobs,[$trialContract=>true]);
         $flag = $_GET['flag'] ?? 'all';
         if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
         if (($_GET['issue_status'] ?? null)==='1') {
             header('Cache-Control: no-store');
-            $statuses=$customerCharges=[];
+            $statuses=$customerCharges=$rowActions=[];
             foreach ($registry['groups'] as $id=>$group) {
+                $job = $jobs[$id] ?? [];
+                $rowActions[$id]=self::rowAction($month,$flag,$group,$job,$previewSettings,$canManage,$canIssueContract($id));
                 foreach ($group['rooms'] as $room) {
                     $name = $room['name'];
-                    $job = $jobs[$id] ?? [];
                     $statuses[$id][$name]=self::status($room,$group,$job);
                     $customerCharges[$id][$name]=self::customerCharges($registry['accountShares'][$id][$name] ?? [],$group,$job,$room);
                 }
             }
-            Http::json(['busy'=>$busy,'statuses'=>$statuses,'customerCharges'=>$customerCharges,'toolbar'=>self::canIssue()
+            Http::json(['busy'=>$busy,'statuses'=>$statuses,'customerCharges'=>$customerCharges,'rowActions'=>$rowActions,'toolbar'=>$canManage
                 ? self::issueToolbar($month,$flag,$batch,$controlJobs,$ready,$issueEnabled,$busy) : '']);
         }
         if (($_GET['rollback_review'] ?? null)==='1' && self::canIssue() && $issueEnabled && !$busy) {
@@ -71,13 +74,13 @@ final class VariableExpensesPage
         if (isset($_GET['contract'])) {
             $id = (int)$_GET['contract'];
             if (!isset($registry['groups'][$id])) throw new RuntimeException('Расчёт по договору не найден.',404);
-            $canIssue=$issueEnabled && !$busy && ($trialContract===null || $trialContract===$id);
+            $canIssue=$canIssueContract($id);
             $group=$registry['groups'][$id];
             $job=$jobs[$id] ?? [];
-            $previewOnly=isset($group['preview_total']) && ($previewSettings['trial_contract'] ?? $id)===$id;
+            $previewOnly=self::usesPreviewProfile($group,$previewSettings);
             $canPreview=($previewOnly || $canIssue) && self::canPreview($group,$job);
             if (($_GET['invoice_preview'] ?? null)==='1') {
-                if (!self::canIssue()) throw new RuntimeException('Действие недоступно для этой роли.',403);
+                if (!$canManage) throw new RuntimeException('Действие недоступно для этой роли.',403);
                 if (!$canPreview) {
                     throw new RuntimeException('Для предпросмотра нужны проверенные строки и реквизиты счёта 1С по этому договору.',409);
                 }
@@ -98,7 +101,7 @@ final class VariableExpensesPage
         $items = [];
         foreach (self::TABS as $key=>$name) $items[$key] = [$name,$key==='all' ? count($registry['rooms']) : $summary[$key]];
         $body .= Controller::tabs($items,$flag,context:['month'=>$month,'type'=>'variable-1']);
-        if (self::canIssue()) {
+        if ($canManage) {
             $body .= '<div data-expense-issue-status="'.View::e(self::route($month,$flag).'&issue_status=1').'"'
                 .' data-watch="'.($busy ? '1' : '0').'">'.self::issueToolbar($month,$flag,$batch,$controlJobs,$ready,$issueEnabled,$busy).'</div>';
         }
@@ -132,7 +135,8 @@ final class VariableExpensesPage
                     .self::customerCharges($accounts,$group,$job,$room).'</div>' : '—',
                 $contract ? '<div data-expense-contract="'.(int)$contract['id'].'" data-expense-office="'.View::e($room['name']).'">'
                     .self::status($room,$group,$job).'</div>' : self::status($room,null,[]),
-                $group ? self::detailsLink($month,$flag,(int)$contract['id']) : '',
+                $group ? '<div data-expense-row-action="'.(int)$contract['id'].'">'
+                    .self::rowAction($month,$flag,$group,$job,$previewSettings,$canManage,$canIssueContract((int)$contract['id'])).'</div>' : '',
             ];
         }
         $body .= Controller::table(['Помещение','Арендатор','Дни аренды','ПИК Комфорт','Мосводоканал','Выставлено клиенту','Состояние','Действия'],
@@ -160,6 +164,23 @@ final class VariableExpensesPage
     {
         $url = View::e(self::route($month,$flag).'&contract='.$id);
         return '<a class="btn btn-secondary" href="'.$url.'" data-rental-open="'.$url.'">Расчёт</a>';
+    }
+
+    private static function rowAction(string $month,string $flag,array $group,array $job,array $previewSettings,
+        bool $canManage,bool $canIssue): string
+    {
+        $id=(int)$group['contract']['id'];
+        if ($canManage && !$canIssue && self::usesPreviewProfile($group,$previewSettings) && self::canPreview($group,$job)
+            && VariableExpenses::confirmedAmount($group)!==null) {
+            return self::previewLink($month,$flag,$id);
+        }
+        return self::detailsLink($month,$flag,$id);
+    }
+
+    private static function previewLink(string $month,string $flag,int $id): string
+    {
+        $url=View::e(self::route($month,$flag).'&contract='.$id.'&invoice_preview=1');
+        return '<a class="btn btn-secondary" href="'.$url.'" target="_blank" rel="noopener">Предпросмотр счёта</a>';
     }
 
     private static function receiptCount(array $summary): string
@@ -203,10 +224,8 @@ final class VariableExpensesPage
         } elseif ($source['amount']!==$payable) {
             $html .= '<div class="registry-ui-reason">Начислено '.Controller::money($source['amount']).'</div>';
         }
-        if ($source['adjustment']!==null) {
+        if ($source['adjustment']!==null && bccomp($source['adjustment'],'0',2)!==0) {
             $html .= '<div class="registry-ui-reason">Корректировка '.self::signedMoney($source['adjustment']).'</div>';
-        } elseif ($source['provider']==='mosvodokanal' && $source['amount']!==null) {
-            $html .= '<div class="registry-ui-reason">Корректировка в архиве не выделена</div>';
         }
         return $html;
     }
@@ -331,9 +350,7 @@ final class VariableExpensesPage
             $body .= self::issueStatus($job);
         } elseif (self::canIssue()) {
             if ($canPreview) {
-                $previewUrl=self::route($month,$flag).'&contract='.(int)$contract['id'].'&invoice_preview=1';
-                $actions .= '<a class="btn btn-secondary" href="'.View::e($previewUrl)
-                    .'" target="_blank" rel="noopener">Предпросмотр счёта</a>';
+                $actions .= self::previewLink($month,$flag,(int)$contract['id']);
             } elseif (!$recorded && $group['ready'] && !isset($group['invoice_total']) && !isset($group['preview_total'])
                 && empty($group['invoice_calculation_failed']) && empty($group['preview_calculation_failed'])
                 && empty($group['invoice_profile_stale'])
@@ -374,6 +391,12 @@ final class VariableExpensesPage
             && (!$job || $job['state']==='rolled_back')
             && VariableExpenses::confirmedAmount($group)!=='0.00'
             && bccomp($group['preview_total'] ?? $group['invoice_total'] ?? '0','0',2)>0;
+    }
+
+    private static function usesPreviewProfile(array $group,array $settings): bool
+    {
+        $id=(int)$group['contract']['id'];
+        return isset($group['preview_total']) && ($settings['trial_contract'] ?? $id)===$id;
     }
 
     private static function invoicePreview(int $id,array $group,array $shares,array $settings,bool $previewOnly): never

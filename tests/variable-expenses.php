@@ -270,6 +270,15 @@ try {
     $supplier = $receiptHtml->invoke(null,$group['rooms']['3Н/5']['sources']['pik'],true);
     verify(str_contains($supplier,'К оплате 900,00') && str_contains($supplier,'Корректировка -10,00')
         && str_contains($supplier,'preview=1'),'Supplier column uses the receipt payable, with the signed correction and original preview');
+    $water = $group['rooms']['3Н/5']['sources']['mosvodokanal'];
+    foreach ([null,'0.00'] as $adjustment) {
+        $water['adjustment'] = $adjustment;
+        $supplier = $receiptHtml->invoke(null,$water,true);
+        verify(!str_contains($supplier,'Корректировка') && str_contains($supplier,'preview=1'),
+            'An absent or zero correction adds no receipt note');
+    }
+    $water['adjustment'] = '2.45';
+    verify(str_contains($receiptHtml->invoke(null,$water,true),'Корректировка +2,45'),'A positive correction remains visible');
     $customerCharges = new ReflectionMethod(VariableExpensesPage::class,'customerCharges');
     $room = $group['rooms']['3Н/5'];
     $unknown = $customerCharges->invoke(null,$accountShares['3Н/5'],$group,[],$room);
@@ -360,6 +369,24 @@ try {
     $previewOnly = $renderContract->invoke(null,$month,'all',['preview_total'=>'2175.92']+$fullGroup,[],[],false,true);
     verify(str_contains($previewOnly,'invoice_preview=1') && str_contains($previewOnly,'2 175,92')
         && !str_contains($previewOnly,'Выпустить для контрагента'),'A preview-only profile shows its amount without enabling issuance');
+    $rowAction = new ReflectionMethod(VariableExpensesPage::class,'rowAction');
+    $previewReady = ['preview_total'=>'2175.92']+$fullGroup;
+    $link = $rowAction->invoke(null,$month,'rented',$previewReady,[],[],true,false);
+    verify(str_contains($link,'Предпросмотр счёта') && str_contains($link,'flag=rented')
+        && str_contains($link,'invoice_preview=1') && str_contains($link,'target="_blank"')
+        && !str_contains($link,'data-rental-open'),'The ready row opens the PDF directly and keeps the selected filter');
+    foreach ([
+        [$fullGroup,[],[],true,false],
+        [['preview_total'=>'2175.92']+$group,[],[],true,false],
+        [$previewReady,[],['trial_contract'=>999992],true,false],
+        [$previewReady,['state'=>'complete'],[],true,false],
+        [$previewReady,[],[],false,false],
+        [$previewReady,[],[],true,true],
+    ] as $arguments) {
+        $link = $rowAction->invoke(null,$month,'all',...$arguments);
+        verify(str_contains($link,'Расчёт') && !str_contains($link,'invoice_preview=1'),
+            'Keep calculation access when preview is unavailable or the calculation contains a pending action');
+    }
     $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',
         'command_key'=>bin2hex(random_bytes(16))]+$input),409);
