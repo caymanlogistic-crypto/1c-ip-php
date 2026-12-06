@@ -39,7 +39,8 @@ final class YakovlevSandbox
         public readonly ?array $reference=null,
         public readonly bool $production=false,
         private array $closing=[],
-        private readonly ?int $trainingAccountant=null
+        private readonly ?int $trainingAccountant=null,
+        private readonly bool $readOnly=false
     ) {}
 
     public function isTrainingAccountant(?array $user): bool
@@ -193,11 +194,21 @@ final class YakovlevSandbox
 
     public static function expenseSettings(): array
     {
+        return self::expenseProfile('onec-yakovlev-variable-expenses-2026-11.json','yakovlev-variable-expense-invoice-draft');
+    }
+
+    public static function expensePreviewSettings(): array
+    {
+        return self::expenseProfile('onec-yakovlev-variable-expenses-preview-2026-11.json','yakovlev-variable-expense-preview');
+    }
+
+    private static function expenseProfile(string $file,string $scope): array
+    {
         if (getenv('APP_STAND')!=='ui') return [];
-        $path=APP_ROOT.'/.local/onec-yakovlev-variable-expenses-2026-11.json';
+        $path=APP_ROOT.'/.local/'.$file;
         if (!is_file($path) || is_link($path) || filesize($path)>524288) return [];
         $settings=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
-        if (($settings['scope'] ?? null)!=='yakovlev-variable-expense-invoice-draft'
+        if (($settings['scope'] ?? null)!==$scope
             || ($settings['month'] ?? null)!=='2026-11' || !is_array($settings['contracts'] ?? [])
             || !is_array($settings['billing'] ?? null) || !$settings['billing']) return [];
         if (array_key_exists('trial_contract',$settings)) {
@@ -223,6 +234,17 @@ final class YakovlevSandbox
         if (!$base) throw new \RuntimeException('Подключение для записи в 1С не настроено.',409);
         return new self($base->profile,$base->item,$actor,production:true,
             closing:['invoice'=>OnecMapping::guid($key)]);
+    }
+
+    public static function configuredExpensePreview(array $settings,string $key,int $actor): self
+    {
+        if (!$settings || $settings!==self::expensePreviewSettings()) {
+            throw new \RuntimeException('Подключение для предпросмотра счетов не настроено.',409);
+        }
+        $base=self::configuredProduction();
+        if (!$base) throw new \RuntimeException('Подключение для чтения реквизитов из 1С не настроено.',409);
+        return new self($base->profile,$base->item,$actor,production:true,
+            closing:['invoice'=>OnecMapping::guid($key)],readOnly:true);
     }
 
     public function closingSample(string $item): ?array
@@ -357,6 +379,7 @@ final class YakovlevSandbox
     private function request(
         string $method,string $group,?string $id,array $query=[],?array $body=null,?string $version=null,?bool $posting=null,bool $trace=true
     ): array {
+        if ($this->readOnly && $method!=='GET') throw new \RuntimeException('ONEC_PREVIEW_READ_ONLY');
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
         $closing=$this->closing!==[];
         if ($closing && $method!=='GET' && (!isset($this->closing[$group]) || ($id ?? $body['Ref_Key'] ?? null)!==$this->closing[$group])) {
