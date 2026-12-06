@@ -279,6 +279,10 @@ function assertDraftDownload(PDO $db): void
     $object=(int)ContractDraft::input($contract)['objects'][0];
     $db->prepare("UPDATE rental_objects SET name='115Н/12',floor='12' WHERE id=?")->execute([$object]);
     DirectoryDetails::store($db,'rental_objects',$object,['building_room_number'=>'115']);
+    $pdf=Documents::renderPdf('<p>Plan page 1</p><p style="page-break-before:always">Plan page 2</p>');
+    DirectoryDetails::store($db,'object_plan',$object,[
+        'name'=>'plan.pdf','mime'=>'application/pdf','sha256'=>hash('sha256',$pdf),'content'=>base64_encode($pdf),
+    ]);
     $cadastre=(int)Service::get($db,'rental_objects',$object)['cadastre_id'];
     DirectoryDetails::store($db,'cadastre',$cadastre,[
         'ownership_record'=>'77-77-01/001/2026-1','ownership_date'=>'2026-01-15',
@@ -319,6 +323,23 @@ function assertDraftDownload(PDO $db): void
                 'The act filename keeps both parts of the office number');
             ok(str_starts_with($zip->getNameIndex(2),'Приложение № 1 · поэтажный план 115Н∕12'),
                 'The flat ZIP entry for the plan keeps both parts of the office number');
+            ok($zip->getFromIndex(2)===$pdf,'The original multipage PDF is preserved in the ZIP');
+            $wordPath=tempnam(sys_get_temp_dir(),'test-office-appendix-');
+            $word=new ZipArchive();
+            try {
+                file_put_contents($wordPath,$zip->getFromIndex(0));
+                ok($word->open($wordPath)===true,'The lease is a valid DOCX');
+                $planPictures=0;
+                for ($i=0;$i<$word->numFiles;$i++) {
+                    if (str_starts_with($word->getNameIndex($i),'word/media/office-plan-')) $planPictures++;
+                }
+                ok($planPictures===2 && substr_count($word->getFromName('word/_rels/document.xml.rels'),'Target="media/office-plan-')===2,
+                    'Both PDF pages are embedded as images in the Word appendix');
+                $word->close();
+            } finally {
+                unset($word);
+                unlink($wordPath);
+            }
         } finally {
             $zip->close();
         }
