@@ -322,21 +322,20 @@ final class VariableExpensesPage
                     Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$amount));
                 $actions .= self::submit('variable-review',$confirmedAmount!==null ? 'Обновить сумму' : 'Подтвердить сумму');
             }
-            if (($recorded || bccomp($confirmedAmount ?? '0','0',2)>0) && ($saved['edo'] ?? '')!=='sent') {
-                $fields = '';
-                if (!$recorded) {
-                    $body .= '<p>'.($group['requires_review'] ? 'Подтверждено ' : 'Рассчитано автоматически ')
-                        .Controller::money($confirmedAmount).'.</p>';
-                    if ($canIssue && empty($group['invoice_profile_stale'])) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,
-                        'Выпустить для контрагента','one',(int)$contract['party_id']);
-                    $fields = '<div class="registry-ui-modal-grid">'.Controller::input('invoice_number','Номер счёта 1С')
-                        .Controller::input('invoice_date','Дата счёта 1С','','date').'</div>';
-                }
-                $fields .= DirectoryUi::select('edo','Отправка счёта',[
+            if ($recorded && ($saved['edo'] ?? '')!=='sent') {
+                $fields = DirectoryUi::select('edo','Отправка счёта',[
                     ''=>'Ожидает отправки','sent'=>'Отправлен в Диадоке','no_exchange'=>'Нет активного обмена',
                 ],$saved['edo'] ?? '').Controller::input('edo_reference','Номер отправки в Диадоке, если отправлен',$saved['edo_reference'] ?? '',required:false);
                 $body .= self::form('variable-record',VariableExpenses::RECORD,$group,$month,$flag,$fields);
-                $actions .= self::submit('variable-record',$recorded ? 'Сохранить отметку об ЭДО' : 'Записать номер счёта');
+                $actions .= self::submit('variable-record','Сохранить отметку об ЭДО');
+            }
+            if (!$recorded && bccomp($confirmedAmount ?? '0','0',2)>0) {
+                $body .= '<p>'.($group['requires_review'] ? 'Подтверждено ' : 'Рассчитано автоматически ')
+                    .Controller::money($confirmedAmount).'.</p>';
+                if ($canIssue && empty($group['invoice_profile_stale'])) {
+                    $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,
+                        'Выпустить для контрагента','one',(int)$contract['party_id']);
+                }
             }
         }
         return RentalUI::reviewModal('Расчёт счёта',$body,$actions,DocumentSchedulePage::MENU_KEY,

@@ -333,6 +333,11 @@ try {
     rejected(static fn()=>PagePolicy::guard('/rental/objects','GET'),403);
     verify(Auth::landing()==='/rental/document-schedule','Restricted accountant lands on the document schedule');
     PagePolicy::guard(Auth::landing(),'GET');
+    $renderContract = new ReflectionMethod(VariableExpensesPage::class,'contract');
+    $newInvoice = $renderContract->invoke(null,$month,'all',$fullGroup,[],[],true);
+    verify(str_contains($newInvoice,'Выпустить для контрагента')
+        && !str_contains($newInvoice,'name="invoice_number"') && !str_contains($newInvoice,'name="invoice_date"')
+        && !str_contains($newInvoice,'name="edo"'),'A new invoice can be issued without asking for an invoice number or EDO status');
     $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',
         'command_key'=>bin2hex(random_bytes(16))]+$input),409);
@@ -393,7 +398,11 @@ try {
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,$record),422);
     $record['edo'] = 'no_exchange';
     Service::command(VariableExpenses::RECORD,$record);
-    $summary = VariableExpenses::registry($db,$month)['summary'];
+    $afterRecord = VariableExpenses::registry($db,$month);
+    $oldInvoice = $renderContract->invoke(null,$month,'all',$afterRecord['groups'][999991],[],[],true);
+    verify(str_contains($oldInvoice,'ТЕСТ-ВЕ-1') && str_contains($oldInvoice,'Сохранить отметку об ЭДО')
+        && !str_contains($oldInvoice,'Выпустить для контрагента'),'An existing manual invoice can still receive an EDO status');
+    $summary = $afterRecord['summary'];
     verify($summary['approved_total']==='1036.16' && $summary['onec']===1 && $summary['sent']===0
         && $summary['without_edo']===1 && $summary['needs_amount']===0,'The invoice amount and separate EDO state are preserved');
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
