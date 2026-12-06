@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
-use Modules\Integrations\{Config, OnecMapping, Support};
+use Modules\Integrations\{Config, OnecMapping, Support, YakovlevSandbox};
 use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
@@ -146,6 +146,14 @@ try {
     $transport=new VariableExpenseInvoice($db,[],0);
     $bodyMethod=new ReflectionMethod(VariableExpenseInvoice::class,'body');
     $body=$bodyMethod->invoke($transport,$plan);
+    $readOnlyClient=new YakovlevSandbox([],$itemA,0,
+        exchange:static fn()=>throw new RuntimeException('Unexpected transport request'),readOnly:true);
+    try {
+        $readOnlyClient->create('invoice',$body);
+        throw new RuntimeException('A preview wrote to 1C');
+    } catch (RuntimeException $error) {
+        verify($error->getMessage()==='ONEC_PREVIEW_READ_ONLY','The preview client rejects writes before the transport');
+    }
     verify($body['СуммаВключаетНДС']===false && $body['Товары'][0]['СуммаНДС']->decimal==='2.50'
         && $body['Товары'][1]['СуммаНДС']->decimal==='5.00' && $body['СуммаДокумента']->decimal==='157.50',
         'VAT is added to each service and matches the approved total');
@@ -341,14 +349,17 @@ try {
     PagePolicy::guard(Auth::landing(),'GET');
     $renderContract = new ReflectionMethod(VariableExpensesPage::class,'contract');
     $previewGroup = ['invoice_total'=>$fullGroup['compensation_total']]+$fullGroup;
-    $newInvoice = $renderContract->invoke(null,$month,'all',$previewGroup,[],[],true);
+    $newInvoice = $renderContract->invoke(null,$month,'all',$previewGroup,[],[],true,true);
     verify(str_contains($newInvoice,'Выпустить для контрагента')
         && !str_contains($newInvoice,'name="invoice_number"') && !str_contains($newInvoice,'name="invoice_date"')
         && !str_contains($newInvoice,'name="edo"'),'A new invoice can be issued without asking for an invoice number or EDO status');
     verify(str_contains($newInvoice,'Предпросмотр счёта') && str_contains($newInvoice,'invoice_preview=1')
-        && !str_contains($renderContract->invoke(null,$month,'all',$fullGroup,[],[],true),'invoice_preview=1')
-        && !str_contains($renderContract->invoke(null,$month,'all',$previewGroup,[],[],false),'invoice_preview=1'),
+        && !str_contains($renderContract->invoke(null,$month,'all',$fullGroup,[],[],true,false),'invoice_preview=1')
+        && !str_contains($renderContract->invoke(null,$month,'all',$previewGroup,[],[],false,false),'invoice_preview=1'),
         'A preview link requires current line pricing and access to the configured contract');
+    $previewOnly = $renderContract->invoke(null,$month,'all',['preview_total'=>'2175.92']+$fullGroup,[],[],false,true);
+    verify(str_contains($previewOnly,'invoice_preview=1') && str_contains($previewOnly,'2 175,92')
+        && !str_contains($previewOnly,'Выпустить для контрагента'),'A preview-only profile shows its amount without enabling issuance');
     $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',
         'command_key'=>bin2hex(random_bytes(16))]+$input),409);
@@ -410,7 +421,7 @@ try {
     $record['edo'] = 'no_exchange';
     Service::command(VariableExpenses::RECORD,$record);
     $afterRecord = VariableExpenses::registry($db,$month);
-    $oldInvoice = $renderContract->invoke(null,$month,'all',$afterRecord['groups'][999991],[],[],true);
+    $oldInvoice = $renderContract->invoke(null,$month,'all',$afterRecord['groups'][999991],[],[],true,false);
     verify(str_contains($oldInvoice,'ТЕСТ-ВЕ-1') && str_contains($oldInvoice,'Сохранить отметку об ЭДО')
         && !str_contains($oldInvoice,'Выпустить для контрагента'),'An existing manual invoice can still receive an EDO status');
     $summary = $afterRecord['summary'];

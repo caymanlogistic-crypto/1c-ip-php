@@ -52,6 +52,7 @@ final class VariableExpenses
         $rooms = $groups = $compensations = $accountShares = $adjustments = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
         $billing = YakovlevSandbox::expenseSettings()['billing'] ?? [];
+        $previewBilling = YakovlevSandbox::expensePreviewSettings()['billing'] ?? [];
 
         $objects = $db->query("SELECT o.id,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
             WHERE c.number IN (".implode(',',array_map($db->quote(...),array_column(self::OFFICES,1))).') ORDER BY o.id')->fetchAll();
@@ -180,6 +181,13 @@ final class VariableExpenses
                 $group['amount_with_adjustments'] = $group['compensation_total'];
             }
             $group['basis'] = hash('sha256',Importer::canonicalJson($basis));
+            if ($group['ready'] && ($previewBilling[$id]['basis'] ?? null)===$group['basis']) {
+                try {
+                    $group['preview_total'] = OnecMapping::expenseInvoiceTotal((array)($previewBilling[$id]['lines'] ?? []));
+                } catch (\InvalidArgumentException) {
+                    $group['preview_calculation_failed'] = true;
+                }
+            }
             if ($group['ready'] && isset($billing[$id])) {
                 if (($billing[$id]['basis'] ?? null)!==$group['basis']) {
                     $group['invoice_profile_stale'] = true;

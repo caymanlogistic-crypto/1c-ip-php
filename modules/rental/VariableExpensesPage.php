@@ -40,6 +40,7 @@ final class VariableExpensesPage
         $busy=$batch && VariableExpenseIssue::busy(DB::pdo(),$batch);
         $jobs=$batch['jobs'] ?? [];
         $settings=$month===VariableExpenses::MONTH ? YakovlevSandbox::expenseSettings() : [];
+        $previewSettings=$month===VariableExpenses::MONTH ? YakovlevSandbox::expensePreviewSettings() : [];
         $issueEnabled=(bool)$settings;
         $trialContract=$settings['trial_contract'] ?? null;
         $ready=VariableExpenseIssue::selection($registry['groups'],$jobs,'mass',trialContract:$trialContract);
@@ -73,14 +74,16 @@ final class VariableExpensesPage
             $canIssue=$issueEnabled && !$busy && ($trialContract===null || $trialContract===$id);
             $group=$registry['groups'][$id];
             $job=$jobs[$id] ?? [];
+            $previewOnly=isset($group['preview_total']) && ($previewSettings['trial_contract'] ?? $id)===$id;
+            $canPreview=($previewOnly || $canIssue) && self::canPreview($group,$job);
             if (($_GET['invoice_preview'] ?? null)==='1') {
                 if (!self::canIssue()) throw new RuntimeException('Действие недоступно для этой роли.',403);
-                if (!$canIssue || !self::canPreview($group,$job)) {
+                if (!$canPreview) {
                     throw new RuntimeException('Для предпросмотра нужны проверенные строки и реквизиты счёта 1С по этому договору.',409);
                 }
-                self::invoicePreview($id,$group,$registry['accountShares'][$id],$settings);
+                self::invoicePreview($id,$group,$registry['accountShares'][$id],$previewOnly ? $previewSettings : $settings,$previewOnly);
             }
-            return self::contract($month,$flag,$group,$batch,$job,$canIssue);
+            return self::contract($month,$flag,$group,$batch,$job,$canIssue,$canPreview);
         }
 
         $summary = $registry['summary'];
@@ -277,7 +280,7 @@ final class VariableExpensesPage
         return (new \DateTimeImmutable($date))->format('d.m.Y');
     }
 
-    private static function contract(string $month,string $flag,array $group,array $batch,array $job,bool $canIssue): string
+    private static function contract(string $month,string $flag,array $group,array $batch,array $job,bool $canIssue,bool $canPreview): string
     {
         $contract = $group['contract'];
         $saved = $group['saved'];
@@ -310,11 +313,12 @@ final class VariableExpensesPage
                 ['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])],
                 ['К компенсации за дни аренды',Controller::money($group['compensation_total'])],
             ];
-            if (isset($group['invoice_total'])) {
-                $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($group['invoice_total'])];
+            $invoiceTotal=$group['preview_total'] ?? $group['invoice_total'] ?? null;
+            if ($invoiceTotal!==null) {
+                $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($invoiceTotal)];
             }
             $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
-            if (!empty($group['invoice_calculation_failed'])) {
+            if (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
                 $body .= RentalUI::alert('Проверьте объёмы и тарифы в строках счёта.','','warning');
             }
             if (!empty($group['invoice_profile_stale'])) {
@@ -326,12 +330,13 @@ final class VariableExpensesPage
         if ($job && $job['state']!=='rolled_back') {
             $body .= self::issueStatus($job);
         } elseif (self::canIssue()) {
-            if ($canIssue && self::canPreview($group,$job)) {
+            if ($canPreview) {
                 $previewUrl=self::route($month,$flag).'&contract='.(int)$contract['id'].'&invoice_preview=1';
                 $actions .= '<a class="btn btn-secondary" href="'.View::e($previewUrl)
                     .'" target="_blank" rel="noopener">Предпросмотр счёта</a>';
-            } elseif (!$recorded && $group['ready'] && !isset($group['invoice_total'])
-                && empty($group['invoice_calculation_failed']) && empty($group['invoice_profile_stale'])
+            } elseif (!$recorded && $group['ready'] && !isset($group['invoice_total']) && !isset($group['preview_total'])
+                && empty($group['invoice_calculation_failed']) && empty($group['preview_calculation_failed'])
+                && empty($group['invoice_profile_stale'])
                 && $confirmedAmount!=='0.00' && bccomp($group['compensation_total'],'0',2)>0) {
                 $body .= '<p>Для предпросмотра нужны проверенные строки и реквизиты счёта 1С.</p>';
             }
@@ -349,8 +354,10 @@ final class VariableExpensesPage
                 $actions .= self::submit('variable-record','Сохранить отметку об ЭДО');
             }
             if (!$recorded && bccomp($confirmedAmount ?? '0','0',2)>0) {
-                $body .= '<p>'.($group['requires_review'] ? 'Подтверждено ' : 'Рассчитано автоматически ')
-                    .Controller::money($confirmedAmount).'.</p>';
+                if (!isset($group['preview_total']) || $group['requires_review']) {
+                    $body .= '<p>'.($group['requires_review'] ? 'Подтверждено ' : 'Рассчитано автоматически ')
+                        .Controller::money($confirmedAmount).'.</p>';
+                }
                 if ($canIssue && empty($group['invoice_profile_stale'])) {
                     $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,
                         'Выпустить для контрагента','one',(int)$contract['party_id']);
@@ -366,15 +373,16 @@ final class VariableExpensesPage
         return $group['ready'] && !isset($group['saved']['invoice_number'])
             && (!$job || $job['state']==='rolled_back')
             && VariableExpenses::confirmedAmount($group)!=='0.00'
-            && bccomp($group['invoice_total'] ?? '0','0',2)>0;
+            && bccomp($group['preview_total'] ?? $group['invoice_total'] ?? '0','0',2)>0;
     }
 
-    private static function invoicePreview(int $id,array $group,array $shares,array $settings): never
+    private static function invoicePreview(int $id,array $group,array $shares,array $settings,bool $previewOnly): never
     {
         $contract=$group['contract'];
-        $transport=new VariableExpenseInvoice(DB::pdo(),$settings,(int)Auth::user()['id']);
+        $transport=new VariableExpenseInvoice(DB::pdo(),$settings,(int)Auth::user()['id'],$previewOnly);
         $pdf=$transport->preview(['key'=>Support::uuid(),'contract'=>$id,'number'=>$contract['number'],
-            'party'=>(int)$contract['party_id'],'basis'=>$group['basis'],'amount'=>$group['invoice_total'],
+            'party'=>(int)$contract['party_id'],'basis'=>$group['basis'],
+            'amount'=>$previewOnly ? $group['preview_total'] : $group['invoice_total'],
             'room_days'=>VariableExpenseIssue::roomDays($group,$shares)]);
         header('Content-Type: application/pdf');
         header('Content-Disposition: inline; filename="invoice-preview.pdf"');
