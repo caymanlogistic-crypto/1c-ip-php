@@ -139,8 +139,9 @@ final class VariableExpensesPage
         $pdf = $source['pdf'];
         if (!$pdf) return '<span class="registry-ui-error">'.View::e($source['note']).'</span>';
         $label = $source['amount']===null ? 'Квитанция' : Controller::money($source['amount']);
-        $html = $canRead ? Controller::link('/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider']]),$label)
-            : View::e($label);
+        $url = '/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider'],'preview'=>1]);
+        $html = $canRead ? '<a href="'.View::e($url).'" target="_blank" rel="noopener" aria-label="'
+            .View::e('Открыть квитанцию PDF · '.$label).'">'.View::e($label).'</a>' : View::e($label);
         if ($source['amount']===null) $html .= '<div class="registry-ui-error">'.View::e($source['note']).'</div>';
         if ($source['adjustment']!==null) $html .= '<div class="registry-ui-reason">Перерасчёт поставщика '.Controller::money($source['adjustment']).'</div>';
         return $html;
