@@ -49,7 +49,7 @@ final class VariableExpenses
     {
         $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'not_billed'=>0,
             'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'drafts'=>0,'without_edo'=>0];
-        $rooms = $groups = $compensations = $accountShares = [];
+        $rooms = $groups = $compensations = $accountShares = $adjustments = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
         $billing = YakovlevSandbox::expenseSettings()['billing'] ?? [];
 
@@ -88,6 +88,11 @@ final class VariableExpenses
             $summary[$room['occupancy']]++;
             $compensated = '0.00';
             $waterCompensated = '0.00';
+            $positive = array_map(static function (array $source): string {
+                $amount = $source['adjustment'] ?? '0.00';
+                return bccomp($amount,'0',2)>0 ? $amount : '0.00';
+            },$sources);
+            $adjustmentsCompensated = array_fill_keys(array_keys($sources),'0.00');
             $rentedDays = 0;
             foreach ($allocations ?: [$room] as $allocation) {
                 if (!$allocation['contract']) continue;
@@ -105,6 +110,15 @@ final class VariableExpenses
                         'mosvodokanal'=>['account'=>$water,'amount'=>$waterShare],
                     ];
                     $compensated = $rounded;
+                    foreach ($positive as $provider=>$amount) {
+                        $roundedAdjustment = self::prorated($amount,$rentedDays,$monthDays);
+                        $share = bcsub($roundedAdjustment,$adjustmentsCompensated[$provider],2);
+                        $adjustmentsCompensated[$provider] = $roundedAdjustment;
+                        if ($share==='0.00') continue;
+                        $adjustments[$id][$name][$provider] = $share;
+                        $accountShares[$id][$name][$provider]['amount'] = bcadd($accountShares[$id][$name][$provider]['amount'],$share,2);
+                        $compensation = bcadd($compensation,$share,2);
+                    }
                 }
                 if ($allocations) $allocation['allocated_total'] = $compensation;
                 $groups[$id]['contract'] = $allocation['contract'];
@@ -115,6 +129,10 @@ final class VariableExpenses
                 $summary['noncompensated_total'] = bcadd(
                     $summary['noncompensated_total'],bcsub($room['total'],$compensated,2),2
                 );
+                foreach ($positive as $provider=>$amount) {
+                    $summary['noncompensated_total'] = bcadd($summary['noncompensated_total'],
+                        bcsub($amount,$adjustmentsCompensated[$provider],2),2);
+                }
             }
         }
 
@@ -139,27 +157,40 @@ final class VariableExpenses
                 static fn(string $sum,string $amount): string => bcadd($sum,$amount,2),'0.00') : null;
             $basisRooms = $group['rooms'];
             foreach ($basisRooms as &$basisRoom) {
-                // A newly displayed water correction is informational. A change to the current charge still changes the basis.
+                // Include water corrections in the basis through the amount allocated to this contract.
                 $basisRoom['sources']['mosvodokanal']['adjustment'] = null;
                 unset($basisRoom['sources']['pik']['payable'],$basisRoom['sources']['mosvodokanal']['payable']);
             }
             unset($basisRoom);
             $basis = [$month,$basisRooms,$group['conflicts']];
+            $group['requires_review'] = false;
             foreach ($group['rooms'] as $room) {
                 if (count($room['days'])===$monthDays) continue;
                 // Ask for fresh approval of partial-month amounts decided before proration.
+                $group['requires_review'] = true;
                 $basis[] = 'calendar-day-proration';
                 break;
             }
+            $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
+            if (isset($adjustments[$id])) {
+                if (!$group['requires_review'] && ($group['saved']['amount'] ?? null)==='0.00') {
+                    $group['previous_basis'] = hash('sha256',Importer::canonicalJson($basis));
+                }
+                $basis['positive_adjustments'] = $adjustments[$id];
+                $group['amount_with_adjustments'] = $group['compensation_total'];
+            }
             $group['basis'] = hash('sha256',Importer::canonicalJson($basis));
-            if ($group['ready'] && ($billing[$id]['basis'] ?? null)===$group['basis']) {
-                try {
-                    $group['invoice_total'] = OnecMapping::expenseInvoiceTotal((array)($billing[$id]['lines'] ?? []));
-                } catch (\InvalidArgumentException) {
-                    $group['invoice_calculation_failed'] = true;
+            if ($group['ready'] && isset($billing[$id])) {
+                if (($billing[$id]['basis'] ?? null)!==$group['basis']) {
+                    $group['invoice_profile_stale'] = true;
+                } else {
+                    try {
+                        $group['invoice_total'] = OnecMapping::expenseInvoiceTotal((array)($billing[$id]['lines'] ?? []));
+                    } catch (\InvalidArgumentException) {
+                        $group['invoice_calculation_failed'] = true;
+                    }
                 }
             }
-            $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
             unset($facts[$month.':'.$id]);
             self::countGroup($summary,$group);
         }
@@ -210,11 +241,12 @@ final class VariableExpenses
             if (($saved['edo'] ?? '')==='sent') $summary['sent']++;
             if (($saved['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
         }
-        if (!self::currentConfirmation($group)) {
+        $amount = self::confirmedAmount($group);
+        if ($amount===null) {
             if (empty($saved['invoice_number'])) $summary[$group['ready'] ? 'needs_amount' : 'needs_sources']++;
-        } elseif (bccomp($saved['amount'],'0',2)>0) {
+        } elseif (bccomp($amount,'0',2)>0) {
             $summary['approved']++;
-            $summary['approved_total'] = bcadd($summary['approved_total'],$saved['amount'],2);
+            $summary['approved_total'] = bcadd($summary['approved_total'],$amount,2);
         } else {
             $summary['not_billed']++;
         }
@@ -225,8 +257,23 @@ final class VariableExpenses
         $saved = $group['saved'];
         if (!isset($saved['amount']) || ($saved['basis'] ?? null)!==$group['basis']) return false;
         if (isset($saved['invoice_number']) || $saved['amount']==='0.00') return true;
+        $expected = $group['invoice_total'] ?? $group['amount_with_adjustments'] ?? null;
         return empty($group['invoice_calculation_failed'])
-            && (!isset($group['invoice_total']) || $saved['amount']===$group['invoice_total']);
+            && ($expected===null || $saved['amount']===$expected);
+    }
+
+    public static function confirmedAmount(array $group): ?string
+    {
+        $saved = $group['saved'];
+        $current = self::currentConfirmation($group);
+        if (isset($saved['invoice_number'])) return $current ? $saved['amount'] : null;
+        if (!$group['ready'] || !empty($group['invoice_calculation_failed'])) return null;
+        if (($saved['amount'] ?? null)==='0.00'
+            && ($current || (isset($group['previous_basis']) && $group['previous_basis']===($saved['basis'] ?? null)))) return '0.00';
+        if (($group['requires_review'] ?? true)===false) {
+            return $group['invoice_total'] ?? $group['compensation_total'];
+        }
+        return $current ? $saved['amount'] : null;
     }
 
     private static function receipts(PDO $db): array
@@ -258,7 +305,7 @@ final class VariableExpenses
                 $raw = Importer::decodeExact(Config::store()->read($row['raw_path'],$row['raw_sha256']));
                 $record = $raw['fields']['record'] ?? $raw;
                 $record = $record['value'] ?? $record;
-                // The current charge is used for reimbursement. The receipt total is what the owner pays.
+                // The current charge and correction are separate from the amount payable by the owner.
                 $november = ($record['period'] ?? null)===self::MONTH.'-01';
                 $amount = $november ? UpdEvidence::money((string)($record['charge'] ?? '')) : null;
                 $source['payable'] = $november ? UpdEvidence::money((string)($record['total'] ?? '')) : null;
@@ -399,6 +446,9 @@ final class VariableExpenses
             if (!$group['ready'] || isset($saved['invoice_number'])) {
                 throw new RuntimeException('Подтвердить сумму можно после сверки квитанций и до создания счёта в 1С.',409);
             }
+            if (!$group['requires_review']) {
+                throw new RuntimeException('За полный месяц сумма рассчитывается автоматически.',409);
+            }
             $amount = trim((string)($input['amount'] ?? ''));
             if (preg_match('/^\d{1,3}(?:[ \x{00A0}\x{202F}]\d{3})+(?:[,.]\d{1,2})?$/uD',$amount)) {
                 $amount = preg_replace('/[ \x{00A0}\x{202F}]/u','',$amount);
@@ -408,18 +458,22 @@ final class VariableExpenses
                 if (!empty($group['invoice_calculation_failed'])) {
                     throw new RuntimeException('Проверьте объёмы и тарифы в строках счёта.',409);
                 }
-                if (isset($group['invoice_total']) && $amount!==$group['invoice_total']) {
-                    throw new RuntimeException('Подтвердите сумму по правилам 1С — '
-                        .Controller::money($group['invoice_total']).'.',409);
+                $expected = $group['invoice_total'] ?? $group['amount_with_adjustments'] ?? null;
+                if ($expected!==null && $amount!==$expected) {
+                    throw new RuntimeException('Подтвердите рассчитанную сумму счёта — '.Controller::money($expected).'.',409);
                 }
             }
             $saved = ['basis'=>$group['basis'],'amount'=>$amount,'contract'=>$group['contract'],'rooms'=>$group['rooms'],
                 'reviewed_by'=>(int)$actor['id']];
             $message = bccomp($amount,'0',2)>0 ? 'Сумма счёта подтверждена.' : 'Счёт по договору не требуется.';
         } else {
-            if (!isset($saved['invoice_number']) && (!$group['ready'] || !self::currentConfirmation($group)
-                || bccomp($saved['amount'],'0',2)<=0)) {
-                throw new RuntimeException('Сначала подтвердите сумму счёта.',409);
+            if (!isset($saved['invoice_number'])) {
+                $amount = self::confirmedAmount($group);
+                if ($amount===null || bccomp($amount,'0',2)<=0) {
+                    throw new RuntimeException('Сначала сверьте сумму счёта в расчёте.',409);
+                }
+                $saved = array_replace($saved,['basis'=>$group['basis'],'amount'=>$amount,
+                    'contract'=>$group['contract'],'rooms'=>$group['rooms']]);
             }
             $saved = self::record($db,$actor,$input,$saved,$month);
             $message = 'Отметка бухгалтера сохранена.';

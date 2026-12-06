@@ -27,7 +27,7 @@ final class VariableExpensesPage
             .($summary['check'] ? '<div>Нужно проверить занятость <strong>'.$summary['check'].'</strong></div>' : '')
             .($summary['needs_sources'] ? '<div>Нужно уточнить данные по договорам <strong>'.$summary['needs_sources'].'</strong></div>' : '')
             .($summary['needs_amount'] ? '<div>Квитанции и даты сверены, нужно подтвердить суммы по договорам <strong>'.$summary['needs_amount'].'</strong></div>' : '')
-            .($summary['approved'] ? '<div>Подтверждено счетов <strong>'.$summary['approved'].'</strong></div>' : '')
+            .($summary['approved'] ? '<div>Рассчитано счетов <strong>'.$summary['approved'].'</strong></div>' : '')
             .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · черновики Диадока <strong>'
                 .$summary['drafts'].'</strong> · отправлено в ЭДО <strong>'.$summary['sent'].'</strong></div>' : '');
     }
@@ -92,12 +92,12 @@ final class VariableExpensesPage
         $body .= '<section class="table-card registry-ui-card registry-ui-card--full-width">'
             .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
             .'<span>'.self::receiptCount($summary).'</span>'
-            .'<span>Подтверждено к перевыставлению <strong>'.$summary['approved'].'</strong> счетов на <strong>'
+            .'<span>Рассчитано к перевыставлению <strong>'.$summary['approved'].'</strong> счетов на <strong>'
                 .Controller::money($summary['approved_total']).'</strong></span>'
             .($summary['needs_sources'] ? '<span>Договоров с неполными данными <strong>'.$summary['needs_sources'].'</strong></span>' : '')
             .($summary['needs_amount'] ? '<span>Договоров к подтверждению суммы <strong>'.$summary['needs_amount'].'</strong></span>' : '')
             .'<span>Расходы за дни без аренды <strong>'.Controller::money($summary['noncompensated_total']).'</strong></span>'
-            .($summary['not_billed'] ? '<span>По решению бухгалтера счёт не нужен по договорам <strong>'.$summary['not_billed'].'</strong></span>' : '')
+            .($summary['not_billed'] ? '<span>Договоров без счёта <strong>'.$summary['not_billed'].'</strong></span>' : '')
             .'</div></div>';
         $rows = [];
         $receiptAccess = self::receiptAccess();
@@ -213,7 +213,7 @@ final class VariableExpensesPage
             $html .= '<div><strong>Счёт в 1С · '.Controller::money($amount).'</strong></div>';
         }
         if (!$group['ready'] || !$accounts) return $html ?: '—';
-        if (!$issued && VariableExpenses::currentConfirmation($group) && $saved['amount']==='0.00') return 'Счёт не требуется';
+        if (!$issued && VariableExpenses::confirmedAmount($group)==='0.00') return 'Счёт не требуется';
         foreach ($accounts as $provider=>$entry) {
             $html .= '<div>'.self::PROVIDERS[$provider].' · ЛС '.View::e($entry['account']).' · '
                 .'<strong>'.Controller::money($entry['amount']).'</strong></div>';
@@ -250,14 +250,16 @@ final class VariableExpensesPage
         if (!empty($group['invoice_calculation_failed'])) {
             return '<span class="registry-ui-error">Проверьте объёмы и тарифы в строках счёта.</span>';
         }
-        if (VariableExpenses::currentConfirmation($group)) {
-            return bccomp($saved['amount'],'0',2)>0 ? '<strong class="registry-ui-success">Сумма подтверждена. Можно оформить счёт в 1С.</strong>'
-                : 'Счёт по договору не требуется. Отмечено бухгалтером.';
+        $amount = VariableExpenses::confirmedAmount($group);
+        if ($amount==='0.00') return 'Счёт по договору не требуется.';
+        if ($amount!==null) {
+            $label = $group['requires_review'] ? 'Сумма подтверждена.' : 'Сумма рассчитана автоматически.';
+            return '<strong class="registry-ui-success">'.$label.'</strong>'
+                .(!empty($group['invoice_profile_stale']) ? '<div>Для выпуска нужно обновить строки счёта 1С.</div>' : '');
         }
         if ($saved) return '<span class="registry-ui-error">Данные расчёта изменились. Подтвердите сумму ещё раз.</span>';
         if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
-        return count($room['days'])<30 ? 'Доля за дни аренды рассчитана. Подтвердите сумму счёта.'
-            : 'Квитанции и даты сверены. Нужно подтвердить сумму счёта.';
+        return 'Доля за дни аренды рассчитана. Подтвердите сумму счёта.';
     }
 
     private static function dateText(string $date): string
@@ -270,7 +272,7 @@ final class VariableExpensesPage
         $contract = $group['contract'];
         $saved = $group['saved'];
         $recorded = isset($saved['invoice_number']);
-        $current = VariableExpenses::currentConfirmation($group);
+        $confirmedAmount = VariableExpenses::confirmedAmount($group);
         $body = '<p><strong>'.View::e($contract['tenant']).' · договор № '.View::e($contract['number']).'</strong></p>';
         $rows = [];
         $receiptAccess = self::receiptAccess();
@@ -288,7 +290,7 @@ final class VariableExpensesPage
                     'no_exchange'=>'Нет активного обмена с контрагентом',
                     default=>'Ожидает отправки',
                 }]]);
-            if (!$current) $body .= RentalUI::alert('Данные сверки изменились после выставления.',
+            if (!VariableExpenses::currentConfirmation($group)) $body .= RentalUI::alert('Данные сверки изменились после выставления.',
                 'Проверьте ранее оформленный счёт в 1С.','warning');
         } elseif (!$group['ready']) {
             $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
@@ -301,10 +303,12 @@ final class VariableExpensesPage
             if (isset($group['invoice_total'])) {
                 $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($group['invoice_total'])];
             }
-            $body .= RentalUI::pairs($pairs).'<p>По каждому офису ERP делит начисления за ноябрь на 30 и умножает на число дней аренды. '
-                .'Перерасчёты поставщиков в расчёт не входят.</p>';
+            $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
             if (!empty($group['invoice_calculation_failed'])) {
                 $body .= RentalUI::alert('Проверьте объёмы и тарифы в строках счёта.','','warning');
+            }
+            if (!empty($group['invoice_profile_stale'])) {
+                $body .= RentalUI::alert('Для выпуска нужно обновить строки счёта 1С по новому расчёту.','','warning');
             }
         }
 
@@ -312,17 +316,18 @@ final class VariableExpensesPage
         if ($job && $job['state']!=='rolled_back') {
             $body .= self::issueStatus($job);
         } elseif (self::canIssue()) {
-            if (!$recorded && $group['ready']) {
-                $amount = $current ? $saved['amount'] : ($group['invoice_total'] ?? '');
+            if (!$recorded && $group['ready'] && $group['requires_review']) {
+                $amount = $confirmedAmount ?? $group['invoice_total'] ?? $group['compensation_total'];
                 $body .= self::form('variable-review',VariableExpenses::REVIEW,$group,$month,$flag,
                     Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$amount));
-                $actions .= self::submit('variable-review',$current ? 'Обновить сумму' : 'Подтвердить сумму');
+                $actions .= self::submit('variable-review',$confirmedAmount!==null ? 'Обновить сумму' : 'Подтвердить сумму');
             }
-            if (($recorded || ($current && bccomp($saved['amount'],'0',2)>0)) && ($saved['edo'] ?? '')!=='sent') {
+            if (($recorded || bccomp($confirmedAmount ?? '0','0',2)>0) && ($saved['edo'] ?? '')!=='sent') {
                 $fields = '';
                 if (!$recorded) {
-                    $body .= '<p>Подтверждено '.Controller::money($saved['amount']).'.</p>';
-                    if ($canIssue) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,
+                    $body .= '<p>'.($group['requires_review'] ? 'Подтверждено ' : 'Рассчитано автоматически ')
+                        .Controller::money($confirmedAmount).'.</p>';
+                    if ($canIssue && empty($group['invoice_profile_stale'])) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,
                         'Выпустить для контрагента','one',(int)$contract['party_id']);
                     $fields = '<div class="registry-ui-modal-grid">'.Controller::input('invoice_number','Номер счёта 1С')
                         .Controller::input('invoice_date','Дата счёта 1С','','date').'</div>';
@@ -353,7 +358,7 @@ final class VariableExpensesPage
                 if (VariableExpenseIssue::selection($ready,$jobs,'five')) {
                     $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Пробный выпуск на 5 контрагентов','five');
                 }
-                $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Выпустить все подтверждённые счета','mass');
+                $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Выпустить все готовые счета','mass');
             }
             $failed=array_filter($jobs,static fn(array $job): bool=>!in_array($job['state'],['complete','rolled_back'],true));
             if ($failed) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::RESUME,'Продолжить очередь');
