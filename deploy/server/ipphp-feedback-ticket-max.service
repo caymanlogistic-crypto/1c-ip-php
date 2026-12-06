@@ -1,0 +1,10 @@
+[Unit]
+Description=Deliver a new feedback ticket to the admitted MAX group
+Requires=docker.service
+After=docker.service network-online.target ipphp-object-max-network.service
+ConditionPathExists=/srv/1c-ip-php/ui/data/local/feedback-ticket-max.json
+
+[Service]
+Type=oneshot
+TimeoutStartSec=45s
+ExecStart=/usr/bin/docker exec -u www-data ipphp-ui-app-1 php /opt/app/bin/send-feedback-ticket-max.php

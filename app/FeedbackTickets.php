@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App;
 
+use Modules\Integrations\ServerFeedbackTicketMax;
 use PDO;
 use PDOException;
 use RuntimeException;
@@ -180,6 +181,7 @@ final class FeedbackTickets
                 $insert->bindValue(5, base64_encode($file['contents']));
                 $insert->execute();
             }
+            ServerFeedbackTicketMax::enqueue($db, $id);
             return $id;
         });
     }

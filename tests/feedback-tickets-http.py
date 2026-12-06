@@ -30,13 +30,18 @@ def multipart(fields, files):
 
 
 class Client:
-    def __init__(self, base, credentials=None):
+    def __init__(self, base, credentials=None, return_to_ticket=None):
         self.base = base
         self.opener = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
         if credentials:
-            login, _ = self.get('/login')
+            entry = '/login' if return_to_ticket is None else '/administration/tickets?ticket=' + str(return_to_ticket)
+            login, _ = self.get(entry)
             token = re.search(r'name="_csrf" value="([^"]+)"', login.decode())[1]
-            self.fetch('/login', fields={'_csrf':token, **{k:credentials[k] for k in ('username', 'password')}})
+            landing, _ = self.fetch('/login', fields={'_csrf':token, **{k:credentials[k] for k in ('username', 'password')}})
+            if return_to_ticket is not None:
+                card_title = 'Тикет №' + str(return_to_ticket)
+                expect((card_title in landing.decode()) == (credentials['username'] == 'feedback-admin@example.test'),
+                       'Only administrators return directly to the bookmarked card after login')
             profile, _ = self.get('/profile')
             match = re.search(r'data-feedback-csrf="([^"]+)"', profile.decode())
             expect(match, 'feedback drawer missing on the authenticated profile')
@@ -105,6 +110,8 @@ def main():
     ticket = manager.api(fields=fields, files=files)['id']
     expect(manager.api(fields=fields, files=files)['id'] == ticket, 'repeated creation must return the same ticket')
     manager.api(fields=fields | {'description':'Changed'}, files=files, status=409)
+    Client(base, accounts['admin'], return_to_ticket=ticket)
+    Client(base, accounts['director'], return_to_ticket=ticket)
     query = '?ticket=' + str(ticket)
     file_path = '/tickets/file' + query + '&position=1'
     for client in (manager, admin):

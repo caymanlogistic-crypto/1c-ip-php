@@ -111,6 +111,22 @@ final class FeedbackTicketPage
         return View::page('Тикеты', ob_get_clean());
     }
 
+    public static function rememberLink(mixed $value): void
+    {
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+        if ($id === false) unset($_SESSION['feedback_ticket_after_login']);
+        else $_SESSION['feedback_ticket_after_login'] = $id;
+    }
+
+    public static function afterLogin(): ?string
+    {
+        $ticket = $_SESSION['feedback_ticket_after_login'] ?? null;
+        unset($_SESSION['feedback_ticket_after_login']);
+        if (!is_int($ticket)) return null;
+        $user = Auth::user();
+        return $user && FeedbackTickets::manages($user) ? self::url(['ticket'=>$ticket]) : null;
+    }
+
     public static function url(array $query = []): string
     {
         return self::URL.($query === [] ? '' : '?'.http_build_query($query));

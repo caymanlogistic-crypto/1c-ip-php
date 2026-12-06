@@ -72,7 +72,7 @@ final class View {
         if($u&&$u['role']==='admin')$nav.=self::navigationFolder('menu-administration','Администрирование',$administration,$folder);
         if(!$u)$nav='';
         $css=self::fontPreloads();foreach(['system/palette.css','system/css/erp-ui.css','system/css/registry-components.css?v=2','system/css/ui-controls.css?v=ticket-badges','system/css/ui-shell.css','system/css/registry-viewport.css?v=3','system/css/notification-icons.css','demo/demo_geometry.css','system/css/interface-designer.css?v=2'] as $asset)$css.='<link rel="stylesheet" href="/design/'.$asset.'">';
-        if($feedbackEnabled)$css.='<link rel="stylesheet" href="/design/system/css/drawer.css"><link rel="stylesheet" href="/assets/feedback-tickets.css">';
+        if($feedbackEnabled)$css.='<link rel="stylesheet" href="/design/system/css/drawer.css?v=vertical-ticket"><link rel="stylesheet" href="/assets/feedback-tickets.css">';
         ob_start();require APP_ROOT.'/app/views/workspace.php';return ob_get_clean();
     }
     public static function workspaceBody(string $body):string {
