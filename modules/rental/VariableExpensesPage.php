@@ -9,7 +9,7 @@ use RuntimeException;
 final class VariableExpensesPage
 {
     private const TITLE = 'Переменные расходы · часть 1';
-    private const TABS = ['all'=>'Все','rented'=>'Сдавались','vacant'=>'Не перевыставляются','check'=>'Нужно проверить'];
+    private const TABS = ['all'=>'Все','rented'=>'Компенсируемые','vacant'=>'Некомпенсируемые','check'=>'Нужно проверить'];
 
     public static function route(string $month,string $flag = 'all'): string
     {
