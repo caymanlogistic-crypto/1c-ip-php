@@ -51,10 +51,10 @@ final class YakovlevDiadocApi
         return self::draftSession(self::CLOSING_JOURNAL,$work,$progress);
     }
 
-    public static function expenses(Closure $work): mixed
+    public static function expenses(Closure $work,?YakovlevTestProgress $progress=null): mixed
     {
         if (!YakovlevSandbox::expenseSettings()) throw new RuntimeException('Выпуск счетов за переменные расходы не настроен.',409);
-        return self::draftSession('/private/integrations/yakovlev-expense-drafts.json',$work,null);
+        return self::draftSession('/private/integrations/yakovlev-expense-drafts.json',$work,$progress);
     }
 
     private static function draftSession(string $journal,Closure $work,?YakovlevTestProgress $progress): mixed
@@ -594,7 +594,8 @@ final class YakovlevDiadocApi
         $payload = ['FromBoxId'=>$from['box'],'ToBoxId'=>$buyer['box'],'IsDraft'=>true,'StrictDraftValidation'=>true,
             'DocumentAttachments'=>[$attachment]];
         try {
-            $message = $this->measure('Сохранение УПД в черновиках',fn()=> $this->request('POST','/V3/PostMessage',
+            $message = $this->measure($filename===null ? 'Сохранение УПД в черновиках' : 'Сохранение PDF счёта в черновиках',
+                fn()=> $this->request('POST','/V3/PostMessage',
                 ['operationId'=>$externalOperation],$payload));
         } catch (RuntimeException $error) {
             if (self::refused($error)) {

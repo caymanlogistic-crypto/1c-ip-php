@@ -9,12 +9,12 @@
     return (minutes ? minutes + ' мин ' : '') + (seconds % 60) + ',' + (tenths % 10) + ' с';
   }
 
-  function openProgress(dialog, label, initialMessage) {
+  function openProgress(dialog, label, initialMessage, recordedElapsedMs = null) {
     const phase = dialog.querySelector('[data-progress-state]');
     const total = dialog.querySelector('[data-progress-total]');
     const steps = dialog.querySelector('tbody');
     const closeProgress = dialog.querySelector('[data-dialog-close]');
-    const started = performance.now();
+    const started = performance.now() - (recordedElapsedMs ?? 0);
     let current = null;
     dialog.querySelector('h2').textContent = label || 'Ход операции';
     closeProgress.disabled = true;
@@ -28,7 +28,10 @@
     }
     tick();
     dialog.showModal();
-    const timer = setInterval(tick, 100);
+    const timer = setInterval(() => {
+      if (dialog.open && dialog.isConnected) tick();
+      else clearInterval(timer);
+    }, 100);
     return {
       receive(event) {
         if (event.type === 'step') {
@@ -39,7 +42,8 @@
           row.append(name);
           const state = row.insertCell();
           state.textContent = 'Выполняется';
-          current = {state, time: row.insertCell(), started: performance.now()};
+          current = {state, time: row.insertCell(), started: recordedElapsedMs === null
+            ? performance.now() : started + event.elapsedMs};
           phase.textContent = 'Текущий шаг — ' + event.label;
           tick();
           row.scrollIntoView({block: 'nearest'});
@@ -51,9 +55,10 @@
         }
       },
       setState(text) { phase.textContent = text; },
-      finish(text, error) {
+      finish(text, error, elapsedMs = null) {
         clearInterval(timer);
         tick();
+        if (elapsedMs !== null) total.textContent = duration(elapsedMs);
         if (current) current.state.textContent = 'Результат не подтверждён';
         phase.textContent = text;
         phase.className = error ? 'registry-ui-error' : 'registry-ui-success';

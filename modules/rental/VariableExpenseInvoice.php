@@ -3,15 +3,26 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use Modules\Integrations\{Config,OnecMapping,YakovlevDiadocApi,YakovlevSandbox};
+use Modules\Integrations\{Config,OnecMapping,YakovlevDiadocApi,YakovlevSandbox,YakovlevTestProgress};
 use PDO;
 use RuntimeException;
 
 class VariableExpenseInvoice
 {
     private const PAYMENT_TERMS='Оплатить в течение пяти рабочих дней с даты получения счёта.';
+    private ?YakovlevTestProgress $progress=null;
 
     public function __construct(private PDO $db,private array $settings,private int $actor,private bool $previewOnly=false) {}
+
+    public function reportProgress(YakovlevTestProgress $progress): void
+    {
+        $this->progress=$progress;
+    }
+
+    protected function step(string $label,callable $work): mixed
+    {
+        return $this->progress===null ? $work() : $this->progress->measure($label,$work);
+    }
 
     public function prepare(array $job): array
     {
@@ -268,17 +279,27 @@ class VariableExpenseInvoice
     {
         $client=$this->client($job);
         $body=$this->body($job);
-        $row=$client->get('invoice',$job['key']);
+        $row=$this->step('Проверка счёта в 1С',function() use ($client,$body,$job): ?array {
+            $existing=$client->get('invoice',$job['key']);
+            if ($existing!==null) $this->assertInvoice($existing,$body,$job);
+            return $existing;
+        });
         if (!$row) {
-            $client->create('invoice',$body);
-            $row=$client->get('invoice',$job['key']);
+            $row=$this->step('Создание счёта в 1С',function() use ($client,$body,$job): array {
+                $client->create('invoice',$body);
+                $created=$client->get('invoice',$job['key']) ?? [];
+                $this->assertInvoice($created,$body,$job);
+                return $created;
+            });
         }
-        $this->assertInvoice($row ?? [],$body,$job);
         if (($row['Posted'] ?? null)!==true) {
-            $client->setReferenceInvoicePosted($job['key'],true);
-            $row=$client->get('invoice',$job['key']);
-            $this->assertInvoice($row ?? [],$body,$job);
-            if (($row['Posted'] ?? null)!==true) throw new RuntimeException('1С не подтвердила проведение счёта.',409);
+            $row=$this->step('Проведение счёта в 1С',function() use ($client,$body,$job): array {
+                $client->setReferenceInvoicePosted($job['key'],true);
+                $posted=$client->get('invoice',$job['key']) ?? [];
+                $this->assertInvoice($posted,$body,$job);
+                if (($posted['Posted'] ?? null)!==true) throw new RuntimeException('1С не подтвердила проведение счёта.',409);
+                return $posted;
+            });
         }
         return ['number'=>$row['Number'],'version'=>$row['DataVersion'],'date'=>$job['data']['date']];
     }
@@ -300,18 +321,20 @@ class VariableExpenseInvoice
 
     public function draft(array $job,callable $save): array
     {
-        $row=$this->client($job)->get('invoice',$job['key']);
-        $this->assertInvoice($row ?? [],$this->body($job),$job);
-        if ($row['DataVersion']!==$job['invoice']['version'] || ($row['Posted'] ?? null)!==true) {
-            throw new RuntimeException('Счёт в 1С изменился после выпуска. Проверьте его перед созданием черновика.',409);
-        }
+        $this->step('Проверка проведённого счёта в 1С',function() use ($job): void {
+            $row=$this->client($job)->get('invoice',$job['key']);
+            $this->assertInvoice($row ?? [],$this->body($job),$job);
+            if ($row['DataVersion']!==$job['invoice']['version'] || ($row['Posted'] ?? null)!==true) {
+                throw new RuntimeException('Счёт в 1С изменился после выпуска. Проверьте его перед созданием черновика.',409);
+            }
+        });
         return YakovlevDiadocApi::expenses(function(YakovlevDiadocApi $api) use ($job,$save): array {
             if (!isset($job['exchange'])) {
                 $exchange=$api->expenseExchange($job['payer']['inn'],(string)$job['payer']['kpp'],VariableExpenses::MONTH);
                 if ($exchange['status']==='not_connected') return $job+['edo'=>'no_exchange'];
                 if ($exchange['status']!=='confirmed') throw new RuntimeException('Диадок не подтвердил ящик получателя.',409);
                 $print=self::printData($job,$this->body($job),$job['invoice']['number']);
-                $pdf=Documents::renderPdf(VariableExpensePrint::html($this->db,$print));
+                $pdf=$this->step('Формирование PDF счёта',fn()=>Documents::renderPdf(VariableExpensePrint::html($this->db,$print)));
                 $job['exchange']=$exchange;
                 $job['pdf']=Config::store()->put('expense-invoice-pdf',$pdf);
                 $job['filename']=InvoiceDocument::filename($print);
@@ -320,7 +343,7 @@ class VariableExpenseInvoice
             $draft=$api->expenseDraft(hash('sha256',$job['key']),$job['exchange']['seller'],$job['exchange']['buyer'],
                 Config::store()->read($job['pdf']),$job['filename'],$job['invoice']['number'],$job['invoice']['date']);
             return $job+['edo'=>'draft','draft'=>$draft['message']];
-        });
+        },$this->progress);
     }
 
     public function rollback(array $job): void

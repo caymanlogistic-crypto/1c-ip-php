@@ -57,10 +57,12 @@ final class RentalUI
     }
 
     public static function reviewModal(string $title,string $body,string $actions,string $active,
-        string $closeLabel='Закрыть',?string $returnUrl=null,bool $wide=true,bool $fullWidth=false,array $pageScripts=[]): string
+        string $closeLabel='Закрыть',?string $returnUrl=null,bool $wide=true,bool $fullWidth=false,array $pageScripts=[],
+        string $leadingActions=''): string
     {
         return self::modal($title,'<div class="registry-ui-form-sections registry-ui-form-sections--compact">'.$body.'</div>',
-            $actions,$active,wide:$wide,closeLabel:$closeLabel,extractForms:false,returnUrl:$returnUrl,fullWidth:$fullWidth,pageScripts:$pageScripts);
+            $actions,$active,wide:$wide,leadingActions:$leadingActions,closeLabel:$closeLabel,extractForms:false,
+            returnUrl:$returnUrl,fullWidth:$fullWidth,pageScripts:$pageScripts);
     }
 
     public static function modal(string $title,string $body,string $actions='',string $active='contracts',bool $wide=false,string $leadingActions='',string $closeLabel='Закрыть',bool $extractForms=true,bool $canvas=false,bool $tableOnly=false, string $design="",bool $tall=false,bool $confirmation=false,?string $returnUrl=null,bool $fullWidth=false,array $pageScripts=[]):string

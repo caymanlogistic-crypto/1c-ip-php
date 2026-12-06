@@ -12,10 +12,19 @@ final class YakovlevTestProgress
     private int $started;
     private int $lastEvent;
 
+    public function __construct(private ?\Closure $record=null)
+    {
+        $this->started=$this->lastEvent=hrtime(true);
+    }
+
+    public static function recording(\Closure $record): self
+    {
+        return new self($record);
+    }
+
     public static function stream(callable $command): never
     {
         $progress = new self();
-        $progress->started = hrtime(true);
         // Disconnecting the display must not interrupt a journaled 1C operation.
         ignore_user_abort(true);
         ini_set('zlib.output_compression','0');
@@ -77,7 +86,12 @@ final class YakovlevTestProgress
     private function send(array $event): void
     {
         $this->lastEvent = hrtime(true);
-        echo 'data: ',json_encode($event+['elapsedMs'=>self::milliseconds($this->started)],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),"\n\n";
+        $event+=['elapsedMs'=>self::milliseconds($this->started)];
+        if ($this->record!==null) {
+            ($this->record)($event);
+            return;
+        }
+        echo 'data: ',json_encode($event,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),"\n\n";
         flush();
     }
 
