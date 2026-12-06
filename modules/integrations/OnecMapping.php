@@ -3,6 +3,7 @@ declare(strict_types = 1);
 namespace Modules\Integrations;
 /** Source-reviewed CREATE-only mapping; no posting/update/contact-format guessing. */
 final class OnecMapping {
+    private const QUANTITY_SCALE = 3;
     public const PROFILE_FILE_SHA = '6adaf08c5779c03dca7d5893e556ce0cf26e6ef8a821332cb222f1d1d10522cb';
     public const METADATA_SHA = '94fda9e6b6bc0d5f0dd422c99463cfa556ec0f7443e30bb9ef8e8b5963ea913c';
     public const ORGANIZATION = '5b2b76f9-0ae3-11ea-80e4-005056953851';
@@ -111,6 +112,41 @@ final class OnecMapping {
             '0.005',
             2);
     }
+
+    public static function expenseQuantity(mixed $value): string {
+        $quantity = self::decimal($value, 8, true);
+        $rounded = bcadd($quantity, '0.0005', self::QUANTITY_SCALE);
+        return self::decimal($rounded, self::QUANTITY_SCALE, true);
+    }
+
+    public static function expenseInvoiceTotal(array $lines): string {
+        if (!array_is_list($lines) || !$lines || count($lines) > 100) {
+            throw new \InvalidArgumentException('ONEC_LINES_POLICY');
+        }
+        $rate = self::profile()['vat_rates']['НДС5']['rate'];
+        $total = '0.00';
+        foreach ($lines as $line) {
+            if (!is_array($line)) throw new \InvalidArgumentException('ONEC_LINE_INVALID');
+            $qty = self::expenseQuantity($line['quantity'] ?? null);
+            $price = self::decimal($line['tariff'] ?? null, 2);
+            [, , $gross] = self::invoiceLineAmounts($qty, $price, $rate, false);
+            $total = bcadd($total, $gross, 2);
+            if (bccomp($total, '999999999999.99', 2) > 0) throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
+        }
+        return $total;
+    }
+
+    private static function invoiceLineAmounts(string $qty, string $price, string $rate, bool $includesVat): array {
+        $product = bcmul($qty, $price, 30);
+        if (bccomp($product, '999999999999.99', 30) > 0) throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
+        $base = self::round($product);
+        $divisor = $includesVat ? bcadd('100', $rate, 0) : '100';
+        $vat = self::round(bcdiv(bcmul($base, $rate, 30), $divisor, 30));
+        $gross = $includesVat ? $base : bcadd($base, $vat, 2);
+        if (bccomp($gross, '999999999999.99', 2) > 0) throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
+        return [$base, $vat, $gross];
+    }
+
     public static function build(string $kind,
         array $data,
         string $key,
@@ -208,29 +244,13 @@ final class OnecMapping {
                     'amount',
                     'vat_amount']);
             $qty = self::decimal($line['quantity']??null,
-                3,
+                self::QUANTITY_SCALE,
                 true);
             $price = self::decimal($line['price']??null,
                 2);
             $tax = $profile['vat_rates'][$line['vat_code']??'']??null;
             if (!is_array($tax))throw new \InvalidArgumentException('ONEC_VAT_MAPPING');
-            $product = bcmul($qty,
-                $price,
-                30);
-            if (bccomp($product,
-                '999999999999.99',
-                30) > 0)throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
-            $base = self::round($product);
-            $vat = self::round(bcdiv(bcmul($base,
-                $tax['rate'],
-                30),
-                $data['prices_include_vat']?bcadd('100',
-                $tax['rate'],
-                0):'100',
-                30));
-            $gross = $data['prices_include_vat']?$base:bcadd($base,
-                $vat,
-                2);
+            [$base, $vat, $gross] = self::invoiceLineAmounts($qty, $price, $tax['rate'], $data['prices_include_vat']);
             foreach (['amount' => $gross,
                     'vat_amount' => $vat] as $field => $derived)if (isset($line[$field]) && bccomp(self::decimal($line[$field],
                 30),
@@ -242,9 +262,7 @@ final class OnecMapping {
             $vatTotal = bcadd($vatTotal,
                 $vat,
                 2);
-            if (bccomp($gross,
-                '999999999999.99',
-                2) > 0 || bccomp($total,
+            if (bccomp($total,
                 '999999999999.99',
                 2) > 0)throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
             $without = $without && $tax['without_vat'];

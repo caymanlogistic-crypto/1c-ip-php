@@ -32,6 +32,20 @@ verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'five'))===[1,2,3
     'Five eligible distinct recipients, excluding already issued and unconfirmed results');
 verify(VariableExpenseIssue::selection(array_slice($ready,0,4,true),[],'five')===[],
     'A five-recipient trial requires five distinct recipients');
+verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'one',11,2))===[2]
+    && VariableExpenseIssue::selection($ready,$jobs,'one',12,2)===[]
+    && VariableExpenseIssue::selection($ready,$jobs,'mass',trialContract:2)===[]
+    && VariableExpenseIssue::selection($ready,$jobs,'five',trialContract:2)===[],
+    'A contract trial rejects other contracts even for the same buyer, and all group actions');
+$repriced=$ready;
+$repriced[2]['invoice_total']='101.05';
+verify(!VariableExpenses::currentConfirmation($repriced[2])
+    && VariableExpenseIssue::selection($repriced,$jobs,'one',11,2)===[],
+    'An approval for the previous amount cannot be issued');
+$repriced[2]['saved']['amount']='101.05';
+verify(VariableExpenses::currentConfirmation($repriced[2])
+    && array_keys(VariableExpenseIssue::selection($repriced,$jobs,'one',11,2))===[2],
+    'The newly confirmed amount can be issued');
 
 function rejected(callable $run,int $code): void
 {
@@ -71,6 +85,35 @@ try {
     $wrongItem=$entries;
     $wrongItem[0]['item_name']='Водоотведение';
     rejected(static fn()=>$invoiceLines->invoke(null,$wrongItem,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16'),409);
+    $rentContract=Support::uuid();
+    $rentBuyer=Support::uuid();
+    $rentAccount=Support::uuid();
+    $posted=['ДоговорКонтрагента_Key'=>$rentContract,'Организация_Key'=>OnecMapping::ORGANIZATION,
+        'Posted'=>true,'DeletionMark'=>false,'СуммаДокумента'=>'157.50'];
+    $sampleInvoice=$posted+['Number'=>'АЯИП-009876','Контрагент_Key'=>$rentBuyer,'СуммаВключаетНДС'=>false,'Товары'=>[
+        ['LineNumber'=>'1','Номенклатура'=>$itemA,'СтавкаНДС'=>'НДС5',
+            'Содержание'=>'Переменная часть арендной платы (содержание помещения) согласно Договора аренды за октябрь'],
+        ['LineNumber'=>'2','Номенклатура'=>$itemA,'СтавкаНДС'=>'НДС5',
+            'Содержание'=>'Переменная часть арендной платы (придомовая территория) согласно Договора аренды за октябрь'],
+    ]];
+    $samplePayment=$posted+['Контрагент'=>$rentBuyer,'СчетОрганизации_Key'=>$rentAccount,
+        'НазначениеПлатежа'=>'Оплата по счёту № 9876 за переменную часть по договору №155'];
+    $paidSample=new ReflectionMethod(VariableExpenseInvoice::class,'paidSample');
+    $sampleRows=$paidSample->invoke(null,$sampleInvoice,$samplePayment,$rentContract,$rentBuyer,$rentAccount);
+    rejected(static fn()=>$paidSample->invoke(null,$sampleInvoice,$samplePayment,$rentContract,$rentBuyer,Support::uuid()),409);
+    $wrongPayment=array_replace($samplePayment,['НазначениеПлатежа'=>'Оплата по счёту № 9877 за переменную часть']);
+    rejected(static fn()=>$paidSample->invoke(null,$sampleInvoice,$wrongPayment,$rentContract,$rentBuyer,$rentAccount),409);
+    $pilotEntries=[
+        ['room'=>'3Н/5','item'=>$itemA,'sample_line'=>1,'quantity'=>'2.5','tariff'=>'20.00','unit'=>'м²'],
+        ['room'=>'3Н/5','item'=>$itemA,'sample_line'=>2,'quantity'=>'1','tariff'=>'100.00','unit'=>'м²'],
+    ];
+    [$pilotLines]=$invoiceLines->invoke(null,$pilotEntries,$items,['3Н/5'=>range(1,30)],'TEST-VE','2026-11-16',$sampleRows);
+    verify(str_contains($pilotLines[0]['description'],'содержание помещения')
+        && str_contains($pilotLines[1]['description'],'придомовая территория')
+        && $pilotLines[0]['item']===$pilotLines[1]['item'],'Keep distinct service descriptions for a reused catalog item');
+    $wrongPilot=$pilotEntries;
+    $wrongPilot[0]['item']=$itemB;
+    rejected(static fn()=>$invoiceLines->invoke(null,$wrongPilot,$items,['3Н/5'=>range(1,30)],'TEST-VE','2026-11-16',$sampleRows),409);
     $reference=static fn(string $kind,string $key): array=>['type'=>OnecMapping::REFS[$kind],'key'=>$key,'version'=>'fixture'];
     $org=$reference('organization',OnecMapping::ORGANIZATION);
     $buyer=$reference('counterparty',Support::uuid());
@@ -90,6 +133,24 @@ try {
     verify($body['СуммаВключаетНДС']===false && $body['Товары'][0]['СуммаНДС']->decimal==='2.50'
         && $body['Товары'][1]['СуммаНДС']->decimal==='5.00' && $body['СуммаДокумента']->decimal==='157.50',
         'VAT is added to each service and matches the approved total');
+    $receiptEntries=$entries;
+    $receiptEntries[0]['quantity']='0.6776';
+    $receiptEntries[0]['tariff']='976.49';
+    $receiptEntries[1]['quantity']='0.5446';
+    $receiptEntries[1]['tariff']='3374.46';
+    [$roundedLines]=$invoiceLines->invoke(null,$receiptEntries,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    $roundingPlan=$plan;
+    $roundingPlan['data']['lines']=$roundedLines;
+    $roundingPlan['amount']=$roundingPlan['data']['total']=OnecMapping::expenseInvoiceTotal($receiptEntries);
+    $roundedBody=$bodyMethod->invoke($transport,$roundingPlan);
+    verify(OnecMapping::expenseQuantity('1.2345')==='1.235' && OnecMapping::expenseQuantity('1.23449999')==='1.234',
+        'The fourth decimal rounds half up exactly once');
+    verify($roundedBody['Товары'][0]['Количество']->decimal==='0.678'
+        && $roundedBody['Товары'][0]['Сумма']->decimal==='662.06'
+        && $roundedBody['Товары'][1]['Количество']->decimal==='0.545'
+        && $roundedBody['Товары'][1]['Сумма']->decimal==='1839.08'
+        && $roundedBody['СуммаДокумента']->decimal===$roundingPlan['amount'] && $roundingPlan['amount']==='2626.19',
+        'Supplier precision is rounded before multiplying. The preview and native invoice use the same sum and per-line VAT');
     $readback=Importer::decodeExact(OnecMapping::json($body))+['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
     $assertInvoice=new ReflectionMethod(VariableExpenseInvoice::class,'assertInvoice');
     $assertInvoice->invoke($transport,$readback,$body,$plan);
@@ -110,6 +171,11 @@ try {
     verify(str_contains($html,'в течение пяти рабочих дней с даты получения счёта')
         && str_contains($html,'Холодное водоснабжение') && str_contains($html,'Отопление') && str_contains($html,'7,50'),
         'PDF uses the native lines, aggregate VAT and payment terms relative to receipt');
+    $roundedPrint=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$roundingPlan,$roundedBody,'ТЕСТ-ВЕ-2');
+    $roundingHtml=InvoiceDocument::html($db,$roundedPrint);
+    verify(str_contains($roundingHtml,'0,678') && str_contains($roundingHtml,'0,545')
+        && str_contains($roundingHtml,'662,06') && str_contains($roundingHtml,'839,08'),
+        'The PDF displays the same rounded quantities and charges sent to 1C');
     $offices = [
         ['3Н/5','77:07:0013001:4645','100505600033','90271853','320abec3-0c04-489a-b780-8162e4cba93a'],
         ['15Н/5','77:07:0013001:4657','100505600155','90271866','de8bb5b1-010b-4ee2-bdaf-ddd840a0382b'],
