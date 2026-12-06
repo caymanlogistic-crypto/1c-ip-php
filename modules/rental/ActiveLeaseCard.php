@@ -20,7 +20,8 @@ final class ActiveLeaseCard
             .RentalUI::reviewSection('Контрагент',self::party($contract))
             .RentalUI::reviewSection('Условия договора',self::terms($contract,$managed),'Действует',true);
 
-        $documents=CustomerBookings::contractOrigin($contract);
+        $documents=CustomerBookings::contractOrigin($contract)
+            .RentalUI::button('История допсоглашений','/rental/documents?contract_id='.$id);
         $links=Documents::signedContractLinks($id);
         if ($links) $documents.='<div class="demo-row">'.implode(' ',$links).'</div>';
         $delivery=Delivery::presentation(DB::pdo(),'contract',$id);
@@ -36,6 +37,9 @@ final class ActiveLeaseCard
 
         $addendum=$canManage && PagePolicy::level(PagePolicy::commandPage('document.create'),$user)>=2
             ?RentalUI::button('Допсоглашение','/rental/addendum-form?contract_id='.$id,true):'';
+        if ($canManage && PagePolicy::level(PagePolicy::commandPage(ManualAddendum::SAVE),$user)>=2) {
+            $addendum=RentalUI::button('Внести действующее ДС','/rental/addendum-form?contract_id='.$id.'&manual=1').$addendum;
+        }
         $terminate=$canManage && PagePolicy::level(PagePolicy::commandPage('contract.reconcile'),$user)>=2
             ?RentalUI::button(self::TERMINATE_LABEL,'/rental/action-form?id='.$id.'&action=contract.reconcile',danger:true):'';
 

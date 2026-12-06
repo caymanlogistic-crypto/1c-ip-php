@@ -197,7 +197,7 @@ final class Addenda {
             $d['id']
         ]);
         CustomerBookings::cancelOthers($p,(int)$c['id'],$priorBookingPeriods,$d);
-        Billing::reviewAfterTerms($p, (int)$c['id']);
+        if ($applicationAction!==ManualAddendum::SAVE) Billing::reviewAfterTerms($p, (int)$c['id']);
         if (!empty(json_decode($c['source_json'], true)['imported']))$p->prepare('UPDATE contracts SET servicing_document_id=?,servicing_effective_date=? WHERE id=?')->execute([
             $d['id'],
             $d['effective_date'],

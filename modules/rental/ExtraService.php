@@ -372,6 +372,18 @@ final class ExtraService {
         if ($d)Service::version($d, $in);
         $c = Service::get($p, 'contracts', (int)($d['contract_id'] ?? $in['contract_id'] ?? 0));
         if(ContractDraft::deleted($c))throw new RuntimeException('Договор не найден.',404);
+        $manual = $action===ManualAddendum::SAVE;
+        if ($d && ManualAddendum::isManual($d) && !$manual && !in_array($action,['document.cancel','document.return-removed'],true)) {
+            throw new RuntimeException('Ручную запись можно обновить из её карточки.',409);
+        }
+        if ($manual) {
+            Access::contract((int)$c['id'],2);
+            Service::roles(['manager']);
+            if ((int)($in['base_version'] ?? 0)!==(int)$c['version'] || ($d && $d['status']!=='draft')) {
+                throw new RuntimeException('Условия договора или стадия ДС изменились. Откройте карточку заново.',409);
+            }
+            if ((string)($in['manual_confirmed'] ?? '')!=='1') throw new RuntimeException('Подтвердите проверку введённых условий.',422);
+        }
         if ($action==='document.send') {
             if (!$d) throw new RuntimeException('Документ не найден.',404);
             Service::roles(['accountant']);
@@ -384,7 +396,7 @@ final class ExtraService {
             Service::roles([
                 'manager'
             ]);
-            if (!$d || !$d['applied'] || $d['status'] !== 'signed' || empty($in['both_signed']))throw new RuntimeException('Нужен подписанный акт возврата исключённых помещений.');
+            if (!$d || !$d['applied'] || !in_array($d['status'],['signed','applied'],true) || empty($in['both_signed']))throw new RuntimeException('Нужен подписанный акт возврата исключённых помещений.');
             $date = Service::date($in['return_date'] ?? '');
             if ($date<$d['effective_date'] || $date>date('Y-m-d'))throw new RuntimeException('Проверьте дату фактического возврата.');
             $file = Evidence::latest($p, 'document', $id, 'removed-return-act', (int)$d['version']);
@@ -418,13 +430,15 @@ final class ExtraService {
         if ($d && $d['base_hash'] !== Evidence::documentBase($p, (int)$c['id']))throw new RuntimeException('Исходные условия договора изменились. Создайте ДС по актуальным условиям.');
         if (in_array($action, [
             'document.create',
-            'document.edit'
+            'document.edit',
+            ManualAddendum::SAVE
         ], true)) {
             Service::roles([
                 'manager'
             ]);
             if ($c['status'] !== 'active')throw new RuntimeException('Допсоглашение создаётся к действующему договору.');
             $continuation=ExpiryContinuation::context($p,$d,$in,'addendum');
+            if ($manual && $continuation) throw new RuntimeException('ДС связано с уведомлением о продлении. Проверьте согласованные условия в карточке уведомления.',409);
             if ($continuation && !$d && $continuation['link'])
                 return ['id'=>$continuation['link']['id'],'message'=>'Связанное ДС уже подготовлено.'];
             ExpiryContinuation::validate($continuation,$in,'addendum');
@@ -440,19 +454,22 @@ final class ExtraService {
             ]);
             if ($q->fetchColumn())throw new RuntimeException('По договору уже есть незавершённое ДС.');
             $kind = $in['kind'] ?? $d['kind'] ?? 'renewal';
+            if ($manual && $kind!=='renewal') throw new RuntimeException('Ручной ввод доступен для изменения условий действующего договора.',422);
             if (!in_array($kind, [
                 'renewal',
                 'termination'
             ], true))throw new RuntimeException('Тип допсоглашения неизвестен.');
             $effective = Service::date($in['effective_date'] ?? $d['effective_date'] ?? '');
-            $selection = AddendumIndexation::selection($continuation || $kind!=='renewal' ? [] : $in,$d);
+            $selection = $manual ? ['scope'=>'change','percent'=>null]
+                : AddendumIndexation::selection($continuation || $kind!=='renewal' ? [] : $in,$d);
             AddendumIndexation::validate($p,$c,$in,$selection,$effective);
             $terms = Addenda::terms($p, $c, $in, $d);
             if ($terms['end']<$effective)throw new RuntimeException('Срок помещений заканчивается раньше вступления ДС в силу.');
             $number = trim($in['number'] ?? $d['number'] ?? '');
             $date = Service::date($in['document_date'] ?? $d['document_date'] ?? '');
             if (!$number)throw new RuntimeException('Укажите номер ДС.');
-            $status = ($in['intent'] ?? 'draft') === 'submit'?'legal':'draft';
+            $review = $manual ? ManualAddendum::review($p,$c,$effective,$number,$terms) : '';
+            $status = $manual ? ($review===''?'applied':'draft') : (($in['intent'] ?? 'draft')==='submit'?'legal':'draft');
             if ($d && $d['status'] === 'returned' && $status === 'draft')throw new RuntimeException('Доработанное ДС нужно повторно направить на согласование.');
             $baseDate = !empty($in['base_date'])?Service::date($in['base_date']):($d['base_date'] ?? $c['document_date']);
             $partEdit = null;
@@ -508,9 +525,13 @@ final class ExtraService {
                     (int)$c['id'])
                 ]);
             }
-            if (!$d)$p->prepare("UPDATE rental_documents SET source_json=JSON_SET(source_json,'$.entryMode','current') WHERE id=?")->execute([
-                $id
-            ]);
+            if (!$d || !isset(Importer::decodeExact($d['source_json'])['change_baseline'])) {
+                $baseline = AddendumChanges::baseline($p,$c);
+                $source = ($d ? Importer::decodeExact($d['source_json']) : ['entryMode'=>'current']);
+                $source['change_baseline'] = $baseline;
+                $p->prepare('UPDATE rental_documents SET source_json=CAST(? AS JSON) WHERE id=?')
+                    ->execute([Importer::json($source),$id]);
+            }
             $p->prepare('UPDATE rental_documents SET base_date=? WHERE id=?')->execute([
                 $baseDate,
                 $id
@@ -523,6 +544,17 @@ final class ExtraService {
                     PartTerms::basis($u, (string)$in['command_key'], $d?(int)$d['version']+1:1, $partEdit,
                         $terms['replace_part_branch'] ?? false, $terms['part_rows']), $partEdit);
                 \App\BillingPartTerms::finish($p, $partEdit);
+            }
+            if ($manual) {
+                $saved = Service::get($p,'rental_documents',$id);
+                $p->prepare('UPDATE rental_documents SET source_json=CAST(? AS JSON) WHERE id=?')
+                    ->execute([Importer::json(ManualAddendum::source($saved,$review)),$id]);
+                if ($status==='applied') {
+                    Addenda::apply($p,$c,$saved,$action,$u,(string)$in['command_key']);
+                    $p->prepare('UPDATE rental_documents SET applied=1 WHERE id=?')->execute([$id]);
+                }
+                Service::event($p,$u,$action,'Ручной ввод ДС №'.$number.' к договору '.$c['number'],(int)$c['id']);
+                return ['id'=>$id,'message'=>$review ?: 'Условия договора обновлены вручную.'];
             }
             if ($status === 'legal')Addenda::reserve($p, $c, $id);
             Service::event($p, $u, $action, 'Сохранено ДС №'

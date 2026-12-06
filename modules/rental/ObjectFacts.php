@@ -115,7 +115,7 @@ final class ObjectFacts
         }
         $document=null;
         if ($lease) {
-            $document=$read ? $read->document((int)$lease['id'],(int)$object['id']) : (Controller::query("SELECT d.number,d.document_date FROM rental_documents d JOIN document_terms t ON t.document_id=d.id WHERE d.contract_id=? AND d.status='signed' AND d.applied=1 AND d.effective_date<=? AND (d.document_date IS NULL OR d.document_date<=?) AND t.object_id=? AND t.start_date<=? AND t.end_date>=? ORDER BY d.effective_date DESC,d.id DESC LIMIT 1",[$lease['id'],$today,$today,$object['id'],$today,$today])[0] ?? null);
+            $document=$read ? $read->document((int)$lease['id'],(int)$object['id']) : (Controller::query("SELECT d.number,d.document_date FROM rental_documents d JOIN document_terms t ON t.document_id=d.id WHERE d.contract_id=? AND ".ManualAddendum::appliedSql('d')." AND d.effective_date<=? AND (d.document_date IS NULL OR d.document_date<=?) AND t.object_id=? AND t.start_date<=? AND t.end_date>=? ORDER BY d.effective_date DESC,d.id DESC LIMIT 1",[$lease['id'],$today,$today,$object['id'],$today,$today])[0] ?? null);
             if (!$document) {
                 $raw=json_decode($lease['term_source'] ?? '{}',true) ?: [];
                 $at=$raw['agreementDate'] ?? null;
