@@ -72,10 +72,10 @@ final class VariableExpenseIssue
         $scopedJobs=$trialContract===null ? $jobs : array_intersect_key($jobs,[$trialContract=>true]);
         $rollback=$action===self::ROLLBACK || ($action===self::RESUME && !empty($batch['rollback']));
         if ($action===self::START) {
-            $groups=VariableExpenses::registry($db,VariableExpenses::MONTH)['groups'];
+            $groups=array_intersect_key(VariableExpenses::registry($db,VariableExpenses::MONTH)['groups'],$settings['billing']);
             $mode=(string)($input['mode'] ?? '');
             if ($trialContract!==null && $mode!=='one') {
-                throw new RuntimeException('Пробный выпуск доступен только из расчёта выбранного договора.',409);
+                throw new RuntimeException('Сейчас разрешён пробный выпуск только по одному договору.',409);
             }
             $selected=self::selection($groups,$jobs,$mode,(int)($input['party'] ?? 0),$trialContract);
             if (!$selected) throw new RuntimeException(($input['mode'] ?? null)==='five'
