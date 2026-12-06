@@ -158,7 +158,8 @@ final class VariableExpenses
         try {
             if ($provider==='pik') {
                 $raw = Importer::decodeExact(Config::store()->read($row['raw_path'],$row['raw_sha256']));
-                $record = $raw['fields']['record']['value'] ?? [];
+                $record = $raw['fields']['record'] ?? $raw;
+                $record = $record['value'] ?? $record;
                 $amount = ($record['period'] ?? null)===self::MONTH.'-01' ? UpdEvidence::money((string)($record['charge'] ?? '')) : null;
                 $adjustment = (string)($record['charge_correct'] ?? '');
                 $magnitude = UpdEvidence::money(ltrim($adjustment,'-'));
