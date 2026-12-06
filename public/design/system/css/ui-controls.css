@@ -111,10 +111,10 @@ input,select,textarea,button{font-family:var(--font)}
 /* OWNER 2026-11-13 RENTAL-CADASTRE WIDTH PROFILE END */
 
 /* OWNER 2026-11-13 TAB ATTENTION COUNTERS BEGIN */
-.registry-ui-tabs .sub-count.is-alert{background:var(--p-error-fill)!important;border-color:var(--p-error)!important;color:var(--p-error)!important}
-.registry-ui-tabs .sub-count.is-warning{background:var(--p-warning-fill)!important;border-color:var(--p-warning)!important;color:var(--p-warning)!important}
-.registry-ui-tabs .sub-count.is-success{background:var(--p-success-fill)!important;border-color:var(--p-success)!important;color:var(--p-success)!important}
-.registry-ui-tabs .sub-count.is-info{background:var(--p-info-fill)!important;border-color:var(--p-info)!important;color:var(--p-text)!important}
+:is(.registry-ui-tabs,.registry-ui-badges) .sub-count.is-alert{background:var(--p-error-fill)!important;border-color:var(--p-error)!important;color:var(--p-error)!important}
+:is(.registry-ui-tabs,.registry-ui-badges) .sub-count.is-warning{background:var(--p-warning-fill)!important;border-color:var(--p-warning)!important;color:var(--p-warning)!important}
+:is(.registry-ui-tabs,.registry-ui-badges) .sub-count.is-success{background:var(--p-success-fill)!important;border-color:var(--p-success)!important;color:var(--p-success)!important}
+:is(.registry-ui-tabs,.registry-ui-badges) .sub-count.is-info{background:var(--p-info-fill)!important;border-color:var(--p-info)!important;color:var(--p-text)!important}
 /* OWNER 2026-11-13 TAB ATTENTION COUNTERS END */
 
 /* OWNER 2026-11-13 SELECT COUNTERS SAVE BEGIN */
