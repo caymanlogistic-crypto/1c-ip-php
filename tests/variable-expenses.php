@@ -4,8 +4,8 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
-use Modules\Integrations\Config;
-use Modules\Rental\{Importer, Service, VariableExpenses};
+use Modules\Integrations\{Config, OnecMapping, Support};
+use Modules\Rental\{Importer, InvoiceDocument, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -17,6 +17,21 @@ function verify(bool $condition,string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
 }
+
+$ready=[];
+foreach ([11,11,12,13,14,15,16,17,18,19] as $i=>$party) {
+    $ready[$i+1]=['ready'=>true,'basis'=>'november','contract'=>['party_id'=>$party],
+        'saved'=>['basis'=>'november','amount'=>'100.00']];
+}
+$ready[8]['saved']['invoice_number']='Уже оформлен';
+$ready[9]['saved']['basis']='old';
+$ready[10]['saved']['amount']='0.00';
+$jobs=[4=>['state'=>'complete'],5=>['state'=>'rolled_back']];
+verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'one',11))===[1,2],'Single recipient includes each ready contract');
+verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'five'))===[1,2,3,5,6,7],
+    'Five eligible distinct recipients, excluding already issued and unconfirmed results');
+verify(VariableExpenseIssue::selection(array_slice($ready,0,4,true),[],'five')===[],
+    'A five-recipient trial requires five distinct recipients');
 
 function rejected(callable $run,int $code): void
 {
@@ -40,6 +55,61 @@ try {
     $db->exec("INSERT INTO parties(id,name,source_json) VALUES(999991,'Проверочный арендатор','{}')");
     $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,source_json)
         VALUES(999991,'TEST-VE',999991,'2026-11-16','2027-01-31','active','{}')");
+    $itemA=Support::uuid();
+    $itemB=Support::uuid();
+    $item=static fn(string $id,string $name): array=>['Ref_Key'=>$id,'Description'=>$name,
+        'DataVersion'=>'fixture','IsFolder'=>false,'DeletionMark'=>false,'Услуга'=>true];
+    $items=[$itemA=>$item($itemA,'Холодное водоснабжение'),$itemB=>$item($itemB,'Отопление')];
+    $entries=[
+        ['room'=>'3Н/5','item'=>$itemA,'item_name'=>'Холодное водоснабжение','quantity'=>'2.5','tariff'=>'20.00','unit'=>'м³'],
+        ['room'=>'3Н/5','item'=>$itemB,'item_name'=>'Отопление','quantity'=>'1','tariff'=>'100.00','unit'=>'Гкал'],
+    ];
+    $invoiceLines=new ReflectionMethod(VariableExpenseInvoice::class,'invoiceLines');
+    [$lines,$units]=$invoiceLines->invoke(null,$entries,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    verify(str_contains($lines[0]['description'],'16.11.2026 по 30.11.2026') && $units===['м³','Гкал'],
+        'Captures real billable dates and keeps separate inventory items');
+    $wrongItem=$entries;
+    $wrongItem[0]['item_name']='Водоотведение';
+    rejected(static fn()=>$invoiceLines->invoke(null,$wrongItem,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16'),409);
+    $reference=static fn(string $kind,string $key): array=>['type'=>OnecMapping::REFS[$kind],'key'=>$key,'version'=>'fixture'];
+    $org=$reference('organization',OnecMapping::ORGANIZATION);
+    $buyer=$reference('counterparty',Support::uuid());
+    $currency=$reference('currency',Support::uuid());
+    $plan=[
+        'key'=>Support::uuid(),'contract'=>999991,'amount'=>'157.50','header'=>Support::uuid(),'units'=>$units,
+        'description'=>'Переменная часть арендной платы за ноябрь', 'payer'=>['name'=>'Покупатель'],
+        'payee'=>['name'=>'Поставщик','bankDetails'=>['account'=>str_repeat('1',20),'bank'=>'Банк',
+            'bik'=>str_repeat('2',9),'correspondent_account'=>str_repeat('3',20)]],
+        'data'=>['organization'=>$org,'counterparty'=>$buyer,'currency'=>$currency,
+            'contract'=>$reference('contract',Support::uuid())+['organization_key'=>$org['key'],'counterparty_key'=>$buyer['key']],
+            'date'=>'2026-12-06','prices_include_vat'=>false,'total'=>'157.50','lines'=>$lines],
+    ];
+    $transport=new VariableExpenseInvoice($db,[],0);
+    $bodyMethod=new ReflectionMethod(VariableExpenseInvoice::class,'body');
+    $body=$bodyMethod->invoke($transport,$plan);
+    verify($body['СуммаВключаетНДС']===false && $body['Товары'][0]['СуммаНДС']->decimal==='2.50'
+        && $body['Товары'][1]['СуммаНДС']->decimal==='5.00' && $body['СуммаДокумента']->decimal==='157.50',
+        'VAT is added to each service and matches the approved total');
+    $readback=Importer::decodeExact(OnecMapping::json($body))+['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
+    $assertInvoice=new ReflectionMethod(VariableExpenseInvoice::class,'assertInvoice');
+    $assertInvoice->invoke($transport,$readback,$body,$plan);
+    $readback['Товары'][0]['СуммаНДС']='2.51';
+    rejected(static fn()=>$assertInvoice->invoke($transport,$readback,$body,$plan),409);
+    $wrongTotal=$plan;
+    $wrongTotal['data']['total']='157.51';
+    try {
+        $bodyMethod->invoke($transport,$wrongTotal);
+        throw new RuntimeException('An inconsistent approved total was accepted');
+    } catch (InvalidArgumentException $error) {
+        verify($error->getMessage()==='ONEC_TOTAL_MISMATCH','Reject even a kopeck difference');
+    }
+    rejected(static fn()=>$transport->prepare($plan),409);
+    $db->exec("UPDATE contracts SET document_date='2026-11-16' WHERE id=999991");
+    $print=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'ТЕСТ-ВЕ-2');
+    $html=InvoiceDocument::html($db,$print);
+    verify(str_contains($html,'в течение пяти рабочих дней с даты получения счёта')
+        && str_contains($html,'Холодное водоснабжение') && str_contains($html,'Отопление') && str_contains($html,'7,50'),
+        'PDF uses the native lines, aggregate VAT and payment terms relative to receipt');
     $offices = [
         ['3Н/5','77:07:0013001:4645','100505600033','90271853','320abec3-0c04-489a-b780-8162e4cba93a'],
         ['15Н/5','77:07:0013001:4657','100505600155','90271866','de8bb5b1-010b-4ee2-bdaf-ddd840a0382b'],
@@ -130,6 +200,47 @@ try {
     PagePolicy::guard(Auth::landing(),'GET');
     $result = Service::command(VariableExpenses::REVIEW,$input);
     verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
+    $fakeTransport=new class extends VariableExpenseInvoice {
+        public array $calls=[];
+        public bool $failDraft=true;
+        public function __construct() {}
+        public function prepare(array $job): array { $this->calls[]='prepare'; return $job+['data'=>['verified'=>true]]; }
+        public function issue(array $job): array { $this->calls[]='issue'; return ['number'=>'ТЕСТ-ВЕ-2','date'=>'2026-12-04']; }
+        public function draft(array $job,callable $save): array
+        {
+            $this->calls[]='draft';
+            $job['exchange']=['buyer'=>'fixture'];
+            $save($job);
+            if ($this->failDraft) throw new RuntimeException('Диадок не ответил.',409);
+            return $job+['edo'=>'draft','draft'=>'fixture-draft'];
+        }
+        public function rollback(array $job): void
+        {
+            verify(isset($job['invoice'],$job['draft']),'Rollback receives references to both allocated documents');
+            $this->calls[]='rollback';
+        }
+    };
+    $approved=VariableExpenses::registry($db,$month)['groups'][999991];
+    $batch=['rollback'=>false,'jobs'=>[999991=>['key'=>bin2hex(random_bytes(16)),'state'=>'queued',
+        'contract'=>999991,'number'=>'TEST-VE','party'=>999991,'basis'=>$approved['basis'],'amount'=>'1535.47']]];
+    $process=new ReflectionMethod(VariableExpenseIssue::class,'process');
+    $run=static function()use($process,$db,&$batch,$fakeTransport): void {
+        $process->invokeArgs(null,[$db,&$batch,999991,$fakeTransport]);
+    };
+    $run();
+    verify($batch['jobs'][999991]['state']==='failed' && isset($batch['jobs'][999991]['invoice']),
+        'Failed Diadoc confirmation retains 1C receipt');
+    $fakeTransport->failDraft=false;
+    $run();
+    $run();
+    verify($fakeTransport->calls===['prepare','issue','draft','draft'],'Retry and replay do not create a second invoice');
+    $summary=VariableExpenses::registry($db,$month)['summary'];
+    verify($summary['onec']===1 && $summary['drafts']===1 && $summary['sent']===0,'A draft counts as an invoice and draft only');
+    $batch['rollback']=true;
+    $run();
+    $run();
+    verify($batch['jobs'][999991]['state']==='rolled_back' && count($fakeTransport->calls)===5,
+        'Rollback is recorded once and does not change the approved amount');
     $record = ['version'=>1,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
         'invoice_date'=>$month.'-30','edo'=>'sent']+$input;
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,$record),422);

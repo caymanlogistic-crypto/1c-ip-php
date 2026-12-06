@@ -48,17 +48,77 @@ final class YakovlevDiadocApi
     public static function closing(string $month,Closure $work,?YakovlevTestProgress $progress=null): mixed
     {
         if (!YakovlevSandbox::closingSettings($month)) throw new RuntimeException('Профиль закрывающих УПД не настроен.',409);
+        return self::draftSession(self::CLOSING_JOURNAL,$work,$progress);
+    }
+
+    public static function expenses(Closure $work): mixed
+    {
+        if (!YakovlevSandbox::expenseSettings()) throw new RuntimeException('Выпуск счетов за переменные расходы не настроен.',409);
+        return self::draftSession('/private/integrations/yakovlev-expense-drafts.json',$work,null);
+    }
+
+    private static function draftSession(string $journal,Closure $work,?YakovlevTestProgress $progress): mixed
+    {
         $lock=fopen(APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json.lock','c');
         if (!$lock) throw new RuntimeException('DIADOC_LOCAL_STATE');
         try {
             if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
-            $api=self::configured(journal:APP_ROOT.self::CLOSING_JOURNAL,draftOnly:true);
+            $api=self::configured(journal:APP_ROOT.$journal,draftOnly:true);
             if (!$api) throw new RuntimeException('DIADOC_LOCAL_AUTH');
             $api->reportProgress($progress);
             $api->measure('Авторизация в API Диадока',fn()=> $api->authorize());
             return $work($api);
         } finally {
             fclose($lock);
+        }
+    }
+
+    public function expenseExchange(string $inn,string $kpp,string $month): array
+    {
+        $this->assertExpenses();
+        $seller=$this->closingSellerBox();
+        return ['seller'=>$seller]+$this->closingRecipient($seller,$inn,$kpp,$month);
+    }
+
+    public function expenseDraft(string $key,array $seller,array $buyer,string $pdf,string $filename,string $number,string $date): array
+    {
+        $this->assertExpenses();
+        if (!str_starts_with($pdf,'%PDF-') || strlen($pdf)>10*1024*1024 || !str_ends_with($filename,'.pdf')) {
+            throw new RuntimeException('Для Диадока нужен PDF счёта.',409);
+        }
+        $receipt=$this->draft($this->receipts(),$seller,$buyer,['number'=>$number,'date'=>$date],$pdf,$key,$filename);
+        $this->checkExpenseDraft($receipt,$seller,$buyer,false);
+        return $receipt;
+    }
+
+    public function rollbackExpenseDraft(string $key,array $seller,array $buyer): void
+    {
+        $this->assertExpenses();
+        $state=$this->receipts();
+        $receipt=$state['drafts'][$key] ?? [];
+        if (!$receipt || !empty($receipt['removed'])) return;
+        if (empty($receipt['message'])) throw new RuntimeException('Сначала подтвердите результат сохранения черновика.',409);
+        $this->checkExpenseDraft($receipt,$seller,$buyer,true);
+        $removed=$this->removeDraft($state,$seller,$buyer,$receipt['message'],$key,strict:true);
+        if (empty($removed['removed'])) throw new RuntimeException('Диадок ещё не подтвердил удаление черновика.',409);
+    }
+
+    private function checkExpenseDraft(array $receipt,array $seller,array $buyer,bool $rollback): void
+    {
+        $message=$this->readDraft(['boxId'=>$seller['box'],'messageId'=>$receipt['message'],'injectEntityContent'=>'true']);
+        if (!empty($message['DraftIsTransformedToMessageIdList'])) {
+            throw new RuntimeException('Черновик был изменён или отправлен из Диадока. Счёт в 1С сохранён.',409);
+        }
+        if ($rollback && $this->absentDraft($message)) return;
+        $attachments=array_filter($message['Entities'] ?? [],static fn(array $entity): bool=>($entity['EntityType'] ?? '')==='Attachment');
+        if (count($attachments)!==1) throw new RuntimeException('Состав черновика изменился.',409);
+        $this->assertClosingReceipt($message,$receipt,$seller,$buyer);
+    }
+
+    private function assertExpenses(): void
+    {
+        if ($this->journal!==APP_ROOT.'/private/integrations/yakovlev-expense-drafts.json') {
+            throw new RuntimeException('DIADOC_LOCAL_ACTION');
         }
     }
 
@@ -505,9 +565,9 @@ final class YakovlevDiadocApi
         return $receipt;
     }
 
-    private function draft(array $state,array $from,array $buyer,array $document,string $xml,?string $key=null): array
+    private function draft(array $state,array $from,array $buyer,array $document,string $xml,?string $key=null,?string $filename=null): array
     {
-        if (!str_starts_with($document['file'],'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$from['edo'].'_')) {
+        if ($filename===null && !str_starts_with($document['file'],'ON_NSCHFDOPPR_'.$buyer['edo'].'_'.$from['edo'].'_')) {
             throw new RuntimeException('DIADOC_LOCAL_XML_BOXES');
         }
         $operation = $key ?? hash('sha256',implode('|',[$from['box'],$buyer['box'],$document['number'],$document['date']]).($this->draftOnly?'|production-planex':''));
@@ -515,7 +575,11 @@ final class YakovlevDiadocApi
         $previous = $state['drafts'][$operation]??[];
         if (!empty($previous['removed'])) $previous = ['generation'=>($previous['generation']??0)+1];
         $receipt = $previous+['sha256'=>$digest,'number'=>$document['number'],'date'=>$document['date']];
-        if ($receipt['sha256']!==$digest) throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
+        if ($filename!==null) $receipt += ['seller'=>$from['box'],'buyer'=>$buyer['box'],'filename'=>$filename];
+        if (($receipt['sha256'] ?? null)!==$digest || ($filename!==null &&
+            [$receipt['seller'],$receipt['buyer'],$receipt['filename']]!==[$from['box'],$buyer['box'],$filename])) {
+            throw new RuntimeException('DIADOC_LOCAL_DRAFT_CHANGED');
+        }
         if (isset($receipt['message'])) return $receipt;
         $externalOperation = isset($receipt['generation']) ? hash('sha256',$operation.':'.$receipt['generation']) : $operation;
         unset($receipt['http_status'],$receipt['provider_code'],$receipt['provider_detail']);
@@ -523,9 +587,12 @@ final class YakovlevDiadocApi
         $state['drafts'][$operation] = $receipt;
         $state['last_draft'] = $operation;
         $this->save($state);
+        $type=$filename===null ? 'UniversalTransferDocument' : 'Nonformalized';
+        $attachment=['TypeNamedId'=>$type,'SignedContent'=>['Content'=>base64_encode($xml)]];
+        $attachment += $filename===null ? ['Function'=>'СЧФДОП','Version'=>'utd970_05_03_01']
+            : ['Metadata'=>[['Key'=>'FileName','Value'=>$filename]]];
         $payload = ['FromBoxId'=>$from['box'],'ToBoxId'=>$buyer['box'],'IsDraft'=>true,'StrictDraftValidation'=>true,
-            'DocumentAttachments'=>[['TypeNamedId'=>'UniversalTransferDocument','Function'=>'СЧФДОП','Version'=>'utd970_05_03_01',
-                'SignedContent'=>['Content'=>base64_encode($xml)]]]];
+            'DocumentAttachments'=>[$attachment]];
         try {
             $message = $this->measure('Сохранение УПД в черновиках',fn()=> $this->request('POST','/V3/PostMessage',
                 ['operationId'=>$externalOperation],$payload));
@@ -550,7 +617,7 @@ final class YakovlevDiadocApi
         $receipt['message'] = self::boxId($message['MessageId']??'') ?: throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
         foreach ($message['Entities']??[] as $entity) {
             if (($entity['EntityType']??null)==='Attachment'
-                && ($entity['DocumentInfo']['TypeNamedId']??$entity['AttachmentType']??null)==='UniversalTransferDocument') {
+                && ($entity['DocumentInfo']['TypeNamedId']??$entity['AttachmentType']??null)===$type) {
                 $receipt['entity'] = self::boxId($entity['EntityId']??'');
             }
         }
@@ -561,7 +628,7 @@ final class YakovlevDiadocApi
         return $receipt;
     }
 
-    private function removeDraft(array $state,array $from,array $buyer,?string $selection,?string $key=null): array
+    private function removeDraft(array $state,array $from,array $buyer,?string $selection,?string $key=null,bool $strict=false): array
     {
         $operation = $key ?? $state['last_draft'] ?? '';
         $receipt = $state['drafts'][$operation]??[];
@@ -571,6 +638,9 @@ final class YakovlevDiadocApi
         if (!empty($receipt['removed'])) return $receipt;
         $query = ['boxId'=>$from['box'],'messageId'=>$selection];
         $draft = $this->readDraft($query);
+        if ($strict && !empty($draft['DraftIsTransformedToMessageIdList'])) {
+            throw new RuntimeException('Черновик был изменён или отправлен из Диадока. Счёт в 1С сохранён.',409);
+        }
         if (!$this->absentDraft($draft)) {
             $attachments = array_values(array_filter($draft['Entities']??[],static fn(array $entity): bool=>($entity['EntityType']??null)==='Attachment'));
             if (($draft['IsDraft']??null)!==true || self::boxId($draft['MessageId']??'')!==$selection
@@ -583,7 +653,11 @@ final class YakovlevDiadocApi
             $this->save($state);
             $this->measure('Удаление черновика УПД',fn()=> $this->request('POST','/RecycleDraft',
                 ['boxId'=>$from['box'],'draftId'=>$selection],allowed:[200,404,409],emptySuccess:true));
-            if (!$this->absentDraft($this->readDraft($query))) return $receipt;
+            $after=$this->readDraft($query);
+            if ($strict && !empty($after['DraftIsTransformedToMessageIdList'])) {
+                throw new RuntimeException('Черновик был изменён или отправлен из Диадока. Счёт в 1С сохранён.',409);
+            }
+            if (!$this->absentDraft($after)) return $receipt;
         }
         $receipt['status'] = 'Черновик УПД удалён из Диадока';
         $receipt['removed'] = true;

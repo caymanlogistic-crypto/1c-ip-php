@@ -48,7 +48,7 @@ final class VariableExpenses
     public static function registry(PDO $db,string $month): array
     {
         $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'not_billed'=>0,
-            'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'without_edo'=>0];
+            'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'drafts'=>0,'without_edo'=>0];
         $rooms = $groups = $compensations = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups');
 
@@ -151,6 +151,12 @@ final class VariableExpenses
             $groups[$id] = ['contract'=>$fact['contract'],'rooms'=>$fact['rooms'],'conflicts'=>[],
                 'ready'=>false,'supplier_total'=>null,'basis'=>'','saved'=>$fact];
             self::countGroup($summary,$groups[$id]);
+        }
+        foreach (VariableExpenseIssue::current($db)['jobs'] ?? [] as $job) {
+            if ($job['state']==='rolled_back' || !isset($job['invoice'])) continue;
+            $summary['onec']++;
+            if (($job['edo'] ?? '')==='draft') $summary['drafts']++;
+            if (($job['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
         }
         return compact('summary','rooms','groups');
     }
@@ -318,6 +324,8 @@ final class VariableExpenses
         if (!$group || !hash_equals($group['basis'],(string)($input['basis'] ?? ''))) {
             throw new RuntimeException('Данные сверки изменились. Откройте расчёт заново.',409);
         }
+        $issued=VariableExpenseIssue::current($db)['jobs'][(int)$group['contract']['id']]['state'] ?? null;
+        if ($issued!==null && $issued!=='rolled_back') throw new RuntimeException('Счёт в очереди выпуска. Сначала завершите выпуск или откат.',409);
         $saved = $group['saved'];
         if ((int)($input['version'] ?? 0)!==($saved['version'] ?? 0)) {
             throw new RuntimeException('Решение уже обновили. Откройте расчёт заново.',409);

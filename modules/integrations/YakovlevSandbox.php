@@ -18,6 +18,8 @@ final class YakovlevSandbox
         'item'=>'Catalog_Номенклатура',
         'unit'=>'Catalog_КлассификаторЕдиницИзмерения',
         'organization'=>'Catalog_Организации',
+        'bank_account'=>'Catalog_БанковскиеСчета',
+        'bank'=>'Catalog_Банки',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
         'invoice_header'=>'Catalog_ЗаголовкиСчетовПокупателям',
         'sale'=>'Document_РеализацияТоваровУслуг',
@@ -188,6 +190,31 @@ final class YakovlevSandbox
         ]);
     }
 
+    public static function expenseSettings(): array
+    {
+        if (getenv('APP_STAND')!=='ui') return [];
+        $path=APP_ROOT.'/.local/onec-yakovlev-variable-expenses-2026-11.json';
+        if (!is_file($path) || is_link($path) || filesize($path)>524288) return [];
+        $settings=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
+        if (($settings['scope'] ?? null)!=='yakovlev-variable-expense-invoice-draft'
+            || ($settings['month'] ?? null)!=='2026-11' || !is_array($settings['contracts'] ?? [])
+            || !is_array($settings['billing'] ?? null) || !$settings['billing']) return [];
+        OnecMapping::guid($settings['invoice_header'] ?? null);
+        foreach ($settings['contracts'] ?? [] as $contract) OnecMapping::guid($contract);
+        return $settings;
+    }
+
+    public static function configuredExpense(array $settings,string $key,int $actor): self
+    {
+        if ($settings!==self::expenseSettings() || !$settings) {
+            throw new \RuntimeException('Подключение для выставления счетов не настроено.',409);
+        }
+        $base=self::configuredProduction();
+        if (!$base) throw new \RuntimeException('Подключение для записи в 1С не настроено.',409);
+        return new self($base->profile,$base->item,$actor,production:true,
+            closing:['invoice'=>OnecMapping::guid($key)]);
+    }
+
     public function closingSample(string $item): ?array
     {
         $sample=$this->closing['samples'][$item] ?? null;
@@ -196,7 +223,8 @@ final class YakovlevSandbox
 
     public function closingDocuments(string $group,string $contract,string $month): array
     {
-        if (!$this->closing || !in_array($group,['sale','upd'],true)) throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
+        $allowed=isset($this->closing['invoice']) ? ['invoice'] : ['sale','upd'];
+        if (!$this->closing || !in_array($group,$allowed,true)) throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
         $contract=OnecMapping::guid($contract);
         $first=$month.'-01';
         $until=(new \DateTimeImmutable($first))->modify('+2 months')->format('Y-m-d');
@@ -276,7 +304,7 @@ final class YakovlevSandbox
 
     public function setReferenceInvoicePosted(string $id,bool $posted): void
     {
-        if ($this->reference===null) throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_DATA');
+        if ($this->reference===null && ($this->closing['invoice'] ?? null)!==$id) throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_DATA');
         [$status] = $this->request('POST','invoice',$id,posting:$posted);
         if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_POSTING_HTTP_'.$status);
     }
@@ -337,7 +365,8 @@ final class YakovlevSandbox
                 && (!$closing || ($body['ДокументОснование']??null)===$this->closing['sale'])
                 && ($body['ДокументОснование_Type']??null)==='StandardODATA.Document_РеализацияТоваровУслуг')
                 || ($id!==null && $posting===true && $body===null));
-        $referenceInvoicePosting = $group==='invoice' && $method==='POST' && $this->reference!==null && $body===null;
+        $referenceInvoicePosting = $group==='invoice' && $method==='POST'
+            && ($this->reference!==null || ($id!==null && ($this->closing['invoice'] ?? null)===$id)) && $body===null;
         if ($method!=='GET' && !$saleWrite && !$saleDelete && !$salePatch && !$issuedUndo && !$referenceIssue
             && !in_array($group,['party','invoice','contract'],true)) {
             throw new \InvalidArgumentException('ONEC_SANDBOX_READ_ONLY_COLLECTION');
@@ -369,6 +398,7 @@ final class YakovlevSandbox
             'upd'=>'счёта-фактуры', 'upd_basis'=>'оснований счёта-фактуры',
             'currency'=>'валюты', 'item'=>'номенклатуры', 'unit'=>'единицы измерения', 'organization'=>'организации',
             'invoice_header'=>'заголовка счёта',
+            'bank_account'=>'банковского счёта', 'bank'=>'банка',
         };
         return match (true) {
             $posting===true=>'Проведение '.$name,
