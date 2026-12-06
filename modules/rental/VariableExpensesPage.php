@@ -141,7 +141,7 @@ final class VariableExpensesPage
         $html = $canRead ? Controller::link('/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider']]),$label)
             : View::e($label);
         if ($source['amount']===null) $html .= '<div class="registry-ui-error">'.View::e($source['note']).'</div>';
-        if ($source['adjustment']!==null) $html .= '<div class="registry-ui-reason">Перерасчёт '.Controller::money($source['adjustment']).'</div>';
+        if ($source['adjustment']!==null) $html .= '<div class="registry-ui-reason">Перерасчёт поставщика '.Controller::money($source['adjustment']).'</div>';
         return $html;
     }
 
@@ -208,8 +208,8 @@ final class VariableExpensesPage
             $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
                 : 'Для расчёта нужны квитанции по всем помещениям этого договора.','По этому договору сумма пока не подтверждается.','warning');
         } else {
-            $body .= RentalUI::pairs([['Начисления поставщиков за весь ноябрь',Controller::money($group['supplier_total'])]])
-                .'<p>Квитанции и дни аренды сверены. Укажите сумму счёта по договору с учётом состава услуг, перерасчётов и НДС.</p>';
+            $body .= RentalUI::pairs([['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])]])
+                .'<p>Перерасчёты поставщиков в сумму компенсации не входят. Укажите итог счёта за период аренды с учётом применимого НДС.</p>';
         }
 
         $actions = '';

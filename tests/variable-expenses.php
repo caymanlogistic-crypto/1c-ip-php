@@ -54,7 +54,8 @@ try {
     $attachment = $db->prepare("INSERT INTO external_files(id,document_id,source_id,filename,mime,sha256,byte_size,private_path,provenance)
         VALUES(?,?,?,'receipt.pdf','application/pdf',?,5,?,'native')");
     $receipt = ['period'=>$month.'-01','charge'=>'1000.20','charge_correct'=>'-10.00','total'=>'900.00'];
-    $archiveShapes = [['fields'=>['record'=>$receipt]],['fields'=>['record'=>['value'=>$receipt]]],$receipt];
+    $positive = array_replace($receipt,['charge_correct'=>'25.00','total'=>'1025.20']);
+    $archiveShapes = [['fields'=>['record'=>$receipt]],['fields'=>['record'=>['value'=>$positive]]],$receipt];
     $pdf = "%PDF-";
     $pdfPath = Config::store()->put('native',$pdf);
     foreach ($offices as $index=>[$name,$number,$pik,$water,$waterId]) {
@@ -73,13 +74,18 @@ try {
             $attachment->execute([$uid,$uid,$uid,hash('sha256',$pdf),$pdfPath]);
         }
     }
+    $cadastre->execute([999995,'77:07:0013001:99999']);
+    $db->exec("INSERT INTO rental_objects(id,name,type,area,cadastre_id,source_json)
+        VALUES(999995,'М1.99','Машиноместо',14,999995,'{}')");
+    $relation->execute([999995]);
 
     $registry = VariableExpenses::registry($db,$month);
     verify($registry['summary']['expected']===46 && $registry['summary']['received']===6,'Receipt coverage');
-    foreach (array_column($offices,0) as $office) {
+    foreach (['3Н/5'=>'-10.00','15Н/5'=>'25.00','06Н/6'=>'-10.00'] as $office=>$adjustment) {
         $pik = $registry['rooms'][$office]['sources']['pik'];
-        verify($pik['amount']==='1000.20' && $pik['adjustment']==='-10.00','Archived PIK receipt shape for '.$office);
+        verify($pik['amount']==='1000.20' && $pik['adjustment']===$adjustment,'Separate PIK current charges and corrections for '.$office);
     }
+    verify(!isset($registry['rooms']['М1.99']),'Parking is excluded even when it is on the same contract');
     verify($registry['summary']['vacant_total']==='1023.65','Vacant costs should use current charges, excluding balances and adjustments');
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];

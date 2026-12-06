@@ -163,6 +163,7 @@ final class VariableExpenses
                 $raw = Importer::decodeExact(Config::store()->read($row['raw_path'],$row['raw_sha256']));
                 $record = $raw['fields']['record'] ?? $raw;
                 $record = $record['value'] ?? $record;
+                // PIK charge is the current charge before signed corrections and payment balances.
                 $amount = ($record['period'] ?? null)===self::MONTH.'-01' ? UpdEvidence::money((string)($record['charge'] ?? '')) : null;
                 $adjustment = (string)($record['charge_correct'] ?? '');
                 $magnitude = UpdEvidence::money(ltrim($adjustment,'-'));
