@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{Auth,DB,SafeErrors};
-use Modules\Integrations\{Support,YakovlevSandbox};
+use Modules\Integrations\{Support,YakovlevDiadocApi,YakovlevOnecHttpError,YakovlevSandbox,YakovlevTestProgress};
 use PDO;
 use RuntimeException;
 
@@ -164,10 +164,17 @@ final class VariableExpenseIssue
         };
         unset($job['error']);
         $job['state']='running';
+        $job['progress']=['batch'=>$batch['key'],'started_at'=>(int)(microtime(true)*1000),'events'=>[]];
+        $progress=YakovlevTestProgress::recording(static function(array $event) use (&$job,$save): void {
+            if ($event['type']==='heartbeat') return;
+            $job['progress']['events'][]=$event;
+            $save($job);
+        });
+        $transport->reportProgress($progress);
         $save($job);
         try {
             if ($batch['rollback']) {
-                $transport->rollback($job);
+                $progress->measure('Откат счёта в 1С и черновика в Диадоке',fn()=>$transport->rollback($job));
                 $job['state']='rolled_back';
             } else {
                 if (!isset($job['data'])) {
@@ -179,14 +186,19 @@ final class VariableExpenseIssue
                         throw new RuntimeException('Сумму или основание изменили после запуска. Сверьте договор.',409);
                     }
                     $job['room_days']=self::roomDays($group,$registry['accountShares'][$id]);
-                    $job=$transport->prepare($job);
+                    $prepared=$progress->measure('Проверка реквизитов и строк в 1С',fn()=>$transport->prepare($job));
+                    $job=array_replace($prepared,['progress'=>$job['progress']]);
                     $save($job);
                 }
                 if (!isset($job['invoice'])) {
                     $job['invoice']=$transport->issue($job);
                     $save($job);
                 }
-                $job=$transport->draft($job,$save);
+                $draft=$transport->draft($job,static function(array $updated) use (&$job,$save): void {
+                    $job=array_replace($updated,['progress'=>$job['progress']]);
+                    $save($job);
+                });
+                $job=array_replace($draft,['progress'=>$job['progress']]);
                 $job['state']='complete';
             }
         } catch (\Throwable $error) {
@@ -199,6 +211,20 @@ final class VariableExpenseIssue
 
     private static function error(\Throwable $error): string
     {
+        if ($error instanceof YakovlevOnecHttpError) {
+            $detail=$error->details['messages'][0] ?? '';
+            return '1С вернула ошибку HTTP '.$error->details['http'].'.'.($detail!=='' ? ' '.$detail : '');
+        }
+        if ($error->getMessage()==='ONEC_SANDBOX_NETWORK_28') {
+            return '1С не ответила вовремя. При продолжении ERP сначала сверит состояние того же счёта.';
+        }
+        if ($error instanceof RuntimeException && str_starts_with($error->getMessage(),'DIADOC_LOCAL_')) {
+            return match ($error->getMessage()) {
+                'DIADOC_LOCAL_NETWORK','DIADOC_LOCAL_RECEIPT' => 'Диадок не подтвердил результат. При продолжении ERP проверит тот же черновик.',
+                'DIADOC_LOCAL_DRAFT_CHANGED' => 'PDF этого счёта отличается от сохранённой копии. Сверьте черновик в Диадоке.',
+                default => YakovlevDiadocApi::describe($error),
+            };
+        }
         return $error instanceof RuntimeException && in_array($error->getCode(),[403,409,422],true)
             && preg_match('/[А-Яа-яЁё]/u',$error->getMessage())
             ? $error->getMessage() : 'Операцию нужно проверить. Код обращения '.SafeErrors::record($error).'.';

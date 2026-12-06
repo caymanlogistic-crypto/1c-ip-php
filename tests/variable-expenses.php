@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
-use Modules\Integrations\{Config, OnecMapping, Support, YakovlevSandbox};
+use Modules\Integrations\{Config, OnecMapping, Support, YakovlevOnecHttpError, YakovlevSandbox};
 use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
@@ -17,6 +17,23 @@ function verify(bool $condition,string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
 }
+
+$invoiceId='00000000-0000-4000-8000-000000999991';
+$postingCalls=0;
+$postingClient=new YakovlevSandbox(['password'=>'fixture-password'],'',1,
+    exchange:static function(string $method,string $url,array $headers,?array $body) use (&$postingCalls,$invoiceId): array {
+        verify($method==='POST' && str_contains($url,"(guid'$invoiceId')/Post?")
+            && str_contains($url,'PostingModeOperational=false') && $body===null,'Use 1C reference posting for this invoice only');
+        return ++$postingCalls===1 ? [503,['odata.error'=>['message'=>'1С недоступна fixture-password']]] : [204,null];
+    },closing:['invoice'=>$invoiceId]);
+try {
+    $postingClient->setReferenceInvoicePosted($invoiceId,true);
+    throw new RuntimeException('Expected an HTTP error from posting');
+} catch (YakovlevOnecHttpError $error) {
+    verify($error->details['http']===503 && $error->details['messages']===['1С недоступна [скрыто]'],
+        'The posting error retains the provider reason and hides the password');
+}
+$postingClient->setReferenceInvoicePosted($invoiceId,true);
 
 $waterLayout = "                                  начисл.   расчеты     Всего     в том числе\n"
     ."Итого                            328.30       %s     %s\n";
@@ -382,13 +399,19 @@ try {
     $single = $issueQueue->invoke(null,$month,'all',$issuable,[],[],[1=>$issuable[1]],true,false,1);
     verify(substr_count($single['actions'],' disabled')===2 && str_contains($single['body'],'value="1" required checked'),
         'A configured one-contract trial does not enable five or all');
-    $running = $issueQueue->invoke(null,$month,'all',$issuable,['targets'=>[1,2]],[
-        1=>['state'=>'running','amount'=>'100.00','invoice'=>['number'=>'TEST-1','date'=>'2026-12-06']],
+    $queueJobs=[
+        1=>['state'=>'running','amount'=>'100.00','number'=>'155','invoice'=>['number'=>'TEST-1','date'=>'2026-12-06'],
+            'progress'=>['batch'=>'test-run','events'=>[]]],
         2=>['state'=>'queued','amount'=>'100.00'],
-    ],array_slice($issuable,2,null,true),true,true,null);
+    ];
+    $queueBatch=['key'=>'test-run','targets'=>[1,2],'jobs'=>$queueJobs,'rollback'=>false];
+    $running = $issueQueue->invoke(null,$month,'all',$issuable,$queueBatch,$queueJobs,
+        array_slice($issuable,2,null,true),true,true,null);
     verify(substr_count($running['actions'],' disabled')===3 && str_contains($running['body'],'registry-ui-info">В очереди')
         && str_contains($running['body'],'registry-ui-info">Выполняется · сохранение PDF в Диадоке')
-        && str_contains($running['body'],'TEST-1') && $open['version']!==$running['version'],
+        && str_contains($running['body'],'TEST-1') && $open['version']!==$running['version']
+        && str_contains($running['footer'],'обработано 0 из 2 · в очереди 1 · в работе договор № 155')
+        && str_contains($running['footer'],'Окно и страницу можно закрыть.'),
         'The live dialog distinguishes queued, working and already-created invoices while blocking another start');
     $rowAction = new ReflectionMethod(VariableExpensesPage::class,'rowAction');
     $previewReady = ['preview_total'=>'2175.92']+$fullGroup;
@@ -431,11 +454,13 @@ try {
         public function issue(array $job): array { $this->calls[]='issue'; return ['number'=>'ТЕСТ-ВЕ-2','date'=>'2026-12-04']; }
         public function draft(array $job,callable $save): array
         {
-            $this->calls[]='draft';
-            $job['exchange']=['buyer'=>'fixture'];
-            $save($job);
-            if ($this->failDraft) throw new RuntimeException('Диадок не ответил.',409);
-            return $job+['edo'=>'draft','draft'=>'fixture-draft'];
+            return $this->step('Сохранение PDF счёта в черновиках',function() use ($job,$save): array {
+                $this->calls[]='draft';
+                $job['exchange']=['buyer'=>'fixture'];
+                $save($job);
+                if ($this->failDraft) throw new RuntimeException('Диадок не ответил.',409);
+                return $job+['edo'=>'draft','draft'=>'fixture-draft'];
+            });
         }
         public function rollback(array $job): void
         {
@@ -444,7 +469,7 @@ try {
         }
     };
     $approved=VariableExpenses::registry($db,$month)['groups'][999991];
-    $batch=['rollback'=>false,'jobs'=>[999991=>['key'=>bin2hex(random_bytes(16)),'state'=>'queued',
+    $batch=['key'=>'test-start','requested'=>time(),'targets'=>[999991],'rollback'=>false,'jobs'=>[999991=>['key'=>bin2hex(random_bytes(16)),'state'=>'queued',
         'contract'=>999991,'number'=>'TEST-VE','party'=>999991,'basis'=>$approved['basis'],'amount'=>'1036.16']]];
     $process=new ReflectionMethod(VariableExpenseIssue::class,'process');
     $run=static function()use($process,$db,&$batch,$fakeTransport): void {
@@ -453,6 +478,18 @@ try {
     $run();
     verify($batch['jobs'][999991]['state']==='failed' && isset($batch['jobs'][999991]['invoice']),
         'Failed Diadoc confirmation retains 1C receipt');
+    $snapshot=new ReflectionMethod(VariableExpensesPage::class,'singleProgress');
+    $failedProgress=$snapshot->invoke(null,$batch,false);
+    verify($failedProgress['failed'] && $failedProgress['message']==='Диадок не ответил.'
+        && array_column($failedProgress['events'],'type')===['step','step-end','step','step-end']
+        && $failedProgress['events'][1]['failed']===false && $failedProgress['events'][3]['failed']===true,
+        'Single-invoice progress retains successful preparation and the actual failed step');
+    $batch['key']='test-resume';
+    verify($snapshot->invoke(null,$batch,true)['events']===[], 'A retry never shows progress from the previous attempt');
+    $issueError=new ReflectionMethod(VariableExpenseIssue::class,'error');
+    verify(str_contains($issueError->invoke(null,new RuntimeException('DIADOC_LOCAL_NETWORK')),'тот же черновик')
+        && str_contains($issueError->invoke(null,new RuntimeException('DIADOC_LOCAL_ROUTE')),'не смог подключиться'),
+        'Show whether the provider is unreachable or the same draft needs confirmation');
     $fakeTransport->failDraft=false;
     $run();
     $run();

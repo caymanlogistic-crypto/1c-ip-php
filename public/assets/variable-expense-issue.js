@@ -1,6 +1,7 @@
 (() => {
     const statusToolbar = () => document.querySelector('[data-expense-issue-status]');
     const activeQueue = () => document.querySelector('dialog[open] [data-expense-queue]');
+    const progressViews = new WeakMap();
     let polling = false;
 
     function updateRegistry({ busy, statuses, customerCharges, rowActions, toolbar: actions }) {
@@ -31,7 +32,26 @@
         const choice = [...root.querySelectorAll('input[name="party"]:enabled')].find(input => input.value === selected);
         if (choice) choice.checked = true;
         dialog.querySelector('[data-expense-queue-controls]').innerHTML = queue.actions;
+        dialog.querySelector('[data-expense-queue-footer]').innerHTML = queue.footer;
         root.dataset.version = queue.version;
+    }
+
+    function updateProgress(root, snapshot) {
+        if (!root || !snapshot || root.dataset.expenseOpenProgress !== snapshot.batch) return;
+        const dialog = root.closest('dialog').querySelector('#variable-expense-progress');
+        let view = progressViews.get(dialog);
+        if (!view) {
+            view = {display: window.PlanexOperationProgress.open(dialog, snapshot.title, snapshot.message, snapshot.elapsedMs),
+                events: 0, finished: false};
+            progressViews.set(dialog, view);
+        }
+        if (view.finished) return;
+        for (const event of snapshot.events.slice(view.events)) view.display.receive(event);
+        view.events = snapshot.events.length;
+        if (!snapshot.running) {
+            view.display.finish(snapshot.message, snapshot.failed, snapshot.elapsedMs);
+            view.finished = true;
+        }
     }
 
     async function refresh() {
@@ -49,6 +69,7 @@
                             const data = await response.json();
                             updateRegistry(data);
                             updateQueue(activeQueue(), data.queue);
+                            updateProgress(activeQueue(), data.progress);
                         }
                     } catch {
                         // The server queue continues if a refresh fails.

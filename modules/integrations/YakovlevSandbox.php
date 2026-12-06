@@ -337,8 +337,12 @@ final class YakovlevSandbox
     public function setReferenceInvoicePosted(string $id,bool $posted): void
     {
         if ($this->reference===null && ($this->closing['invoice'] ?? null)!==$id) throw new \RuntimeException('ONEC_SANDBOX_REFERENCE_DATA');
-        [$status] = $this->request('POST','invoice',$id,posting:$posted);
-        if (!in_array($status,[200,204],true)) throw new \RuntimeException('ONEC_SANDBOX_POSTING_HTTP_'.$status);
+        $sentAt=date(DATE_ATOM);
+        $response=$this->request('POST','invoice',$id,posting:$posted);
+        [$status,$payload]=$response;
+        if (!in_array($status,[200,204],true)) {
+            throw new YakovlevOnecHttpError($posted?'POST_INVOICE':'UNPOST_INVOICE',$status,$payload,$response[2]??null,$sentAt,$this->profile);
+        }
     }
 
     public function linkedIssued(string $saleId): array
@@ -456,7 +460,8 @@ final class YakovlevSandbox
             CURLOPT_USERNAME=>$this->profile['username'],CURLOPT_PASSWORD=>$this->profile['password'],
             CURLOPT_HTTPHEADER=>$headers,CURLOPT_RESOLVE=>['1c.dltkmsk.ru:443:89.208.213.32'],
             CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_FOLLOWLOCATION=>false,
-            CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,CURLOPT_TIMEOUT=>$method==='GET'?90:24,
+            CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,
+            CURLOPT_TIMEOUT=>$method==='GET' || ($posting!==null && isset($this->closing['invoice'])) ? 90 : 24,
             CURLOPT_WRITEFUNCTION=>static function($ch,string $data)use(&$bytes):int {
                 if (strlen($bytes)+strlen($data)>1048576) return 0;
                 $bytes .= $data;
@@ -471,7 +476,7 @@ final class YakovlevSandbox
         if ($posting!==null) $opts[CURLOPT_POSTFIELDS] = '';
         if ($ca=Support::caFile()) $opts[CURLOPT_CAINFO] = $ca;
         curl_setopt_array($ch,$opts);
-        if (!curl_exec($ch) || curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32') {
+        if (curl_exec($ch)===false || curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32') {
             throw new \RuntimeException('ONEC_SANDBOX_NETWORK_'.curl_errno($ch));
         }
         $status = curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
