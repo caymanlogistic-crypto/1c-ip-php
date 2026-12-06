@@ -41,7 +41,8 @@ final class RegistryState
 
     public static function rowClass(string $severity): string
     {
-        return match($severity) {'red'=>'registry-ui-soft-error','yellow'=>'registry-ui-warning','blue'=>'registry-ui-soft-info','green'=>'registry-ui-soft-success',default=>''};
+        return match($severity) {'red'=>'registry-ui-soft-error','yellow'=>'registry-ui-warning','blue'=>'registry-ui-soft-info',
+            'green'=>'registry-ui-soft-success','gray'=>'registry-ui-muted',default=>''};
     }
 
     public static function approval(string $kind,array $record,array $contract,string $role,array $tasks): array
