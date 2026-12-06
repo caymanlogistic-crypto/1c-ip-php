@@ -102,6 +102,8 @@ final class DocumentSchedulePage
         if ($counts['issued']) {
             $html .= '<div>Сохранено в черновиках Диадока <strong>'.$counts['drafts'].'</strong></div>'
                 .'<div>Оформлено только в 1С <strong>'.$counts['onec_only'].'</strong></div>';
+            if ($counts['sent']) $html .= '<div>Отправлено через Диадок <strong>'.$counts['sent'].'</strong></div>';
+            if ($counts['signed']) $html .= '<div>Подписано контрагентами <strong>'.$counts['signed'].'</strong></div>';
             if ($counts['no_exchange']) {
                 $html .= '<div class="registry-ui-error">В ЭДО не отправлено. Нет активного обмена с '
                     .View::e(implode(', ',$counts['no_exchange'])).'.</div>';

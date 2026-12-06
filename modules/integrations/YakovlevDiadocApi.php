@@ -180,6 +180,50 @@ final class YakovlevDiadocApi
         }
     }
 
+    public function closingDocumentStatus(array $seller,array $buyer,array $receipt,string $amount): array
+    {
+        $this->assertClosing();
+        $messageId=self::boxId($receipt['message'] ?? null);
+        $entityId=self::boxId($receipt['entity'] ?? null);
+        if (!$messageId || !$entityId) throw new RuntimeException('Не сохранены идентификаторы черновика Диадока.',409);
+
+        $seen=[];
+        while (count($seen)<12 && !isset($seen[$messageId])) {
+            $seen[$messageId]=true;
+            $query=['boxId'=>$seller['box'],'messageId'=>$messageId,'entityId'=>$entityId,'injectEntityContent'=>'false'];
+            $message=$this->readDraft($query);
+            if (self::boxId($message['MessageId'] ?? null)!==$messageId
+                || self::boxId($message['FromBoxId'] ?? null)!==$seller['box']
+                || self::boxId($message['ToBoxId'] ?? null)!==$buyer['box']) break;
+            $entities=$message['Entities'] ?? null;
+            if (!is_array($entities)) break;
+            $attachment=array_filter($entities,static fn($entity): bool=>is_array($entity)
+                && ($entity['EntityType'] ?? null)==='Attachment' && self::boxId($entity['EntityId'] ?? null)===$entityId);
+            if (count($attachment)!==1) break;
+
+            if (($message['IsDraft'] ?? null)===true) {
+                $next=$message['DraftIsTransformedToMessageIdList'] ?? [];
+                if (empty($message['DraftIsRecycled']) && !$next) return ['status'=>'draft','message'=>$messageId,'entity'=>$entityId];
+                if (!is_array($next) || count($next)!==1 || !($messageId=self::boxId(reset($next)))) break;
+                continue;
+            }
+
+            $document=$this->request('GET','/V3/GetDocument',$query,allowed:[200,404]);
+            $total=(string)($document['UniversalTransferDocumentMetadata']['Total'] ?? '');
+            if (self::boxId($document['MessageId'] ?? null)!==$messageId || self::boxId($document['EntityId'] ?? null)!==$entityId
+                || ($document['TypeNamedId'] ?? null)!=='UniversalTransferDocument' || !empty($document['IsDeleted'])
+                || ($document['DocumentDirection'] ?? null)!=='Outbound' || empty($document['SendTimestampTicks'])
+                || self::boxId($document['CounteragentBoxId'] ?? null)!==$buyer['box']
+                || ($document['DocumentNumber'] ?? null)!==$receipt['number'] || ($document['DocumentDate'] ?? null)!==$receipt['date']
+                || !preg_match('/\A\d+(?:\.\d{1,2})?\z/D',$total) || bccomp($total,$amount,2)!==0) break;
+
+            $status=($document['RecipientResponseStatus'] ?? null)==='WithRecipientSignature' ? 'signed' : 'sent';
+            return ['status'=>$status,'message'=>$messageId,'entity'=>$entityId];
+        }
+
+        throw new RuntimeException('Диадок не подтвердил однозначную связь с черновиком. Обновите статус после сверки документа.',409);
+    }
+
     public function rollbackClosingDraft(string $key,array $seller,array $buyer): void
     {
         $this->assertClosing();
