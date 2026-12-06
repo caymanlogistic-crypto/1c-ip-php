@@ -131,6 +131,7 @@ def main():
     manager.transition(ticket, 'take', 0, status=403)
     admin.transition(ticket, 'take', 0)
     admin.transition(ticket, 'ask', 0, 'Уточните', status=409)
+    admin.transition(ticket, 'ask', 1, status=422)
     admin.transition(ticket, 'ask', 1, 'Уточните')
     expect(manager.api('?summary=1')['counts']['awaiting_reply'] == initial_counts['awaiting_reply'] + 1, 'question badge')
     director.transition(ticket, 'reply', 2, 'Чужой ответ', status=404)
@@ -147,9 +148,19 @@ def main():
     manager.transition(ticket, 'accept', 8)
     expect(manager.api(query)['label'] == 'Принято', 'acceptance')
     admin.transition(ticket, 'reopen', 9)
-    admin.transition(ticket, 'close', 10)
+    manager.transition(ticket, 'close', 10, status=403)
+    admin.transition(ticket, 'close', 10, 'x' * 4001, status=422)
+    close_key = uuid.uuid4().hex
+    close_reply = 'Готово, изменение опубликовано.'
+    admin.transition(ticket, 'close', 10, close_reply, close_key)
+    admin.transition(ticket, 'close', 10, close_reply, close_key)
     detail = manager.api(query)
     expect(detail['label'] == 'Сделано' and len(detail['events']) == 11, 'history without duplicate events')
+    expect(detail['events'][-1]['message'] == close_reply, 'the author can read the closing reply')
+    silent_ticket = manager.api(fields=manager.creation(marker + ' silent close'))['id']
+    admin.transition(silent_ticket, 'close', 0)
+    silent = manager.api('?ticket=' + str(silent_ticket))
+    expect(silent['label'] == 'Сделано' and silent['events'][0]['message'] == '', 'closing without a reply')
     expect(manager.api('?summary=1')['counts'] == initial_counts, 'cleared author badges')
 
     other_session = Client(base, accounts['manager'])

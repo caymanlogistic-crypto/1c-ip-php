@@ -196,7 +196,9 @@ final class FeedbackTickets
         if ($revision === false) throw new RuntimeException('Некорректная версия тикета.', 422);
         $key = self::key($input['key'] ?? null);
         $message = isset($action['prompt']) ? self::text($input['message'] ?? '', 'Комментарий') : '';
-        if (isset($action['prompt']) && $message === '') throw new RuntimeException('Введите комментарий.', 422);
+        if (isset($action['prompt']) && !($action['messageOptional'] ?? false) && $message === '') {
+            throw new RuntimeException('Введите комментарий.', 422);
+        }
 
         DB::transaction(static function() use ($id, $user, $code, $action, $revision, $key, $message): void {
             $ticket = self::find($id, $action['admin'] ? null : (int)$user['id'], true);
