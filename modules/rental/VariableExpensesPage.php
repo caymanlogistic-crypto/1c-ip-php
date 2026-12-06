@@ -441,7 +441,8 @@ final class VariableExpensesPage
             }
         }
         $notice=$batch['notice'] ?? ($busy ? 'Выполняется. Ход выпуска виден в строках.' :
-            (!$enabled ? 'Выпуск через 1С и Диадок пока не подключён.' : 'В Диадоке сохраняются черновики счетов.'));
+            (!$enabled ? 'Выпуск через 1С и Диадок пока не подключён.'
+                : 'После запуска ERP создаст счета в 1С и сохранит PDF в черновиках Диадока.'));
         return '<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions"><span role="status">'.View::e($notice)
             .'</span>'.$actions.($busy ? '<a href="'.View::e($base).'">Проверить ход выпуска</a>' : '').'</div></div>';
     }
