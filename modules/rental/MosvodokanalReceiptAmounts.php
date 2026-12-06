@@ -23,6 +23,16 @@ final class MosvodokanalReceiptAmounts
 
     public static function fromLayout(string $text,string $archiveAmount): ?array
     {
+        $count = preg_match_all('/^\h*Итого\h+к\h+оплате\h*:?\h+(\d{1,18}(?:\h\d{3})*[.,]\d{2})\h+руб\.?\h*$/mu',$text,$matches);
+        $payable = $count===1
+            ? UpdEvidence::money(str_replace(',','.',preg_replace('/\h/u','',$matches[1][0]))) : null;
+        $charges = self::currentCharges($text,$archiveAmount);
+        if ($charges===null && $payable===null) return null;
+        return ($charges ?? [])+['payable'=>$payable];
+    }
+
+    private static function currentCharges(string $text,string $archiveAmount): ?array
+    {
         $columns = $totals = [];
         foreach (explode("\n",$text) as $line) {
             if (preg_match('/начисл\.\h+расч[её]ты\h+Всего\h+в том числе/u',$line,$header,PREG_OFFSET_CAPTURE)) {

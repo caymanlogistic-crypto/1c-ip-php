@@ -20,14 +20,19 @@ function verify(bool $condition,string $message): void
 
 $waterLayout = "                                  начисл.   расчеты     Всего     в том числе\n"
     ."Итого                            328.30       %s     %s\n";
-$noWaterAdjustment = MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,'     ','328.30'),'328.30');
+$noWaterAdjustment = MosvodokanalReceiptAmounts::fromLayout(
+    sprintf($waterLayout,'     ','328.30')."Итого к оплате 0.00 руб.\n",'328.30'
+);
 $waterIncrease = MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,' 2.45','330.75'),'330.75');
 $waterDecrease = MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,'-2.45','325.85'),'328.30');
-verify($noWaterAdjustment===['amount'=>'328.30','adjustment'=>'0.00']
-    && $waterIncrease===['amount'=>'328.30','adjustment'=>'2.45']
-    && $waterDecrease===['amount'=>'328.30','adjustment'=>'-2.45']
+verify($noWaterAdjustment===['amount'=>'328.30','adjustment'=>'0.00','payable'=>'0.00']
+    && $waterIncrease===['amount'=>'328.30','adjustment'=>'2.45','payable'=>null]
+    && $waterDecrease===['amount'=>'328.30','adjustment'=>'-2.45','payable'=>null]
     && MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,' 2.45','325.85'),'328.30')===null,
     'Read the water receipt adjustment separately, including a verified blank and an inconsistent total');
+verify(MosvodokanalReceiptAmounts::fromLayout("Итого к оплате: 1 230,50 руб.\n",'328.30')===['payable'=>'1230.50']
+    && MosvodokanalReceiptAmounts::fromLayout("Итого к оплате 0.00 руб.\nИтого к оплате 5.00 руб.\n",'328.30')===null,
+    'Read the printed amount due independently of the charges and reject duplicate totals');
 
 $ready=[];
 foreach ([11,11,12,13,14,15,16,17,18,19] as $i=>$party) {
@@ -242,18 +247,38 @@ try {
         && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
     verify($group['compensation_total']==='1023.66','Round each partial office to kopecks, then sum by contract');
     $accountShares = $registry['accountShares'][999991];
-    verify($accountShares['3Н/5']['pik']===['account'=>'100505600033','amount'=>'500.10','adjustment'=>'-10.00']
-        && $accountShares['3Н/5']['mosvodokanal']===['account'=>'90271853','amount'=>'11.73','adjustment'=>null]
+    verify($accountShares['3Н/5']['pik']===['account'=>'100505600033','amount'=>'500.10']
+        && $accountShares['3Н/5']['mosvodokanal']===['account'=>'90271853','amount'=>'11.73']
         && !isset($accountShares['06Н/6']),'Account shares retain both sources but omit the vacant office');
+    $receiptHtml = new ReflectionMethod(VariableExpensesPage::class,'receipt');
+    $supplier = $receiptHtml->invoke(null,$group['rooms']['3Н/5']['sources']['pik'],true);
+    verify(str_contains($supplier,'К оплате 900,00') && str_contains($supplier,'Корректировка -10,00')
+        && str_contains($supplier,'preview=1'),'Supplier column uses the receipt payable, with the signed correction and original preview');
     $customerCharges = new ReflectionMethod(VariableExpensesPage::class,'customerCharges');
-    $negative = $customerCharges->invoke(null,$accountShares['3Н/5'],$group,[],'3Н/5');
-    $positive = $customerCharges->invoke(null,$accountShares['15Н/5'],$group,[],'15Н/5');
-    verify(str_contains($negative,'ЛС 100505600033') && !str_contains($negative,'Корректировка')
-        && str_contains($positive,'Корректировка +25,00') && str_contains($positive,'справочно'),
-        'The customer breakdown exposes upward adjustments only and leaves them out of the charge');
-    $priorBasis = static fn(array $group): string =>
-        hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
+    $room = $group['rooms']['3Н/5'];
+    $unknown = $customerCharges->invoke(null,$accountShares['3Н/5'],$group,[],$room);
+    $room['sources']['mosvodokanal']['payable'] = '0.00';
+    $partial = $customerCharges->invoke(null,$accountShares['3Н/5'],$group,[],$room);
+    $other = $group['rooms']['15Н/5'];
+    $other['days'] = range(1,30);
+    $full = $customerCharges->invoke(null,$accountShares['15Н/5'],$group,[],$other);
+    verify(str_contains($unknown,'см. квитанции') && str_contains($partial,'ЛС 100505600033')
+        && str_contains($partial,'К оплате нами за весь месяц · 900,00') && str_contains($partial,'500,10')
+        && !str_contains($partial,'Корректировка') && !str_contains($partial,'К выставлению по квитанциям')
+        && !str_contains($full,'Корректировка') && !str_contains($full,'К оплате нами за весь месяц'),
+        'The customer breakdown has no correction notes and shows the full supplier payable only for a partial month');
+    $priorBasis = static function(array $group,bool $prorated=false)use($month): string {
+        $rooms = $group['rooms'];
+        foreach ($rooms as &$room) {
+            unset($room['sources']['pik']['payable'],$room['sources']['mosvodokanal']['payable']);
+        }
+        unset($room);
+        $basis = [$month,$rooms,$group['conflicts']];
+        if ($prorated) $basis[] = 'calendar-day-proration';
+        return hash('sha256',Importer::canonicalJson($basis));
+    };
     verify($group['basis']!==$priorBasis($group),'Old partial-month approval requires another confirmation');
+    verify($group['basis']===$priorBasis($group,true),'Displayed payable does not invalidate an existing prorated approval');
 
     $db->exec("UPDATE contracts SET start_date='2026-11-01',return_confirmed='2026-11-15' WHERE id=999991");
     $movedOut = VariableExpenses::registry($db,$month);
