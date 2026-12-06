@@ -18,6 +18,8 @@ final class YakovlevSandbox
         'item'=>'Catalog_Номенклатура',
         'unit'=>'Catalog_КлассификаторЕдиницИзмерения',
         'organization'=>'Catalog_Организации',
+        'bank_account'=>'Catalog_БанковскиеСчета',
+        'bank'=>'Catalog_Банки',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
         'invoice_header'=>'Catalog_ЗаголовкиСчетовПокупателям',
         'sale'=>'Document_РеализацияТоваровУслуг',
@@ -192,13 +194,11 @@ final class YakovlevSandbox
     {
         if (getenv('APP_STAND')!=='ui') return [];
         $path=APP_ROOT.'/.local/onec-yakovlev-variable-expenses-2026-11.json';
-        if (!is_file($path) || is_link($path) || filesize($path)>32768) return [];
+        if (!is_file($path) || is_link($path) || filesize($path)>524288) return [];
         $settings=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
         if (($settings['scope'] ?? null)!=='yakovlev-variable-expense-invoice-draft'
             || ($settings['month'] ?? null)!=='2026-11' || !is_array($settings['contracts'] ?? [])
-            || !is_array($settings['payee'] ?? null)
-            || !is_string($settings['item_name'] ?? null) || trim($settings['item_name'])==='') return [];
-        OnecMapping::guid($settings['item'] ?? null);
+            || !is_array($settings['billing'] ?? null) || !$settings['billing']) return [];
         OnecMapping::guid($settings['invoice_header'] ?? null);
         foreach ($settings['contracts'] ?? [] as $contract) OnecMapping::guid($contract);
         return $settings;
@@ -211,7 +211,7 @@ final class YakovlevSandbox
         }
         $base=self::configuredProduction();
         if (!$base) throw new \RuntimeException('Подключение для записи в 1С не настроено.',409);
-        return new self($base->profile,$settings['item'],$actor,production:true,
+        return new self($base->profile,$base->item,$actor,production:true,
             closing:['invoice'=>OnecMapping::guid($key)]);
     }
 
@@ -398,6 +398,7 @@ final class YakovlevSandbox
             'upd'=>'счёта-фактуры', 'upd_basis'=>'оснований счёта-фактуры',
             'currency'=>'валюты', 'item'=>'номенклатуры', 'unit'=>'единицы измерения', 'organization'=>'организации',
             'invoice_header'=>'заголовка счёта',
+            'bank_account'=>'банковского счёта', 'bank'=>'банка',
         };
         return match (true) {
             $posting===true=>'Проведение '.$name,

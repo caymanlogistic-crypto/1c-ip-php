@@ -9,10 +9,16 @@ use RuntimeException;
 
 class VariableExpenseInvoice
 {
+    private const PAYMENT_TERMS='Оплатить в течение пяти рабочих дней с даты получения счёта.';
+
     public function __construct(private PDO $db,private array $settings,private int $actor) {}
 
     public function prepare(array $job): array
     {
+        $billing=$this->settings['billing'][$job['contract']] ?? [];
+        if (($billing['basis'] ?? null)!==$job['basis'] || empty($billing['lines'])) {
+            throw new RuntimeException('Для договора ещё не сверены услуги и платёжные реквизиты по актуальному расчёту.',409);
+        }
         $client=$this->client($job);
         $query=$this->db->prepare('SELECT p.name,p.inn,p.kpp,p.legal_address,c.document_date FROM parties p
             JOIN contracts c ON c.party_id=p.id WHERE c.id=? AND p.id=?');
@@ -24,42 +30,101 @@ class VariableExpenseInvoice
         $buyer=$client->get('party',OnecMapping::guid($contract['Owner_Key'] ?? null));
         $currency=$client->get('currency',OnecMapping::guid($contract['ВалютаВзаиморасчетов_Key'] ?? null));
         $organization=$client->get('organization',OnecMapping::ORGANIZATION);
-        $item=$client->get('item',$this->settings['item']);
         $header=$client->get('invoice_header',$this->settings['invoice_header']);
-        if (!$buyer || !$currency || !$organization || !$item || !$header
+        $contractDate=Service::date((string)($party['document_date'] ?? ''));
+        if (!$buyer || !$currency || !$organization || !$header
             || ($currency['Code'] ?? '')!=='643' || ($party['inn'] ?? '')==='' || $party['inn']!==($buyer['ИНН'] ?? null)
             || trim((string)($party['kpp'] ?? ''))!==trim((string)($buyer['КПП'] ?? ''))
             || !OnecMapping::customerContract($contract,$organization['Ref_Key'],$buyer['Ref_Key'],$currency['Ref_Key'],allowClosed:true)
             || trim((string)($contract['Номер'] ?? ''))!==$job['number']
-            || ($item['Description'] ?? '')!==$this->settings['item_name'] || ($item['Услуга'] ?? null)!==true
+            || substr((string)($contract['Дата'] ?? ''),0,10)!==$contractDate
             || ($header['DeletionMark'] ?? null)!==false || !in_array(mb_strlen($party['inn']),[10,12],true)) {
             throw new RuntimeException('Договор, контрагент или номенклатура не совпали с реквизитами 1С.',409);
         }
         foreach ($client->closingDocuments('invoice',$contractKey,VariableExpenses::MONTH) as $existing) {
             $text=(string)($existing['Комментарий'] ?? '').' '.Importer::canonicalJson($existing['Товары'] ?? []);
-            if (preg_match('/переменн|перем\s+|компенсац|возмещени/iu',$text)
+            if (preg_match('/переменн|\bперем[.\s]|компенсац|возмещени/iu',$text)
                 && preg_match('/ноябр|2026-11/iu',$text)) {
                 throw new RuntimeException('В 1С уже найден возможный счёт за ноябрь по этому договору. Сверьте его перед выпуском.',409);
             }
         }
         $description='Переменная часть арендной платы за ноябрь 2026 г. по договору № '.$job['number'];
-        $date=date('Y-m-d');
-        $due=Service::date((string)($this->settings['due'] ?? ''));
-        if ($due<$date) throw new RuntimeException('Проверьте срок оплаты ноябрьских счетов.',409);
-        $amount=$job['amount'];
+        $items=[];
+        foreach ($billing['lines'] as $entry) {
+            $itemKey=OnecMapping::guid($entry['item'] ?? null);
+            $items[$itemKey] ??= $client->get('item',$itemKey) ?: [];
+        }
+        [$lines,$units]=self::invoiceLines($billing['lines'],$items,$job['room_days'],$job['number'],$contractDate);
         $data=[
             'organization'=>self::reference('organization',$organization),'counterparty'=>self::reference('counterparty',$buyer),
             'contract'=>self::reference('contract',$contract)+['organization_key'=>$organization['Ref_Key'],'counterparty_key'=>$buyer['Ref_Key']],
-            'currency'=>self::reference('currency',$currency),'date'=>$date,'prices_include_vat'=>true,
-            'comment'=>'Переменные расходы 2026-11 · ERP '.$job['key'],'total'=>$amount,
-            'lines'=>[['item'=>self::reference('item',$item),'description'=>$description,'quantity'=>'1','price'=>$amount,'vat_code'=>'НДС5']],
+            'currency'=>self::reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>false,
+            'comment'=>'Переменные расходы 2026-11 · ERP '.$job['key'],'total'=>$job['amount'],'lines'=>$lines,
         ];
-        $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'due'=>$due,
+        $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'units'=>$units,
             'payer'=>array_replace($party,['name'=>(($buyer['НаименованиеПолное'] ?? '') ?: $buyer['Description'])]),
-            'payee'=>$this->settings['payee'],'description'=>$description];
-        // Check the billing details before creating a document in 1C.
-        InvoiceDocument::html($this->db,self::printData($plan,$this->body($plan),'Проверка'));
+            'payee'=>self::payee($client,$billing,$organization,$currency['Ref_Key']),'description'=>$description];
+        try {
+            $body=$this->body($plan);
+        } catch (\InvalidArgumentException $error) {
+            throw new RuntimeException('Строки услуг с НДС не дают подтверждённую сумму счёта. Проверьте объёмы и тарифы.',409,$error);
+        }
+        InvoiceDocument::html($this->db,self::printData($plan,$body,'Проверка'));
         return $plan;
+    }
+
+    private static function payee(YakovlevSandbox $client,array $billing,array $organization,string $currency): array
+    {
+        $account=$client->get('bank_account',OnecMapping::guid($billing['bank_account'] ?? null));
+        if (!$account || ($account['Owner'] ?? null)!==$organization['Ref_Key']
+            || ($account['Owner_Type'] ?? null)!=='StandardODATA.Catalog_Организации'
+            || ($account['DeletionMark'] ?? null)!==false || ($account['Валютный'] ?? null)!==false
+            || ($account['ВалютаДенежныхСредств_Key'] ?? null)!==$currency
+            || !in_array(substr((string)($account['ДатаЗакрытия'] ?? ''),0,10),['','0001-01-01'],true)) {
+            throw new RuntimeException('1С не подтвердила действующий рублёвый счёт ИП по этому договору.',409);
+        }
+        $bank=$client->get('bank',OnecMapping::guid($account['Банк_Key'] ?? null));
+        if (!$bank || ($bank['DeletionMark'] ?? null)!==false || empty($organization['ИНН'])
+            || ($bank['Code'] ?? null)!==($billing['bik'] ?? null) || empty($billing['account_number'])
+            || ($account['НомерСчета'] ?? null)!==$billing['account_number']) {
+            throw new RuntimeException('1С не подтвердила банковские реквизиты ИП.',409);
+        }
+        return [
+            'name'=>($organization['НаименованиеПолное'] ?? '') ?: ($organization['Description'] ?? ''),
+            'inn'=>$organization['ИНН'],
+            'legal_address'=>$billing['payee_address'] ?? '',
+            'bankDetails'=>['account'=>$account['НомерСчета'] ?? '', 'bank'=>$bank['Description'] ?? '',
+                'bik'=>$bank['Code'] ?? '', 'correspondent_account'=>$bank['КоррСчет'] ?? ''],
+        ];
+    }
+
+    private static function invoiceLines(array $entries,array $items,array $roomDays,string $number,string $date): array
+    {
+        $lines=[];
+        $units=[];
+        $coveredRooms=[];
+        foreach ($entries as $entry) {
+            $room=$entry['room'] ?? '';
+            $days=$roomDays[$room] ?? [];
+            $item=$items[$entry['item']] ?? [];
+            $name=$item['Description'] ?? '';
+            $unit=trim((string)($entry['unit'] ?? ''));
+            if (!$days || $days!==range($days[0],end($days)) || $name==='' || $name!==($entry['item_name'] ?? null)
+                || ($item['Услуга'] ?? null)!==true || $unit==='') {
+                throw new RuntimeException('Услуга в 1С, единица измерения или период аренды не совпали с расчётом.',409);
+            }
+            $period=$days===range(1,30) ? 'за ноябрь 2026 г.'
+                : sprintf('за период с %02d.11.2026 по %02d.11.2026',$days[0],end($days));
+            $lines[]=['item'=>self::reference('item',$item),'description'=>"$name по договору аренды № $number от "
+                .Documents::dateText($date)." ($room) $period",
+                'quantity'=>$entry['quantity'] ?? null,'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5'];
+            $units[]=$unit;
+            $coveredRooms[$room]=true;
+        }
+        if (array_diff_key($roomDays,$coveredRooms)) {
+            throw new RuntimeException('В счёте отсутствуют услуги по одному из помещений договора.',409);
+        }
+        return [$lines,$units];
     }
 
     private function client(array $job): YakovlevSandbox
@@ -100,7 +165,7 @@ class VariableExpenseInvoice
         $currency=$job['data']['currency']['key'];
         return OnecMapping::build('customer_invoice',$job['data'],$job['key'],
             OnecMapping::profile([$currency=>['rate'=>'1','multiplicity'=>'1']]))+[
-                'ЗаголовокСчета_Key'=>$job['header'],'СрокОплаты'=>$job['due'].'T00:00:00',
+                'ЗаголовокСчета_Key'=>$job['header'],
             ];
     }
 
@@ -111,18 +176,25 @@ class VariableExpenseInvoice
             if (($row[$field] ?? null)!==$body[$field]) throw new RuntimeException('1С вернула счёт с другими реквизитами.',409);
         }
         $lines=$row['Товары'] ?? [];
-        $line=$lines[0] ?? [];
-        $expected=$body['Товары'][0];
-        if (count($lines)!==1 || ($row['DeletionMark'] ?? null)!==false || empty($row['DataVersion']) || empty($row['Number'])
-            || ($line['Номенклатура'] ?? null)!==$expected['Номенклатура'] || ($line['Содержание'] ?? null)!==$job['description']
-            || ($line['СтавкаНДС'] ?? null)!=='НДС5' || (string)($line['Количество'] ?? '')===''
-            || bccomp((string)$line['Количество'],'1',3)!==0
-            || UpdEvidence::money((string)($line['Цена'] ?? ''))!==$job['amount']
-            || UpdEvidence::money((string)($line['Сумма'] ?? ''))!==$job['amount']
-            || UpdEvidence::money((string)($line['СуммаНДС'] ?? ''))!==$expected['СуммаНДС']->decimal
-            || UpdEvidence::money((string)($row['СуммаДокумента'] ?? ''))!==$job['amount']
-            || substr((string)($row['СрокОплаты'] ?? ''),0,10)!==$job['due']) {
+        if (count($lines)!==count($body['Товары']) || ($row['DeletionMark'] ?? null)!==false
+            || empty($row['DataVersion']) || empty($row['Number'])
+            || UpdEvidence::money((string)($row['СуммаДокумента'] ?? ''))!==$job['amount']) {
             throw new RuntimeException('1С не подтвердила сумму, НДС или реквизиты счёта.',409);
+        }
+        foreach ($body['Товары'] as $index=>$expected) {
+            $line=$lines[$index] ?? [];
+            foreach (['LineNumber','Номенклатура','Содержание','СтавкаНДС'] as $field) {
+                if ((string)($line[$field] ?? '')!==$expected[$field]) {
+                    throw new RuntimeException('1С вернула другую номенклатуру или описание услуги.',409);
+                }
+            }
+            foreach (['Количество','Цена','Сумма','СуммаНДС'] as $field) {
+                $actual=(string)($line[$field] ?? '');
+                if (!preg_match('/^[0-9]+(?:\.[0-9]{1,8})?$/D',$actual)
+                    || bccomp($actual,$expected[$field]->decimal,8)!==0) {
+                    throw new RuntimeException('1С вернула другие объёмы, цены или НДС по услугам.',409);
+                }
+            }
         }
     }
 
@@ -147,14 +219,17 @@ class VariableExpenseInvoice
 
     private static function printData(array $job,array $body,string $number): array
     {
-        $tax=$body['Товары'][0]['СуммаНДС']->decimal;
-        $net=bcsub($job['amount'],$tax,2);
-        $line=['description'=>$job['description'],'quantity'=>'1','unit'=>'усл.','netPrice'=>$net,'netAmount'=>$net,
-            'vatRate'=>'5','vatAmount'=>$tax];
-        return ['contract_id'=>$job['contract'],'issued'=>$job['data']['date'],'due'=>$job['due'],'number'=>$number,
-            'amount'=>$job['amount'],'period'=>VariableExpenses::MONTH,'purpose'=>$job['description'],
+        $lines=[];
+        foreach ($body['Товары'] as $index=>$line) {
+            $lines[]=['description'=>$line['Содержание'],'quantity'=>$line['Количество']->decimal,
+                'unit'=>$job['units'][$index],'netPrice'=>$line['Цена']->decimal,'netAmount'=>$line['Сумма']->decimal,
+                'vatRate'=>'5','vatAmount'=>$line['СуммаНДС']->decimal];
+        }
+        return ['contract_id'=>$job['contract'],'issued'=>$job['data']['date'],'number'=>$number,
+            'amount'=>$job['amount'],'period'=>'Ноябрь 2026 г.','purpose'=>$job['description'],
             'source_json'=>Importer::json(['payerSnapshot'=>$job['payer'],'payeeSnapshot'=>$job['payee'],
-                'printDetails'=>['number'=>$number,'issued'=>$job['data']['date'],'lines'=>[$line]]])];
+                'printDetails'=>['number'=>$number,'issued'=>$job['data']['date'],'lines'=>$lines,
+                    'paymentTerms'=>self::PAYMENT_TERMS]])];
     }
 
     public function draft(array $job,callable $save): array

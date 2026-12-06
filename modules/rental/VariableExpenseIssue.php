@@ -154,6 +154,9 @@ final class VariableExpenseIssue
                         || $group['saved']['amount']!==$job['amount'] || isset($group['saved']['invoice_number'])) {
                         throw new RuntimeException('Сумму или основание изменили после запуска. Сверьте договор.',409);
                     }
+                    $chargedRooms=array_filter($group['rooms'],
+                        static fn(array $room): bool=>bccomp($room['allocated_total'] ?? '0','0',2)>0);
+                    $job['room_days']=array_map(static fn(array $room): array=>$room['days'],$chargedRooms);
                     $job=$transport->prepare($job);
                     $save($job);
                 }

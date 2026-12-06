@@ -148,6 +148,7 @@ final class InvoiceDocument
         $historical = $print !== null || isset($source['id']) || self::number($invoice['number']) !== $invoice['number'];
         $description = self::text($invoice['purpose'] ?? null) ?: (self::text($invoice['title'] ?? null) ?: self::text($invoice['kind'] ?? null));
         $purpose = $description;
+        $paymentTerms = '';
         $basis = $contract['number'] && $contract['document_date']
             ? 'Договор № '.$contract['number'].' от '.Documents::dateText($contract['document_date']) : '';
         $gross = self::decimal($invoice['amount'] ?? null, 2);
@@ -159,6 +160,7 @@ final class InvoiceDocument
         } elseif ($print = self::capturedPrint($invoice)) {
             $purpose = self::text($print['purpose'] ?? null) ?: $purpose;
             $basis = self::text($print['basis'] ?? null) ?: $basis;
+            $paymentTerms = self::text($print['paymentTerms'] ?? null);
             $lines = self::capturedLines($print);
         }
         $net = '0.00';
@@ -178,7 +180,7 @@ final class InvoiceDocument
         if ($basis === '') $missing[] = 'основание платежа';
         if ($purpose === '') $missing[] = 'назначение платежа';
         if (empty($invoice['issued'])) $missing[] = 'дата выставления';
-        if (empty($invoice['due'])) $missing[] = 'срок оплаты';
+        if (empty($invoice['due']) && $paymentTerms === '') $missing[] = 'срок оплаты';
         if ($gross === null) $missing[] = 'сумма счета';
         if ($historical && $lines === null) $missing[] = 'подтверждённые строки услуг и НДС';
         if (!$historical && $vat === null) $missing[] = 'ставка НДС';
@@ -188,7 +190,7 @@ final class InvoiceDocument
             if ($lineTotal !== $gross) $missing[] = 'согласованные суммы строк и итога';
             if ($vat !== null && count($taxes) === 1 && !isset($taxes[$vat])) $missing[] = 'согласованная ставка НДС';
         }
-        return compact('payer', 'payee', 'bank', 'purpose', 'basis', 'gross', 'lines', 'net', 'taxes', 'missing');
+        return compact('payer', 'payee', 'bank', 'purpose', 'basis', 'gross', 'lines', 'net', 'taxes', 'paymentTerms', 'missing');
     }
 
     public static function details(array $party, bool $withPhone=false): string
@@ -261,7 +263,8 @@ final class InvoiceDocument
         }
         $body .= '<p><strong>Всего к оплате: '.Controller::money($data['gross']).'</strong></p></div>'
             .'<p>'.View::e(self::words($data['gross'])).'</p>'
-            .'<p><strong>Оплатить до '.Documents::dateText($invoice['due']).'</strong></p>';
+            .'<p><strong>'.($data['paymentTerms'] !== '' ? View::e($data['paymentTerms'])
+                : 'Оплатить до '.Documents::dateText($invoice['due'])).'</strong></p>';
         return '<!doctype html><html lang="ru"><head><meta charset="UTF-8"><title>'.View::e($title).'</title>'
             .'<style>@page{margin:16mm}body{font:10pt "DejaVu Sans",sans-serif;line-height:1.45;color:#181818}'
             .'h1{font-size:16pt;margin:16px 0 10px}p{margin:5px 0}table{border-collapse:collapse;width:100%;margin:8px 0}'

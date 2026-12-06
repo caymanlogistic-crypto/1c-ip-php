@@ -4,8 +4,8 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
-use Modules\Integrations\Config;
-use Modules\Rental\{Importer, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses};
+use Modules\Integrations\{Config, OnecMapping, Support};
+use Modules\Rental\{Importer, InvoiceDocument, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -55,6 +55,61 @@ try {
     $db->exec("INSERT INTO parties(id,name,source_json) VALUES(999991,'Проверочный арендатор','{}')");
     $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,source_json)
         VALUES(999991,'TEST-VE',999991,'2026-11-16','2027-01-31','active','{}')");
+    $itemA=Support::uuid();
+    $itemB=Support::uuid();
+    $item=static fn(string $id,string $name): array=>['Ref_Key'=>$id,'Description'=>$name,
+        'DataVersion'=>'fixture','IsFolder'=>false,'DeletionMark'=>false,'Услуга'=>true];
+    $items=[$itemA=>$item($itemA,'Холодное водоснабжение'),$itemB=>$item($itemB,'Отопление')];
+    $entries=[
+        ['room'=>'3Н/5','item'=>$itemA,'item_name'=>'Холодное водоснабжение','quantity'=>'2.5','tariff'=>'20.00','unit'=>'м³'],
+        ['room'=>'3Н/5','item'=>$itemB,'item_name'=>'Отопление','quantity'=>'1','tariff'=>'100.00','unit'=>'Гкал'],
+    ];
+    $invoiceLines=new ReflectionMethod(VariableExpenseInvoice::class,'invoiceLines');
+    [$lines,$units]=$invoiceLines->invoke(null,$entries,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    verify(str_contains($lines[0]['description'],'16.11.2026 по 30.11.2026') && $units===['м³','Гкал'],
+        'Captures real billable dates and keeps separate inventory items');
+    $wrongItem=$entries;
+    $wrongItem[0]['item_name']='Водоотведение';
+    rejected(static fn()=>$invoiceLines->invoke(null,$wrongItem,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16'),409);
+    $reference=static fn(string $kind,string $key): array=>['type'=>OnecMapping::REFS[$kind],'key'=>$key,'version'=>'fixture'];
+    $org=$reference('organization',OnecMapping::ORGANIZATION);
+    $buyer=$reference('counterparty',Support::uuid());
+    $currency=$reference('currency',Support::uuid());
+    $plan=[
+        'key'=>Support::uuid(),'contract'=>999991,'amount'=>'157.50','header'=>Support::uuid(),'units'=>$units,
+        'description'=>'Переменная часть арендной платы за ноябрь', 'payer'=>['name'=>'Покупатель'],
+        'payee'=>['name'=>'Поставщик','bankDetails'=>['account'=>str_repeat('1',20),'bank'=>'Банк',
+            'bik'=>str_repeat('2',9),'correspondent_account'=>str_repeat('3',20)]],
+        'data'=>['organization'=>$org,'counterparty'=>$buyer,'currency'=>$currency,
+            'contract'=>$reference('contract',Support::uuid())+['organization_key'=>$org['key'],'counterparty_key'=>$buyer['key']],
+            'date'=>'2026-12-06','prices_include_vat'=>false,'total'=>'157.50','lines'=>$lines],
+    ];
+    $transport=new VariableExpenseInvoice($db,[],0);
+    $bodyMethod=new ReflectionMethod(VariableExpenseInvoice::class,'body');
+    $body=$bodyMethod->invoke($transport,$plan);
+    verify($body['СуммаВключаетНДС']===false && $body['Товары'][0]['СуммаНДС']->decimal==='2.50'
+        && $body['Товары'][1]['СуммаНДС']->decimal==='5.00' && $body['СуммаДокумента']->decimal==='157.50',
+        'VAT is added to each service and matches the approved total');
+    $readback=Importer::decodeExact(OnecMapping::json($body))+['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
+    $assertInvoice=new ReflectionMethod(VariableExpenseInvoice::class,'assertInvoice');
+    $assertInvoice->invoke($transport,$readback,$body,$plan);
+    $readback['Товары'][0]['СуммаНДС']='2.51';
+    rejected(static fn()=>$assertInvoice->invoke($transport,$readback,$body,$plan),409);
+    $wrongTotal=$plan;
+    $wrongTotal['data']['total']='157.51';
+    try {
+        $bodyMethod->invoke($transport,$wrongTotal);
+        throw new RuntimeException('An inconsistent approved total was accepted');
+    } catch (InvalidArgumentException $error) {
+        verify($error->getMessage()==='ONEC_TOTAL_MISMATCH','Reject even a kopeck difference');
+    }
+    rejected(static fn()=>$transport->prepare($plan),409);
+    $db->exec("UPDATE contracts SET document_date='2026-11-16' WHERE id=999991");
+    $print=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'ТЕСТ-ВЕ-2');
+    $html=InvoiceDocument::html($db,$print);
+    verify(str_contains($html,'в течение пяти рабочих дней с даты получения счёта')
+        && str_contains($html,'Холодное водоснабжение') && str_contains($html,'Отопление') && str_contains($html,'7,50'),
+        'PDF uses the native lines, aggregate VAT and payment terms relative to receipt');
     $offices = [
         ['3Н/5','77:07:0013001:4645','100505600033','90271853','320abec3-0c04-489a-b780-8162e4cba93a'],
         ['15Н/5','77:07:0013001:4657','100505600155','90271866','de8bb5b1-010b-4ee2-bdaf-ddd840a0382b'],
