@@ -13,8 +13,9 @@ final class VariableExpenses
 {
     public const MONTH = '2026-11';
     public const REVIEW = 'invoice.variable-expenses-review';
+    public const WITHDRAW = 'invoice.variable-expenses-withdraw';
     public const RECORD = 'invoice.variable-expenses-record';
-    public const ACTIONS = [self::REVIEW,self::RECORD];
+    public const ACTIONS = [self::REVIEW,self::WITHDRAW,self::RECORD];
     private const NS = 'rental_variable_expenses_part_one';
     private const TTK_OFFICE = '77:07:0013001:4808';
     // СогласованиеFINAL.xlsx, «Коэффициент переменных расходов», строки 89–111.
@@ -284,6 +285,12 @@ final class VariableExpenses
         return $current ? $saved['amount'] : null;
     }
 
+    public static function canWithdraw(array $group,array $job): bool
+    {
+        return ($group['requires_review'] ?? false) && isset($group['saved']['amount'])
+            && !isset($group['saved']['invoice_number']) && (!$job || $job['state']==='rolled_back');
+    }
+
     private static function receipts(PDO $db): array
     {
         $read = $db->query("SELECT d.id,d.provider,d.amount,d.raw_path,d.raw_sha256,x.account_display,f.id pdf_id,
@@ -444,13 +451,21 @@ final class VariableExpenses
         if (!$group || !hash_equals($group['basis'],(string)($input['basis'] ?? ''))) {
             throw new RuntimeException('Данные сверки изменились. Откройте расчёт заново.',409);
         }
-        $issued=VariableExpenseIssue::current($db)['jobs'][(int)$group['contract']['id']]['state'] ?? null;
-        if ($issued!==null && $issued!=='rolled_back') throw new RuntimeException('Счёт в очереди выпуска. Сначала завершите выпуск или откат.',409);
+        $job=VariableExpenseIssue::current($db)['jobs'][(int)$group['contract']['id']] ?? [];
+        if ($job && $job['state']!=='rolled_back') throw new RuntimeException('Счёт в очереди выпуска. Сначала завершите выпуск или откат.',409);
         $saved = $group['saved'];
         if ((int)($input['version'] ?? 0)!==($saved['version'] ?? 0)) {
             throw new RuntimeException('Решение уже обновили. Откройте расчёт заново.',409);
         }
-        if ($action===self::REVIEW) {
+        $event=[];
+        if ($action===self::WITHDRAW) {
+            if (!self::canWithdraw($group,$job)) {
+                throw new RuntimeException('Снять подтверждение можно до оформления счёта в 1С.',409);
+            }
+            $event['previous_amount']=$saved['amount'];
+            $saved=['basis'=>$group['basis']];
+            $message='Подтверждение суммы снято.';
+        } elseif ($action===self::REVIEW) {
             if (!$group['ready'] || isset($saved['invoice_number'])) {
                 throw new RuntimeException('Подтвердить сумму можно после сверки квитанций и до создания счёта в 1С.',409);
             }
@@ -491,10 +506,10 @@ final class VariableExpenses
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
             ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1')->execute([self::NS,$key,Importer::json($saved)]);
         Service::event($db,$actor,$action,$message,(int)$group['contract']['id'],[
-            'month'=>$month,'amount'=>$saved['amount'],'basis'=>$saved['basis'],'version'=>$saved['version'],
+            'month'=>$month,'amount'=>$saved['amount'] ?? null,'basis'=>$saved['basis'],'version'=>$saved['version'],
             'invoice_number'=>$saved['invoice_number'] ?? null,'invoice_date'=>$saved['invoice_date'] ?? null,
             'edo'=>$saved['edo'] ?? null,'edo_reference'=>$saved['edo_reference'] ?? null,
-        ]);
+        ]+$event);
         return ['contract_id'=>(int)$group['contract']['id'],'message'=>$message];
     }
 

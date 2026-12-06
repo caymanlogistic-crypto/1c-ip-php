@@ -440,6 +440,24 @@ try {
         'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $result = Service::command(VariableExpenses::REVIEW,$input);
     verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
+    $confirmed=VariableExpenses::registry($db,$month)['groups'][999991];
+    $withdrawButton=$rowAction->invoke(null,$month,'rented',$confirmed,[],[],true,false);
+    verify(str_contains($withdrawButton,'btn-danger') && str_contains($withdrawButton,VariableExpenses::WITHDRAW)
+        && !str_contains($withdrawButton,'Предпросмотр счёта'),'A manual confirmation exposes the withdrawal in its row');
+    $withdraw=['version'=>1,'command_key'=>bin2hex(random_bytes(16))]+$input;
+    $_SESSION=['user_id'=>$manager,'auth_version'=>1];
+    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,$withdraw),403);
+    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    $withdrawResult=Service::command(VariableExpenses::WITHDRAW,$withdraw);
+    verify(Service::command(VariableExpenses::WITHDRAW,$withdraw)==$withdrawResult,'Withdrawal is idempotent');
+    $withdrawn=VariableExpenses::registry($db,$month);
+    $withdrawnGroup=$withdrawn['groups'][999991];
+    verify(VariableExpenses::confirmedAmount($withdrawnGroup)===null && $withdrawnGroup['saved']['version']===2
+        && $withdrawn['summary']['needs_amount']===1 && !$withdrawn['summary']['not_billed']
+        && VariableExpenseIssue::selection([999991=>$withdrawnGroup],[],'mass')===[],
+        'Withdrawal restores confirmation for the whole contract and takes it out of the issue queue');
+    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['version'=>1,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
+    Service::command(VariableExpenses::REVIEW,['version'=>2,'command_key'=>bin2hex(random_bytes(16))]+$input);
     $fakeTransport=new class extends VariableExpenseInvoice {
         public array $calls=[];
         public bool $failDraft=true;
@@ -496,16 +514,18 @@ try {
     verify($fakeTransport->calls===['prepare','issue','draft','draft'],'Retry and replay do not create a second invoice');
     $summary=VariableExpenses::registry($db,$month)['summary'];
     verify($summary['onec']===1 && $summary['drafts']===1 && $summary['sent']===0,'A draft counts as an invoice and draft only');
+    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>3,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $batch['rollback']=true;
     $run();
     $run();
     verify($batch['jobs'][999991]['state']==='rolled_back' && count($fakeTransport->calls)===5,
         'Rollback is recorded once and does not change the approved amount');
-    $record = ['version'=>1,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
+    $record = ['version'=>3,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
         'invoice_date'=>$month.'-30','edo'=>'sent']+$input;
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,$record),422);
     $record['edo'] = 'no_exchange';
     Service::command(VariableExpenses::RECORD,$record);
+    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>4,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $afterRecord = VariableExpenses::registry($db,$month);
     $oldInvoice = $renderContract->invoke(null,$month,'all',$afterRecord['groups'][999991],[],false);
     verify(str_contains($oldInvoice,'ТЕСТ-ВЕ-1') && str_contains($oldInvoice,'Сохранить отметку об ЭДО')
@@ -514,7 +534,7 @@ try {
     verify($summary['approved_total']==='1036.16' && $summary['onec']===1 && $summary['sent']===0
         && $summary['without_edo']===1 && $summary['needs_amount']===0,'The invoice amount and separate EDO state are preserved');
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
-    Service::command(VariableExpenses::RECORD,['version'=>2,'command_key'=>bin2hex(random_bytes(16)),
+    Service::command(VariableExpenses::RECORD,['version'=>4,'command_key'=>bin2hex(random_bytes(16)),
         'edo'=>'sent','edo_reference'=>'проверка-отправки-1']+$record);
     verify(VariableExpenses::registry($db,$month)['summary']['sent']===1,'EDO submission needs an explicit record');
     $db->exec("DELETE FROM contract_objects WHERE contract_id=999991");

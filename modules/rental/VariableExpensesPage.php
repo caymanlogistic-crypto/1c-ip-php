@@ -198,6 +198,10 @@ final class VariableExpensesPage
         bool $canManage,bool $canIssue): string
     {
         $id=(int)$group['contract']['id'];
+        if ($canManage && VariableExpenses::canWithdraw($group,$job)) {
+            return self::form(null,VariableExpenses::WITHDRAW,$group,$month,$flag,
+                '<button class="btn btn-danger" type="submit">Снять подтверждение</button>');
+        }
         if ($canManage && (self::usesPreviewProfile($group,$previewSettings) || $canIssue) && self::canPreview($group,$job)
             && VariableExpenses::confirmedAmount($group)!==null) {
             return self::previewLink($month,$flag,$id);
@@ -318,7 +322,7 @@ final class VariableExpensesPage
             return '<strong class="registry-ui-success">'.$label.'</strong>'
                 .(!empty($group['invoice_profile_stale']) ? '<div>Для выпуска нужно обновить строки счёта 1С.</div>' : '');
         }
-        if ($saved) return '<span class="registry-ui-error">Данные расчёта изменились. Подтвердите сумму ещё раз.</span>';
+        if (isset($saved['amount'])) return '<span class="registry-ui-error">Данные расчёта изменились. Подтвердите сумму ещё раз.</span>';
         if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
         return 'Доля за дни аренды рассчитана. Подтвердите сумму счёта.';
     }
@@ -577,9 +581,10 @@ final class VariableExpensesPage
         };
     }
 
-    private static function form(string $id,string $action,array $group,string $month,string $flag,string $fields): string
+    private static function form(?string $id,string $action,array $group,string $month,string $flag,string $fields): string
     {
-        $html = '<form id="'.$id.'" method="post" action="/rental/action" class="registry-ui-modal-grid">';
+        $html = '<form method="post" action="/rental/action"'
+            .($id===null ? '' : ' id="'.$id.'" class="registry-ui-modal-grid"').'>';
         foreach (['_csrf'=>Http::csrf(),'command_key'=>bin2hex(random_bytes(16)),'action'=>$action,
             'id'=>$group['contract']['id'],'version'=>$group['saved']['version'] ?? 0,'basis'=>$group['basis'],'month'=>$month,'flag'=>$flag] as $key=>$value) {
             $html .= '<input type="hidden" name="'.$key.'" value="'.View::e($value).'">';
