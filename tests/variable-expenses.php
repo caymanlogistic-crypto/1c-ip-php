@@ -238,17 +238,19 @@ try {
         verify($pik['amount']==='1000.20' && $pik['adjustment']===$adjustment,'Separate PIK current charges and corrections for '.$office);
     }
     verify(!isset($registry['rooms']['М1.99']),'Parking is excluded even when it is on the same contract');
-    verify($registry['summary']['noncompensated_total']==='2047.29',
+    verify($registry['summary']['noncompensated_total']==='2059.79',
         'Uncompensated costs include vacant days of both partially occupied offices');
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];
     verify(count($group['rooms'])===2 && $group['ready'],'One invoice group for both premises on the same contract');
     verify($group['supplier_total']==='2047.30' && $registry['summary']['needs_amount']===1
         && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
-    verify($group['compensation_total']==='1023.66','Round each partial office to kopecks, then sum by contract');
+    verify($group['compensation_total']==='1036.16' && $group['requires_review']
+        && VariableExpenses::confirmedAmount($group)===null,'Prorate the positive correction and require partial-month approval');
     $accountShares = $registry['accountShares'][999991];
     verify($accountShares['3Н/5']['pik']===['account'=>'100505600033','amount'=>'500.10']
         && $accountShares['3Н/5']['mosvodokanal']===['account'=>'90271853','amount'=>'11.73']
+        && $accountShares['15Н/5']['pik']===['account'=>'100505600155','amount'=>'512.60']
         && !isset($accountShares['06Н/6']),'Account shares retain both sources but omit the vacant office');
     $receiptHtml = new ReflectionMethod(VariableExpensesPage::class,'receipt');
     $supplier = $receiptHtml->invoke(null,$group['rooms']['3Н/5']['sources']['pik'],true);
@@ -265,11 +267,12 @@ try {
     verify(str_contains($unknown,'см. квитанции') && str_contains($partial,'ЛС 100505600033')
         && str_contains($partial,'К оплате нами за весь месяц · 900,00') && str_contains($partial,'500,10')
         && !str_contains($partial,'Корректировка') && !str_contains($partial,'К выставлению по квитанциям')
-        && !str_contains($full,'Корректировка') && !str_contains($full,'К оплате нами за весь месяц'),
+        && str_contains($full,'512,60') && !str_contains($full,'Корректировка') && !str_contains($full,'К оплате нами за весь месяц'),
         'The customer breakdown has no correction notes and shows the full supplier payable only for a partial month');
     $priorBasis = static function(array $group,bool $prorated=false)use($month): string {
         $rooms = $group['rooms'];
         foreach ($rooms as &$room) {
+            $room['sources']['mosvodokanal']['adjustment'] = null;
             unset($room['sources']['pik']['payable'],$room['sources']['mosvodokanal']['payable']);
         }
         unset($room);
@@ -278,18 +281,38 @@ try {
         return hash('sha256',Importer::canonicalJson($basis));
     };
     verify($group['basis']!==$priorBasis($group),'Old partial-month approval requires another confirmation');
-    verify($group['basis']===$priorBasis($group,true),'Displayed payable does not invalidate an existing prorated approval');
+    verify($group['basis']!==$priorBasis($group,true),'A newly billable correction invalidates approval for the old amount');
 
     $db->exec("UPDATE contracts SET start_date='2026-11-01',return_confirmed='2026-11-15' WHERE id=999991");
     $movedOut = VariableExpenses::registry($db,$month);
-    verify($movedOut['rooms']['3Н/5']['days']===range(1,15) && $movedOut['groups'][999991]['compensation_total']==='1023.66',
+    verify($movedOut['rooms']['3Н/5']['days']===range(1,15) && $movedOut['groups'][999991]['compensation_total']==='1036.16',
         'Charge through the confirmed return date when the tenant moves out mid-month');
     $db->exec("UPDATE contracts SET return_confirmed=NULL WHERE id=999991");
     $fullMonth = VariableExpenses::registry($db,$month);
     $fullGroup = $fullMonth['groups'][999991];
-    verify($fullGroup['compensation_total']==='2047.30' && $fullMonth['summary']['noncompensated_total']==='1023.65',
-        'Full-month rent carries the complete current charges and only the vacant office remains uncompensated');
-    verify($fullGroup['basis']===$priorBasis($fullGroup),'Existing full-month approvals keep their basis');
+    verify($fullGroup['compensation_total']==='2072.30' && $fullMonth['summary']['noncompensated_total']==='1023.65'
+        && !$fullGroup['requires_review'] && $fullGroup['saved']===[] && $fullMonth['summary']['approved_total']==='2072.30'
+        && $fullMonth['summary']['needs_amount']===0 && VariableExpenses::confirmedAmount($fullGroup)==='2072.30'
+        && array_keys(VariableExpenseIssue::selection($fullMonth['groups'],[],'mass'))===[999991],
+        'Full-month amounts include the positive correction and enter the ready list without a saved approval');
+    $staleProfile = [999991=>['invoice_profile_stale'=>true]+$fullGroup];
+    verify(VariableExpenseIssue::selection($staleProfile,[],'mass')===[],
+        'An automatic amount cannot launch a job with the old 1C lines');
+    $db->exec("INSERT INTO contract_terms(contract_id,object_id,start_date,effective_date,source_json)
+        VALUES(999991,999991,'2026-11-16','2026-11-16','{}')");
+    $mixed = VariableExpenses::registry($db,$month)['groups'][999991];
+    verify(count($mixed['rooms']['15Н/5']['days'])===30 && count($mixed['rooms']['3Н/5']['days'])===15
+        && $mixed['requires_review'] && VariableExpenses::confirmedAmount($mixed)===null,
+        'A partial office requires approval for the entire contract even when another office has a full month');
+    $db->exec('DELETE FROM contract_terms WHERE contract_id=999991');
+    $writeFact = $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative)
+        VALUES('rental_variable_expenses_part_one',?,?,1)");
+    $writeFact->execute([$month.':999991',Importer::json(['basis'=>$priorBasis($fullGroup),'amount'=>'0.00'])]);
+    $excluded = VariableExpenses::registry($db,$month);
+    verify(VariableExpenses::confirmedAmount($excluded['groups'][999991])==='0.00'
+        && VariableExpenseIssue::selection($excluded['groups'],[],'mass')===[],
+        'An explicit full-month exclusion with the same evidence survives the pricing change');
+    $db->exec("DELETE FROM rental_facts WHERE namespace='rental_variable_expenses_part_one' AND source_key='2026-11:999991'");
     $db->exec("UPDATE contracts SET start_date='2026-11-16' WHERE id=999991");
     $pdfMime = $db->prepare('UPDATE external_files SET mime=? WHERE id=?');
     $pdfMime->execute(['application/octet-stream',$offices[0][4]]);
@@ -298,7 +321,7 @@ try {
         && $missing['summary']['needs_sources']===1
         && $missing['summary']['needs_amount']===0,'Incomplete sources are kept out of the invoice amount counter');
     $pdfMime->execute(['application/pdf',$offices[0][4]]);
-    $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1535,47',
+    $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1036,16',
         'command_key'=>bin2hex(random_bytes(16))];
     $_SESSION=['user_id'=>$manager,'auth_version'=>1];
     verify(Auth::landing()==='/rental/objects','Existing landing for a manager with objects access');
@@ -310,13 +333,25 @@ try {
     rejected(static fn()=>PagePolicy::guard('/rental/objects','GET'),403);
     verify(Auth::landing()==='/rental/document-schedule','Restricted accountant lands on the document schedule');
     PagePolicy::guard(Auth::landing(),'GET');
+    $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
+    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',
+        'command_key'=>bin2hex(random_bytes(16))]+$input),409);
+    $db->exec("UPDATE contracts SET start_date='2026-11-16' WHERE id=999991");
+    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['amount'=>'1023,66',
+        'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $result = Service::command(VariableExpenses::REVIEW,$input);
     verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
     $fakeTransport=new class extends VariableExpenseInvoice {
         public array $calls=[];
         public bool $failDraft=true;
         public function __construct() {}
-        public function prepare(array $job): array { $this->calls[]='prepare'; return $job+['data'=>['verified'=>true]]; }
+        public function prepare(array $job): array
+        {
+            verify($job['room_days']===['3Н/5'=>range(16,30),'15Н/5'=>range(16,30)],
+                'Both charged offices reach the invoice preparation with the correct days');
+            $this->calls[]='prepare';
+            return $job+['data'=>['verified'=>true]];
+        }
         public function issue(array $job): array { $this->calls[]='issue'; return ['number'=>'ТЕСТ-ВЕ-2','date'=>'2026-12-04']; }
         public function draft(array $job,callable $save): array
         {
@@ -334,7 +369,7 @@ try {
     };
     $approved=VariableExpenses::registry($db,$month)['groups'][999991];
     $batch=['rollback'=>false,'jobs'=>[999991=>['key'=>bin2hex(random_bytes(16)),'state'=>'queued',
-        'contract'=>999991,'number'=>'TEST-VE','party'=>999991,'basis'=>$approved['basis'],'amount'=>'1535.47']]];
+        'contract'=>999991,'number'=>'TEST-VE','party'=>999991,'basis'=>$approved['basis'],'amount'=>'1036.16']]];
     $process=new ReflectionMethod(VariableExpenseIssue::class,'process');
     $run=static function()use($process,$db,&$batch,$fakeTransport): void {
         $process->invokeArgs(null,[$db,&$batch,999991,$fakeTransport]);
@@ -359,7 +394,7 @@ try {
     $record['edo'] = 'no_exchange';
     Service::command(VariableExpenses::RECORD,$record);
     $summary = VariableExpenses::registry($db,$month)['summary'];
-    verify($summary['approved_total']==='1535.47' && $summary['onec']===1 && $summary['sent']===0
+    verify($summary['approved_total']==='1036.16' && $summary['onec']===1 && $summary['sent']===0
         && $summary['without_edo']===1 && $summary['needs_amount']===0,'The invoice amount and separate EDO state are preserved');
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
     Service::command(VariableExpenses::RECORD,['version'=>2,'command_key'=>bin2hex(random_bytes(16)),
@@ -401,6 +436,15 @@ try {
         && bcadd($firstShare['pik']['amount'],$secondShare['pik']['amount'],2)==='1000.20'
         && bcadd($firstShare['mosvodokanal']['amount'],$secondShare['mosvodokanal']['amount'],2)==='23.45',
         'Each contract and each account reconcile to the original charge across adjacent periods');
+    $positiveRaw = Importer::json(['period'=>'2026-11-01','charge'=>'1000.20','charge_correct'=>'83.59','total'=>'1083.79']);
+    $db->prepare('UPDATE external_documents SET raw_sha256=?,raw_path=? WHERE id=?')
+        ->execute([hash('sha256',$positiveRaw),Config::store()->put('raw',$positiveRaw),'00000000-0000-0000-1000-000000999996']);
+    $positiveSplit = VariableExpenses::registry($db,$month);
+    verify($positiveSplit['groups'][999996]['compensation_total']==='147.64'
+        && $positiveSplit['groups'][999997]['compensation_total']==='959.60'
+        && bcadd($positiveSplit['accountShares'][999996]['166Н/16']['pik']['amount'],
+            $positiveSplit['accountShares'][999997]['166Н/16']['pik']['amount'],2)==='1083.79',
+        'Both contracts together receive exactly the current charge and the upward correction for the account');
     verify($db->query('SELECT start_date FROM contracts WHERE id=999997')->fetchColumn()==='2026-12-01',
         'The November calculation does not change the stored contract dates');
 

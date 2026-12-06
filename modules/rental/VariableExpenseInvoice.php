@@ -20,7 +20,7 @@ class VariableExpenseInvoice
             throw new RuntimeException('Для договора ещё не сверены услуги и платёжные реквизиты по актуальному расчёту.',409);
         }
         if (OnecMapping::expenseInvoiceTotal($billing['lines'])!==$job['amount']) {
-            throw new RuntimeException('Сумма по правилам 1С изменилась. Подтвердите её в расчёте счёта.',409);
+            throw new RuntimeException('Сумма по правилам 1С изменилась. Откройте расчёт счёта заново.',409);
         }
         $client=$this->client($job);
         $query=$this->db->prepare('SELECT p.name,p.inn,p.kpp,p.legal_address,c.document_date FROM parties p
