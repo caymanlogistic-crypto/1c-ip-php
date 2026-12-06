@@ -9,6 +9,7 @@ use RuntimeException;
 /** Immutable Word package; no changes to contractual terms or external dispatch. */
 final class WordPack
 {
+    public const DRAFT_ROUTE='/rental/draft-word-zip';
     private const LAYOUT_VERSION=3;
 
     public static function plan(PDO $db,string $entity,int $id,int $version,array $selection=[],bool $forForm=false,bool $automatic=false): array
@@ -19,10 +20,16 @@ final class WordPack
         if (!$auxiliary && LegalReview::assigned($data['contract']) && !LegalHandoff::ready($db,$data['contract']))
             throw new RuntimeException('Сначала подтвердите контрагента и условия договора.',409);
         if($entity!=='contract')throw new RuntimeException('Этот пакет формируется из договора аренды.',422);
-        $security=$auxiliary?null:WordSecurityTerms::current($db,$data['contract']);
-        $primary=$automatic
-            ? TemplateAssets::objectKind($db,$id)
-            : TemplateAssets::contractKind($db,$data['contract']);
+        return self::planFromData($db,$data,$selection,$forForm,$automatic,$auxiliary);
+    }
+
+    private static function planFromData(PDO $db,array $data,array $selection=[],bool $forForm=false,bool $automatic=false,bool $auxiliary=false,bool $draft=false): array
+    {
+        $security=$auxiliary || $draft ? null : WordSecurityTerms::current($db,$data['contract']);
+        $needsSecurity=$draft || $security!==null;
+        $primary=$draft ? TemplateAssets::kindForTypes(array_column($data['terms'],'type')) : ($automatic
+            ? TemplateAssets::objectKind($db,(int)$data['contract']['id'])
+            : TemplateAssets::contractKind($db,$data['contract']));
         if($auxiliary&&$primary!=='office')throw new RuntimeException('Образец смены номера помещения предназначен для договора помещений. Для парковки или смешанного договора нужен соответствующий образец ДС.',422);
         if (!$auxiliary && $primary==='mixed' && !$automatic) throw new RuntimeException('Смешанный договор доступен через скачивание ZIP.',422);
         if (!$auxiliary && $primary!=='mixed' && $data['partyType']==='person') {
@@ -42,10 +49,10 @@ final class WordPack
         $pricedObjects=in_array($kind,['office','parking','mixed'],true);
         if ($pricedObjects && $kind!=='mixed' && count($data['terms'])>1) $required[]='rent_object_rates';
         $resolved=[];$excluded=[];
-        if (!$mixedTemplate && ($required || $security!==null)) {
+        if (!$mixedTemplate && ($required || $needsSecurity)) {
             foreach ($choices as $candidate=>$title) {
                 $layout=OriginalDocuments::resolve($db,$kind,$candidate);
-                if (array_diff($required,$layout['fields']) || ($security!==null && !WordSecurityTerms::compatible($layout))) {
+                if (array_diff($required,$layout['fields']) || ($needsSecurity && !WordSecurityTerms::compatible($layout))) {
                     $excluded[$candidate]=$title;
                 } else $resolved[$candidate]=$layout;
             }
@@ -58,7 +65,7 @@ final class WordPack
         $chosen=$requested===null?array_key_first($choices):(int)$requested;
         if ($forForm && isset($excluded[$chosen])) $chosen=array_key_first($choices);
         if (!isset($choices[$chosen])) {
-            $message=$security!==null && !$choices
+            $message=$needsSecurity && !$choices
                 ? 'Нужен утверждённый Word-шаблон с условием об обеспечительном платеже. Готовый договор можно приложить вручную.'
                 : 'Выберите совместимый утверждённый шаблон и откройте форму заново.';
             throw new RuntimeException($message,422);
@@ -71,13 +78,13 @@ final class WordPack
                     'template_version'=>(string)$mixedTemplate['version']],
             ]
             : ($resolved[$chosen]??OriginalDocuments::resolve($db,$kind,$chosen));
-        if ($security!==null && !WordSecurityTerms::compatible($source)) {
+        if ($needsSecurity && !WordSecurityTerms::compatible($source)) {
             throw new RuntimeException('Нужен утверждённый Word-шаблон с условием об обеспечительном платеже. Готовый договор можно приложить вручную.',422);
         }
-        if ($security===null && !$auxiliary && in_array(WordSecurityTerms::FIELD,$source['fields'],true)) {
+        if (!$needsSecurity && !$auxiliary && in_array(WordSecurityTerms::FIELD,$source['fields'],true)) {
             throw new RuntimeException('Сначала согласуйте кратность обеспечения в карточке договора.',409);
         }
-        $securityWording=WordSecurityTerms::wording($source,$security);
+        $securityWording=$draft?WordSecurityTerms::draftWording($source):WordSecurityTerms::wording($source,$security);
         $fields=array_values(array_diff($source['fields'],array_keys($source['template_values']??[])));
         if (in_array('party_intro',$fields,true) && !in_array($data['partyType'],['company','entrepreneur'],true)) {
             throw new RuntimeException('Проверьте тип контрагента в карточке клиента перед формированием Word.',422);
@@ -229,64 +236,41 @@ final class WordPack
             }
             return $pack;
         }
-        $inputs=WordGenerationData::inputs($plan['fields'],$plan['values'],$plan['partyType'],$automatic);
-        if(array_diff_key($input,$inputs))throw new RuntimeException('Нельзя подменять данные договора или расчётные суммы.',422);
-        $values=WordGenerationData::complete($plan['values'],$input,$plan['fields'],$plan['partyType'],$automatic);
+        $values=self::packValues($plan,$input,$automatic);
         if ($plan['plans'] && (!is_string($hashes['office_plan']??null) ||
             !hash_equals(hash('sha256',Importer::canonicalJson($plan['planProof'])),$hashes['office_plan']))) {
             throw new RuntimeException('План изменился. Откройте форму заново.',409);
         }
-        foreach($plan['sources'] as $kind=>$source) {
-            if(!is_string($hashes[$kind]??null)||!hash_equals($source['sha256'],$hashes[$kind]))throw new RuntimeException('Шаблон изменился. Откройте форму заново.',409);
-            $optional=OriginalDocuments::optionalFields($plan['partyType']);
-            foreach(array_diff($source['fields'],array_keys($source['template_values']??[]),$optional,['office_plan']) as $field)if(trim((string)($values[$field]??''))==='')throw new RuntimeException('Заполните: '.OriginalDocuments::label($field),422);
-        }
-        $dir=APP_ROOT.'/.local/documents';if(!is_dir($dir)&&!mkdir($dir,0700,true)&&!is_dir($dir))throw new RuntimeException('Хранилище документов недоступно.');
-        $files=[];$proof=[];$auxiliary=isset($selection['mode']);
-        foreach($plan['sources'] as $kind=>$source) {
-            $fid=bin2hex(random_bytes(16));$path=$dir.'/'.$fid.'.docx';$created[$fid]=$path;
-            $phrases=$plan['securityWording']['phrases'];
-            if ($kind==='mixed') {
-                $inlinePlans=in_array('office_plan',$source['fields'],true)?$plan['plans']:[];
-                DocxTemplate::build($source['path'],array_replace($values,$source['template_values']),$kind,$path,null,$inlinePlans,$plan['leaseTerms'],$phrases);
-            } else {
-                OriginalDocuments::buildSource($source,$values,$path,$plan['plans'],$phrases);
-            }
-            Documents::validateFile($path,'docx');
-            $filename=mb_substr(OriginalDocuments::TITLES[$kind].' №'.$plan['contract']['number'],0,220).'.docx';
-            $fileKind='word-'.$kind;
-            $hash=hash_file('sha256',$path);
-            self::attach($db,$fid,$entity,$id,$version,$fileKind,$filename,$path,$hash,'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-            WordSecurityTerms::remember($db,$plan['contract'],$hash,$plan['security']);
-            $files[]=['id'=>$fid,'sha256'=>$hash,'filename'=>$filename,'kind'=>$kind];
+        $proof=[];
+        foreach ($plan['sources'] as $kind=>$source) {
+            if (!is_string($hashes[$kind]??null) || !hash_equals($source['sha256'],$hashes[$kind]))
+                throw new RuntimeException('Шаблон изменился. Откройте форму заново.',409);
             $proof[$kind]=self::sourceProof($source);
         }
         foreach ($plan['acts'] as $objectId=>$act) {
             $key='act-'.$objectId;
             $source=$act['source'];
-            if (!is_string($hashes[$key]??null) || !hash_equals($hashes[$key],$source['sha256'])) {
+            if (!is_string($hashes[$key]??null) || !hash_equals($hashes[$key],$source['sha256']))
                 throw new RuntimeException('Состав актов изменился. Откройте форму заново.',409);
-            }
-            $fileId=bin2hex(random_bytes(16));
-            $path=$dir.'/'.$fileId.'.docx';
-            $created[$fileId]=$path;
-            $filename=WordHandoverDrafts::build($db,$plan['contract'],$act,$values,$path,isset($plan['sources']['mixed']));
-            $sha256=hash_file('sha256',$path);
-            self::attach($db,$fileId,$entity,$id,$version,'word-handover',$filename,$path,$sha256,
-                'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-            $files[]=['id'=>$fileId,'sha256'=>$sha256,'filename'=>$filename,'kind'=>$source['kind']];
             $proof[$key]=self::sourceProof($source);
         }
-        foreach ($plan['plans'] as $officePlan) {
-            $extension=$officePlan['extension'];
-            $fid=bin2hex(random_bytes(16));$path=$dir.'/'.$fid.'.'.$extension;$created[$fid]=$path;
-            if (file_put_contents($path,$officePlan['bytes'])!==strlen($officePlan['bytes'])) {
-                throw new RuntimeException('Не удалось сохранить поэтажный план объекта «'.$officePlan['name'].'».');
+        $directory=Documents::directory();
+        if (!is_dir($directory) && !mkdir($directory,0700,true) && !is_dir($directory))
+            throw new RuntimeException('Хранилище документов недоступно.');
+        $files=[];
+        foreach (self::writeFiles($db,$plan,$values,$directory,$created) as $index=>$file) {
+            $storedKind=match ($file['kind']) {
+                'office-plan'=>'word-office-plan',
+                'handover','parking-handover'=>'word-handover',
+                default=>'word-'.$file['kind'],
+            };
+            self::attach($db,$file['id'],$entity,$id,$version,$storedKind,$file['filename'],
+                $created[$file['id']],$file['sha256'],$file['mime']);
+            if ($index===0) {
+                WordSecurityTerms::remember($db,$plan['contract'],$file['sha256'],$plan['security']);
             }
-            if ($extension==='pdf') Documents::validateFile($path,$extension);
-            $filename=mb_substr('Приложение № 1 · поэтажный план '.$officePlan['name'].' к договору №'.$plan['contract']['number'],0,220).'.'.$extension;
-            self::attach($db,$fid,$entity,$id,$version,'word-office-plan',$filename,$path,$officePlan['sha256'],$officePlan['mime']);
-            $files[]=['id'=>$fid,'sha256'=>$officePlan['sha256'],'filename'=>$filename,'kind'=>'office-plan'];
+            unset($file['mime']);
+            $files[]=$file;
         }
         unset($values['party_passport']);
         $pack=['primary'=>$files[0]['id'],'entity'=>$entity,'entity_id'=>$id,'version'=>$version,
@@ -297,6 +281,74 @@ final class WordPack
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('word_request',?,?,0)")->execute([$requestKey,Importer::json(['fingerprint'=>$fingerprint,'primary'=>$pack['primary']])]);
         Audit::record('document.generate-package',$entity,$id,null,['files'=>$files,'sources'=>$proof]);
         return $pack;
+    }
+
+    private static function packValues(array $plan,array $input,bool $automatic): array
+    {
+        $inputs=WordGenerationData::inputs($plan['fields'],$plan['values'],$plan['partyType'],$automatic);
+        if (array_diff_key($input,$inputs)) {
+            throw new RuntimeException('Нельзя подменять данные договора или расчётные суммы.',422);
+        }
+        if ($automatic && $inputs) {
+            throw new RuntimeException('Не хватает данных для Word: '.implode(', ',array_column($inputs,'label')).'.',422);
+        }
+        $values=WordGenerationData::complete($plan['values'],$input,$plan['fields'],$plan['partyType'],$automatic);
+        foreach ($plan['sources'] as $source) {
+            $optional=OriginalDocuments::optionalFields($plan['partyType']);
+            $fields=array_diff($source['fields'],array_keys($source['template_values']??[]),$optional,['office_plan']);
+            foreach ($fields as $field) {
+                if (trim((string)($values[$field]??''))==='') {
+                    throw new RuntimeException('Заполните: '.OriginalDocuments::label($field),422);
+                }
+            }
+        }
+        return $values;
+    }
+
+    private static function writeFiles(PDO $db,array $plan,array $values,string $directory,array &$created,bool $draft=false): array
+    {
+        $files=[];
+        foreach ($plan['sources'] as $kind=>$source) {
+            $id=bin2hex(random_bytes(16));
+            $path=$created[$id]=$directory.'/'.$id.'.docx';
+            $phrases=$plan['securityWording']['phrases'];
+            if ($kind==='mixed') {
+                $inlinePlans=in_array('office_plan',$source['fields'],true)?$plan['plans']:[];
+                DocxTemplate::build($source['path'],array_replace($values,$source['template_values']),$kind,$path,null,$inlinePlans,$plan['leaseTerms'],$phrases);
+            } else {
+                OriginalDocuments::buildSource($source,$values,$path,$plan['plans'],$phrases);
+            }
+            $filename=mb_substr(OriginalDocuments::TITLES[$kind].' №'.$plan['contract']['number'],0,220).'.docx';
+            $files[]=self::wordFile($id,$path,$filename,$kind,$draft);
+        }
+        foreach ($plan['acts'] as $act) {
+            $id=bin2hex(random_bytes(16));
+            $path=$created[$id]=$directory.'/'.$id.'.docx';
+            $filename=WordHandoverDrafts::build($db,$plan['contract'],$act,$values,$path,isset($plan['sources']['mixed']));
+            $files[]=self::wordFile($id,$path,$filename,$act['source']['kind'],$draft);
+        }
+        foreach ($plan['plans'] as $officePlan) {
+            $extension=$officePlan['extension'];
+            $id=bin2hex(random_bytes(16));
+            $path=$created[$id]=$directory.'/'.$id.'.'.$extension;
+            if (file_put_contents($path,$officePlan['bytes'])!==strlen($officePlan['bytes'])) {
+                throw new RuntimeException('Не удалось сохранить поэтажный план объекта «'.$officePlan['name'].'».');
+            }
+            if ($extension==='pdf') Documents::validateFile($path,$extension);
+            $filename=mb_substr('Приложение № 1 · поэтажный план '.$officePlan['name'].' к договору №'.$plan['contract']['number'],0,220).'.'.$extension;
+            $files[]=['id'=>$id,'sha256'=>$officePlan['sha256'],'filename'=>$filename,'kind'=>'office-plan','mime'=>$officePlan['mime']];
+        }
+        return $files;
+    }
+
+    private static function wordFile(string $id,string $path,string $filename,string $kind,bool $draft): array
+    {
+        if ($draft) {
+            DocxTemplate::markDraft($path);
+            $filename='Проект · '.$filename;
+        }
+        Documents::validateFile($path,'docx');
+        return ['id'=>$id,'sha256'=>hash_file('sha256',$path),'filename'=>$filename,'kind'=>$kind,'mime'=>DocxTemplate::MIME];
     }
 
     private static function sourceProof(array $source): array
@@ -423,31 +475,66 @@ final class WordPack
             throw new RuntimeException('Сначала подготовьте заполненные шаблоны для этой версии договора.',404);
         }
 
-        $archive=tempnam(sys_get_temp_dir(),'lease-word-');
-        if ($archive===false) throw new RuntimeException('Не удалось открыть временный файл для архива.');
+        $lookup=$db->prepare('SELECT path FROM rental_files WHERE id=?');
+        $paths=[];
+        foreach ($pack['files'] as $file) {
+            $lookup->execute([$file['id']]);
+            $path=$lookup->fetchColumn();
+            if (!$path) throw new RuntimeException('Не удалось найти файл комплекта.');
+            $paths[$file['id']]=Documents::directory().'/'.basename($path);
+        }
+        self::streamZip($pack['files'],$paths,'Договор №'.$contract['number'].' · заполненные шаблоны.zip','contract-templates.zip');
+        exit;
+    }
+
+    public static function draftArchive(): void
+    {
+        Http::checkCsrf();
+        $id=(int)($_POST['id']??0);
+        $version=(int)($_POST['version']??0);
+        $directory=sys_get_temp_dir().'/lease-draft-'.bin2hex(random_bytes(16));
+        if (!mkdir($directory,0700)) throw new RuntimeException('Не удалось подготовить файлы проекта.');
+        $created=[];
         try {
-            $zip=new \ZipArchive();
+            [$files,$filename]=DB::transaction(static function (PDO $db) use ($id,$version,$directory,&$created): array {
+                $data=WordGenerationData::loadDraft($db,$id,$version);
+                $plan=self::planFromData($db,$data,automatic:true,draft:true);
+                $values=self::packValues($plan,[],true);
+                $files=self::writeFiles($db,$plan,$values,$directory,$created,draft:true);
+                return [$files,'Проект договора №'.$data['contract']['number'].' · комплект.zip'];
+            });
+            self::streamZip($files,$created,$filename,'contract-draft.zip',$directory);
+        } finally {
+            foreach ($created as $path) {
+                if (is_file($path)) unlink($path);
+            }
+            rmdir($directory);
+        }
+    }
+
+    private static function streamZip(array $files,array $paths,string $filename,string $fallback,?string $directory=null): void
+    {
+        $archive=tempnam($directory ?? sys_get_temp_dir(),'lease-word-');
+        if ($archive===false) throw new RuntimeException('Не удалось открыть временный файл для архива.');
+        $zip=new \ZipArchive();
+        try {
             if ($zip->open($archive,\ZipArchive::OVERWRITE)!==true) {
                 throw new RuntimeException('Не удалось создать ZIP.');
             }
-            $lookup=$db->prepare('SELECT path FROM rental_files WHERE id=?');
             $names=[];
-            foreach ($pack['files'] as $index=>$file) {
-                $lookup->execute([$file['id']]);
-                $path=$lookup->fetchColumn();
+            foreach ($files as $index=>$file) {
                 $original=basename(str_replace('\\','/',$file['filename']));
                 $name=$original;
                 $suffix=$index+1;
                 while (isset($names[$name])) $name=($suffix++).' · '.$original;
                 $names[$name]=true;
-                if (!$path || !$zip->addFile(Documents::directory().'/'.basename($path),$name)) {
+                if (!$zip->addFile($paths[$file['id']],$name)) {
                     throw new RuntimeException('Не удалось включить файл в архив.');
                 }
             }
             if (!$zip->close()) throw new RuntimeException('Не удалось сохранить ZIP.');
-            $filename='Договор №'.$contract['number'].' · заполненные шаблоны.zip';
             header('Content-Type: application/zip');
-            header("Content-Disposition: attachment; filename=\"contract-templates.zip\"; filename*=UTF-8''".rawurlencode($filename));
+            header("Content-Disposition: attachment; filename=\"".$fallback."\"; filename*=UTF-8''".rawurlencode($filename));
             header('Content-Length: '.filesize($archive));
             header('Cache-Control: private, no-store');
             readfile($archive);
@@ -455,7 +542,6 @@ final class WordPack
             unset($zip);
             unlink($archive);
         }
-        exit;
     }
 
     private static function archiveContract(PDO $db,int $id): array

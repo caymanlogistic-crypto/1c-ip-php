@@ -91,6 +91,7 @@ $routes['/rental/template-base']=[\Modules\Rental\TemplateController::class,'bas
 $routes['/rental/templates']=[\Modules\Rental\TemplateController::class,'listing'];
 $routes['/rental/word-form']=[\Modules\Rental\WordPack::class,'form'];
 $routes['/rental/word-zip']=[\Modules\Rental\WordPack::class,'archive'];
+$routes[\Modules\Rental\WordPack::DRAFT_ROUTE]=[\Modules\Rental\WordPack::class,'draftArchive'];
 $routes['/rental/word-pack']=[\Modules\Rental\WordPack::class,'card'];
 $routes['/rental/invoice-pdf']=[Documents::class,'invoice'];
 $routes['/rental/download']=[Documents::class,'download'];

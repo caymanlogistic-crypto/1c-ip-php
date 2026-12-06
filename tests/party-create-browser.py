@@ -6,7 +6,6 @@ The test creates synthetic counterparties and one draft.
 """
 
 import json
-import re
 import secrets
 import sys
 from pathlib import Path
@@ -118,8 +117,14 @@ with sync_playwright() as driver:
     expect(number).to_have_value(draft_number)
     for field, (_, iso) in dates.items():
         expect(contract.locator(f'[name="{field}"]')).to_have_value(iso)
+    object_picker = contract.locator("#contract-object")
+    object_id = object_picker.locator('option[data-available="true"]:not([disabled])').first.get_attribute("value")
+    object_picker.select_option(value=object_id, force=True)
+    contract.get_by_role("button", name="Добавить помещение").click()
+    contract.locator(f'[name="term_amount[{object_id}]"]').fill("12345.67")
     contract.get_by_role("button", name="Сохранить в черновиках").click()
-    expect(page).to_have_url(re.compile(r"/rental/contracts(?:\?|$)"))
+    expect(contract.get_by_role("button", name="Скачать сохранённый комплект")).to_be_visible()
+    page.goto("/rental/contracts")
     row = page.locator("tr[data-rental-url]").filter(has_text=draft_number)
     expect(row).to_contain_text(contract_name)
     page.goto(row.get_attribute("data-rental-url"))

@@ -71,6 +71,18 @@ final class WordSecurityTerms
         return ['values'=>$values,'phrases'=>$replacement===null?[]:[$sourceClause=>$replacement]];
     }
 
+    public static function draftWording(array $source): array
+    {
+        $note='Условие об обеспечительном платеже будет согласовано.';
+        $clause=self::sourceClause($source);
+        $replacement=match($clause) {
+            self::OFFICE=>'5.1. '.$note,
+            self::PARKING=>'2.2. '.$note,
+            default=>$note,
+        };
+        return ['values'=>[self::FIELD=>$note],'phrases'=>$clause===null?[]:[$clause=>$replacement]];
+    }
+
     public static function matches(?array $expected,?array $actual): bool
     {
         if ($expected===null) return true;

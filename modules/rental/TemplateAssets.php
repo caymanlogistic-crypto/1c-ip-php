@@ -87,7 +87,11 @@ final class TemplateAssets
     {
         $query=$db->prepare('SELECT DISTINCT o.type FROM contract_objects co JOIN rental_objects o ON o.id=co.object_id WHERE co.contract_id=?');
         $query->execute([$contractId]);
-        $types=$query->fetchAll(PDO::FETCH_COLUMN);
+        return self::kindForTypes($query->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    public static function kindForTypes(array $types): string
+    {
         if (array_intersect($types,self::PARKING_TYPES)) return array_diff($types,self::PARKING_TYPES) ? 'mixed' : 'parking';
         return 'office';
     }

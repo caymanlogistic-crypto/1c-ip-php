@@ -1115,6 +1115,9 @@ final class Controller {
             return $actor && \App\PagePolicy::level('rental.contracts-active',$actor)>=1
                 ?'/rental/contracts-active':'/rental/approvals';
         }
+        if ($action==='contract.create' && ($input['intent'] ?? 'draft')!=='submit' && !empty($result['id'])) {
+            return null; // Open the just-created draft and its download action.
+        }
         if (in_array($action, ['contract.create', 'contract.edit', 'document.create', 'document.edit'], true)) {
             return ($input['intent'] ?? 'draft') === 'submit' ? '/rental/approvals' : '/rental/contracts';
         }
