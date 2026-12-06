@@ -54,7 +54,6 @@
   function bindActions(target, editorTarget, model, config, onSaved, inline) {
     target.replaceChildren();
     let submitting = false;
-    let activeButton;
     for (const action of model.actions) {
       const choose = button(action.label, ['take','deliver','reply','accept','reopen'].includes(action.code));
       target.append(choose);
@@ -62,7 +61,7 @@
       const save = async input => {
         if (submitting) return;
         const message = input?.value.trim() || '';
-        if (action.prompt && !message) {
+        if (input?.required && !message) {
           report('Введите комментарий.', inline);
           input.focus();
           return;
@@ -91,7 +90,6 @@
       choose.addEventListener('click', () => {
         if (submitting) return;
         if (!action.prompt) { void save(); return; }
-        activeButton = choose;
         editorTarget.querySelector('.feedback-action-form')?.remove();
         report('', inline);
         const form = node('form', 'feedback-action-form registry-ui-modal-grid');
@@ -101,17 +99,31 @@
         label.htmlFor = input.id;
         input.rows = 3;
         input.maxLength = 4000;
-        input.required = true;
+        input.required = !action.messageOptional;
         input.value = read(draftName).message || '';
-        input.addEventListener('input', () => store(draftName, {message:input.value}));
         const controls = node('div', 'inline-actions');
         const cancel = button('Отмена');
-        controls.append(cancel, button('Отправить комментарий', true, 'submit'));
+        const submit = button(action.submitLabel, true, 'submit');
+        const updateSubmitLabel = () => {
+          submit.textContent = !input.value.trim() && action.emptySubmitLabel
+            ? action.emptySubmitLabel : action.submitLabel;
+        };
+        updateSubmitLabel();
+        controls.append(cancel, submit);
         form.append(label, input, controls);
         editorTarget.append(form);
-        cancel.addEventListener('click', () => { form.remove(); activeButton.focus(); });
+        input.addEventListener('input', () => {
+          store(draftName, {message:input.value});
+          updateSubmitLabel();
+        });
+        cancel.addEventListener('click', () => {
+          store(draftName, null);
+          form.remove();
+          choose.focus();
+        });
         form.addEventListener('submit', event => { event.preventDefault(); void save(input); });
-        input.focus();
+        input.focus({preventScroll:true});
+        form.scrollIntoView({block:'nearest'});
       });
     }
   }

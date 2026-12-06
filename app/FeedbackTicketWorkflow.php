@@ -17,19 +17,25 @@ final class FeedbackTicketWorkflow
         'take' => ['admin'=>true, 'from'=>['new','answered','rework'], 'to'=>'in_progress',
             'label'=>'Взять в работу', 'event'=>'Взято в работу'],
         'ask' => ['admin'=>true, 'from'=>['new','in_progress','answered','rework'], 'to'=>'awaiting_reply',
-            'label'=>'Задать вопрос', 'event'=>'Уточняющий вопрос', 'prompt'=>'Что нужно уточнить?'],
+            'label'=>'Написать вопрос', 'event'=>'Уточняющий вопрос', 'prompt'=>'Что нужно уточнить?',
+            'submitLabel'=>'Отправить вопрос'],
         'resume' => ['admin'=>true, 'from'=>['awaiting_reply'], 'to'=>'in_progress',
             'label'=>'Вернуть в работу', 'event'=>'Уточнение отозвано. Возвращено в работу'],
         'reply' => ['admin'=>false, 'from'=>['awaiting_reply'], 'to'=>'answered',
-            'label'=>'Ответить', 'event'=>'Ответ на уточнение', 'prompt'=>'Ваш ответ'],
+            'label'=>'Написать ответ', 'event'=>'Ответ на уточнение', 'prompt'=>'Ваш ответ',
+            'submitLabel'=>'Отправить ответ'],
         'deliver' => ['admin'=>true, 'from'=>['in_progress','answered','rework'], 'to'=>'review',
-            'label'=>'Запросить подтверждение', 'event'=>'Запрошено подтверждение', 'prompt'=>'Что сделано и где проверить?'],
+            'label'=>'Запросить подтверждение с сообщением', 'event'=>'Запрошено подтверждение',
+            'prompt'=>'Что сделано и где проверить?', 'submitLabel'=>'Отправить на подтверждение'],
         'accept' => ['admin'=>false, 'from'=>['review'], 'to'=>'accepted',
             'label'=>'Подтвердить выполнение', 'event'=>'Выполнение подтверждено'],
         'return' => ['admin'=>false, 'from'=>['review'], 'to'=>'rework',
-            'label'=>'Попросить доработку', 'event'=>'Запрошена доработка', 'prompt'=>'Что нужно доработать?'],
+            'label'=>'Написать замечания', 'event'=>'Запрошена доработка', 'prompt'=>'Что нужно доработать?',
+            'submitLabel'=>'Отправить на доработку'],
         'close' => ['admin'=>true, 'from'=>['new','in_progress','awaiting_reply','answered','review','rework'], 'to'=>'closed',
-            'label'=>'Закрыть тикет', 'event'=>'Закрыто администратором'],
+            'label'=>'Закрыть с ответом или без', 'event'=>'Закрыто администратором',
+            'prompt'=>'Сообщение автору (необязательно)', 'messageOptional'=>true,
+            'submitLabel'=>'Отправить ответ и закрыть', 'emptySubmitLabel'=>'Закрыть без ответа'],
         'reopen' => ['admin'=>true, 'from'=>['closed','accepted'], 'to'=>'in_progress',
             'label'=>'Вернуть в работу', 'event'=>'Возвращено в работу'],
     ];
@@ -39,7 +45,9 @@ final class FeedbackTicketWorkflow
         $actions = [];
         foreach (self::ACTIONS as $code => $action) {
             if ($action['admin'] === $admin && in_array($status, $action['from'], true)) {
-                $actions[] = ['code'=>$code, 'label'=>$action['label'], 'prompt'=>$action['prompt'] ?? null];
+                $actions[] = ['code'=>$code, 'label'=>$action['label'], 'prompt'=>$action['prompt'] ?? null,
+                    'messageOptional'=>$action['messageOptional'] ?? false, 'submitLabel'=>$action['submitLabel'] ?? null,
+                    'emptySubmitLabel'=>$action['emptySubmitLabel'] ?? null];
             }
         }
         return $actions;
