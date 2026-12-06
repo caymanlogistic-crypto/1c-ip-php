@@ -58,7 +58,8 @@ final class DocumentSchedulePage
                 $action = '<a class="btn btn-primary" href="'.View::e(UpdCard::route($period)).'">Сверить УПД</a>';
             } elseif ($type === 'variable-1' && $period === VariableExpenses::MONTH) {
                 $status = VariableExpensesPage::scheduleStatus(VariableExpenses::registry(DB::pdo(),$period)['summary']);
-                $action = '<a class="btn btn-primary" href="'.View::e(VariableExpensesPage::route($period)).'">Сверить расходы</a>';
+                $action = '<a class="btn btn-primary" href="'.View::e(VariableExpensesPage::route($period)).'"'
+                    .' aria-label="Сверить расходы">Сверить расх.</a>';
             } else {
                 $status = $reviewDate === '—' || $issueDate === '—' ? 'Уточнить рабочий календарь' : 'Расчёт не выполнен';
                 $action = '<button class="btn btn-secondary" type="button" disabled aria-label="'
