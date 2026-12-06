@@ -1185,6 +1185,8 @@ final class Controller {
         $action = (string)($in['action'] ?? '');
         if (str_starts_with($action,'template.')) throw new RuntimeException('Откройте раздел «Шаблоны документов».',404);
         $target = match (true) {
+            in_array($action,VariableExpenseIssue::ACTIONS,true) && ($in['issue_dialog'] ?? '')==='1'
+                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')).'&issue=1',
             in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')),
             in_array($action,OnecRequest::ACTIONS,true) => OnecRequest::route((int)($in['id']??0)),
             in_array($action,InitialInvoice::ACTIONS,true) => InitialInvoiceCard::route((int)($in['id']??0)),
@@ -1239,6 +1241,12 @@ final class Controller {
                 $_SESSION['rental_notice'] = ($result['message'] ?? 'Сохранено.').$maxNotice;
             }
             if(is_string($in['command_key']??null))$_SESSION['rental_top_command']=$in['command_key'];
+            if (in_array($action,VariableExpenseIssue::ACTIONS,true) && ($in['issue_dialog'] ?? '')==='1'
+                && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
+                $_GET=['issue'=>'1','flag'=>(string)($in['flag'] ?? 'all')];
+                echo VariableExpensesPage::page(VariableExpenses::MONTH);
+                exit;
+            }
             if (in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
                 header('X-Rental-Completion-URL: '.$target);
                 exit;

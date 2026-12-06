@@ -57,13 +57,13 @@ final class RentalUI
     }
 
     public static function reviewModal(string $title,string $body,string $actions,string $active,
-        string $closeLabel='Закрыть',?string $returnUrl=null,bool $wide=true,bool $fullWidth=false): string
+        string $closeLabel='Закрыть',?string $returnUrl=null,bool $wide=true,bool $fullWidth=false,array $pageScripts=[]): string
     {
         return self::modal($title,'<div class="registry-ui-form-sections registry-ui-form-sections--compact">'.$body.'</div>',
-            $actions,$active,wide:$wide,closeLabel:$closeLabel,extractForms:false,returnUrl:$returnUrl,fullWidth:$fullWidth);
+            $actions,$active,wide:$wide,closeLabel:$closeLabel,extractForms:false,returnUrl:$returnUrl,fullWidth:$fullWidth,pageScripts:$pageScripts);
     }
 
-    public static function modal(string $title,string $body,string $actions='',string $active='contracts',bool $wide=false,string $leadingActions='',string $closeLabel='Закрыть',bool $extractForms=true,bool $canvas=false,bool $tableOnly=false, string $design="",bool $tall=false,bool $confirmation=false,?string $returnUrl=null,bool $fullWidth=false):string
+    public static function modal(string $title,string $body,string $actions='',string $active='contracts',bool $wide=false,string $leadingActions='',string $closeLabel='Закрыть',bool $extractForms=true,bool $canvas=false,bool $tableOnly=false, string $design="",bool $tall=false,bool $confirmation=false,?string $returnUrl=null,bool $fullWidth=false,array $pageScripts=[]):string
     {
         if ($actions==='' && $extractForms)
             $body=preg_replace_callback('~<form\b[^>]*>.*?</form>~s',function($match) use(&$actions) {
@@ -96,6 +96,6 @@ final class RentalUI
             .'</h2><button class="modal-close" type="button" data-rental-close aria-label="Закрыть">×</button></div><div class="modal-body"><div class="registry-ui-modal-grid"><div id="form-error" hidden></div>'
             .$body.'</div></div><div class="modal-foot">'.$leadingActions
             .'<div class="modal-foot-actions">'.$close.$actions.'</div></div></div></dialog>';
-        return $fetch?$h:View::page($title,$h,$active);
+        return $fetch?$h:View::page($title,$h,$active,$pageScripts);
     }
 }

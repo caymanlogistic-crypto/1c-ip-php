@@ -1,36 +1,65 @@
 (() => {
-    const toolbar = document.querySelector('[data-expense-issue-status]');
-    if (!toolbar || toolbar.dataset.watch !== '1') return;
+    const statusToolbar = () => document.querySelector('[data-expense-issue-status]');
+    const activeQueue = () => document.querySelector('dialog[open] [data-expense-queue]');
+    let polling = false;
 
-    async function refresh() {
-        if (!toolbar.isConnected) return;
-        try {
-            if (!document.hidden) {
-                const response = await fetch(toolbar.dataset.expenseIssueStatus, { cache: 'no-store' });
-                if (!response.ok) throw new Error('Status unavailable');
-                const { busy, statuses, customerCharges, rowActions, toolbar: actions } = await response.json();
-                for (const cell of document.querySelectorAll('[data-expense-contract]')) {
-                    const status = statuses[cell.dataset.expenseContract]?.[cell.dataset.expenseOffice];
-                    if (status !== undefined) cell.innerHTML = status;
-                }
-                for (const cell of document.querySelectorAll('[data-expense-charge-contract]')) {
-                    const charge = customerCharges?.[cell.dataset.expenseChargeContract]?.[cell.dataset.expenseOffice];
-                    if (charge !== undefined) cell.innerHTML = charge;
-                }
-                for (const cell of document.querySelectorAll('[data-expense-row-action]')) {
-                    const action = rowActions?.[cell.dataset.expenseRowAction];
-                    if (action !== undefined && cell.innerHTML !== action) cell.innerHTML = action;
-                }
-                if (!busy) {
-                    toolbar.innerHTML = actions;
-                    return;
-                }
-            }
-        } catch {
-            // The server queue continues if a refresh fails.
+    function updateRegistry({ busy, statuses, customerCharges, rowActions, toolbar: actions }) {
+        const toolbar = statusToolbar();
+        if (!toolbar) return;
+        toolbar.dataset.watch = busy ? '1' : '0';
+        if (actions !== toolbar.innerHTML) toolbar.innerHTML = actions;
+        for (const cell of document.querySelectorAll('[data-expense-contract]')) {
+            const status = statuses[cell.dataset.expenseContract]?.[cell.dataset.expenseOffice];
+            if (status !== undefined && cell.innerHTML !== status) cell.innerHTML = status;
         }
-        setTimeout(refresh, 3000);
+        for (const cell of document.querySelectorAll('[data-expense-charge-contract]')) {
+            const charge = customerCharges[cell.dataset.expenseChargeContract]?.[cell.dataset.expenseOffice];
+            if (charge !== undefined && cell.innerHTML !== charge) cell.innerHTML = charge;
+        }
+        for (const cell of document.querySelectorAll('[data-expense-row-action]')) {
+            const action = rowActions[cell.dataset.expenseRowAction];
+            if (action !== undefined && cell.innerHTML !== action) cell.innerHTML = action;
+        }
     }
 
-    setTimeout(refresh, 1000);
+    function updateQueue(root, queue) {
+        if (!root || root.dataset.version === queue.version) return;
+        const dialog = root.closest('dialog');
+        if (dialog.querySelector('form[data-submitting="true"]')) return;
+        const selected = root.querySelector('input[name="party"]:checked')?.value;
+        root.innerHTML = queue.body;
+        const choice = [...root.querySelectorAll('input[name="party"]:enabled')].find(input => input.value === selected);
+        if (choice) choice.checked = true;
+        dialog.querySelector('[data-expense-queue-controls]').innerHTML = queue.actions;
+        root.dataset.version = queue.version;
+    }
+
+    async function refresh() {
+        if (polling) return;
+        polling = true;
+        try {
+            while (activeQueue() || statusToolbar()?.dataset.watch === '1') {
+                if (!document.hidden) {
+                    try {
+                        const url = activeQueue()?.dataset.expenseQueue ?? statusToolbar()?.dataset.expenseIssueStatus;
+                        if (!url) return;
+                        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+                        if (response.redirected || response.status === 401 || response.status === 403) return;
+                        if (response.ok) {
+                            const data = await response.json();
+                            updateRegistry(data);
+                            updateQueue(activeQueue(), data.queue);
+                        }
+                    } catch {
+                        // The server queue continues if a refresh fails.
+                    }
+                }
+                await new Promise(resolve => setTimeout(resolve, 2000));
+            }
+        } finally {
+            polling = false;
+        }
+    }
+    document.addEventListener('rental:dialog-open', () => void refresh());
+    void refresh();
 })();
