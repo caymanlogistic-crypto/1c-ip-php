@@ -30,8 +30,12 @@ final class VariableExpenseIssue
         return $query->fetchColumn()!==null;
     }
 
-    public static function selection(array $groups,array $jobs,string $mode,int $party=0): array
+    public static function selection(array $groups,array $jobs,string $mode,int $party=0,?int $trialContract=null): array
     {
+        if ($trialContract!==null) {
+            if ($mode!=='one') return [];
+            $groups=array_intersect_key($groups,[$trialContract=>true]);
+        }
         $ready=array_filter($groups,static fn(array $group,int $id): bool=>$group['ready']
             && ($group['saved']['basis'] ?? null)===$group['basis'] && !isset($group['saved']['invoice_number'])
             && bccomp($group['saved']['amount'],'0',2)>0 && (!isset($jobs[$id]) || $jobs[$id]['state']==='rolled_back'),
@@ -46,7 +50,8 @@ final class VariableExpenseIssue
 
     public static function reserve(PDO $db,array $actor,string $action,array $input): array
     {
-        if (($input['month'] ?? null)!==VariableExpenses::MONTH || !YakovlevSandbox::expenseSettings()) {
+        $settings=YakovlevSandbox::expenseSettings();
+        if (($input['month'] ?? null)!==VariableExpenses::MONTH || !$settings) {
             throw new RuntimeException('Подключение для выставления счетов за ноябрь пока не настроено.',409);
         }
         $batch=self::current($db);
@@ -55,10 +60,16 @@ final class VariableExpenseIssue
             throw new RuntimeException('Очередь уже изменилась. Откройте расчёт заново.',409);
         }
         $jobs=$batch['jobs'] ?? [];
+        $trialContract=$settings['trial_contract'] ?? null;
+        $scopedJobs=$trialContract===null ? $jobs : array_intersect_key($jobs,[$trialContract=>true]);
         $rollback=$action===self::ROLLBACK || ($action===self::RESUME && !empty($batch['rollback']));
         if ($action===self::START) {
             $groups=VariableExpenses::registry($db,VariableExpenses::MONTH)['groups'];
-            $selected=self::selection($groups,$jobs,(string)($input['mode'] ?? ''),(int)($input['party'] ?? 0));
+            $mode=(string)($input['mode'] ?? '');
+            if ($trialContract!==null && $mode!=='one') {
+                throw new RuntimeException('Пробный выпуск доступен только из расчёта выбранного договора.',409);
+            }
+            $selected=self::selection($groups,$jobs,$mode,(int)($input['party'] ?? 0),$trialContract);
             if (!$selected) throw new RuntimeException(($input['mode'] ?? null)==='five'
                 ? 'Для пробы нужны подтверждённые счета у пяти разных контрагентов.'
                 : 'Нет подтверждённых счетов, готовых к выпуску.',409);
@@ -68,9 +79,9 @@ final class VariableExpenseIssue
             }
             $targets=array_keys($selected);
         } elseif ($action===self::ROLLBACK) {
-            $targets=array_keys(array_filter($jobs,static fn(array $job): bool=>$job['state']!=='rolled_back'));
+            $targets=array_keys(array_filter($scopedJobs,static fn(array $job): bool=>$job['state']!=='rolled_back'));
         } else {
-            $targets=array_keys(array_filter($jobs,static fn(array $job): bool=>!in_array(
+            $targets=array_keys(array_filter($scopedJobs,static fn(array $job): bool=>!in_array(
                 $job['state'],['complete','rolled_back'],true)));
         }
         if (!$targets) throw new RuntimeException('Нет счетов для продолжения операции.',409);
@@ -111,6 +122,9 @@ final class VariableExpenseIssue
                 if (!$settings) throw new RuntimeException('Подключение для выставления счетов не настроено.',409);
                 $transport=new VariableExpenseInvoice($db,$settings,$batch['actor']);
                 foreach ($batch['targets'] as $id) {
+                    if (isset($settings['trial_contract']) && $settings['trial_contract']!==$id) {
+                        throw new RuntimeException('Для этого договора пробный выпуск закрыт.',409);
+                    }
                     RegularInvoice::requireAccess(2);
                     Auth::requirePermission('rental.read');
                     self::process($db,$batch,$id,$transport);

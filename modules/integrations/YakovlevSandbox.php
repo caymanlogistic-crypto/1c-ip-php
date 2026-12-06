@@ -20,6 +20,7 @@ final class YakovlevSandbox
         'organization'=>'Catalog_Организации',
         'bank_account'=>'Catalog_БанковскиеСчета',
         'bank'=>'Catalog_Банки',
+        'bank_in'=>'Document_ПоступлениеНаРасчетныйСчет',
         'invoice'=>'Document_СчетНаОплатуПокупателю',
         'invoice_header'=>'Catalog_ЗаголовкиСчетовПокупателям',
         'sale'=>'Document_РеализацияТоваровУслуг',
@@ -199,6 +200,15 @@ final class YakovlevSandbox
         if (($settings['scope'] ?? null)!=='yakovlev-variable-expense-invoice-draft'
             || ($settings['month'] ?? null)!=='2026-11' || !is_array($settings['contracts'] ?? [])
             || !is_array($settings['billing'] ?? null) || !$settings['billing']) return [];
+        if (array_key_exists('trial_contract',$settings)) {
+            $contract=$settings['trial_contract'];
+            if (!is_int($contract) || $contract<=0 || array_keys($settings['billing'])!==[$contract]
+                || empty($settings['billing'][$contract]['sample_invoice'])
+                || empty($settings['billing'][$contract]['sample_payment'])
+                || !is_string($settings['billing'][$contract]['basis'] ?? null)
+                || !preg_match('/^[a-f0-9]{64}$/D',$settings['billing'][$contract]['basis'])
+                || empty($settings['billing'][$contract]['lines'])) return [];
+        }
         OnecMapping::guid($settings['invoice_header'] ?? null);
         foreach ($settings['contracts'] ?? [] as $contract) OnecMapping::guid($contract);
         return $settings;
@@ -399,6 +409,7 @@ final class YakovlevSandbox
             'currency'=>'валюты', 'item'=>'номенклатуры', 'unit'=>'единицы измерения', 'organization'=>'организации',
             'invoice_header'=>'заголовка счёта',
             'bank_account'=>'банковского счёта', 'bank'=>'банка',
+            'bank_in'=>'поступления на расчётный счёт',
         };
         return match (true) {
             $posting===true=>'Проведение '.$name,
