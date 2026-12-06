@@ -46,4 +46,7 @@ $items[0]['view']['severity']='blue';
 $items[1]['view']['severity']='green';
 $check(LeaseRegistry::tabs($items,true)['all'][2]===[0,0,1,1],'Active tabs retain blue and green badges');
 $check(LeaseRegistry::tabs($items,false)['all'][2]===[4,5,1,1],'Completed tabs retain all badge colors');
+$items[1]['view']['color']='blue';
+$items[2]['view']['color']='gray';
+$check(LeaseRegistry::tabs($items,true)['all'][2]===[0,0,0,2],'Active badge counts use the same stage as the row.');
 echo "PASS: rental expiry labels, role-specific row colors, active tab counts and badge policy\n";
