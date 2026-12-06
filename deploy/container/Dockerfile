@@ -3,7 +3,7 @@ FROM ${PHP_IMAGE}
 LABEL org.opencontainers.image.source="https://github.com/caymanlogistic-crypto/1c-ip-php"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libfreetype6-dev \
-    ca-certificates curl unzip \
+    ca-certificates curl poppler-utils unzip \
  && docker-php-ext-configure gd --with-freetype --with-jpeg \
  && docker-php-ext-install -j2 pdo_mysql bcmath intl zip gd \
  && a2enmod rewrite \

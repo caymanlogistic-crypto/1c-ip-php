@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\{Config, OnecMapping, Support};
-use Modules\Rental\{Importer, InvoiceDocument, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses};
+use Modules\Rental\{Importer, InvoiceDocument, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -17,6 +17,17 @@ function verify(bool $condition,string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
 }
+
+$waterLayout = "                                  начисл.   расчеты     Всего     в том числе\n"
+    ."Итого                            328.30       %s     %s\n";
+$noWaterAdjustment = MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,'     ','328.30'),'328.30');
+$waterIncrease = MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,' 2.45','330.75'),'330.75');
+$waterDecrease = MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,'-2.45','325.85'),'328.30');
+verify($noWaterAdjustment===['amount'=>'328.30','adjustment'=>'0.00']
+    && $waterIncrease===['amount'=>'328.30','adjustment'=>'2.45']
+    && $waterDecrease===['amount'=>'328.30','adjustment'=>'-2.45']
+    && MosvodokanalReceiptAmounts::fromLayout(sprintf($waterLayout,' 2.45','325.85'),'328.30')===null,
+    'Read the water receipt adjustment separately, including a verified blank and an inconsistent total');
 
 $ready=[];
 foreach ([11,11,12,13,14,15,16,17,18,19] as $i=>$party) {
@@ -230,6 +241,16 @@ try {
     verify($group['supplier_total']==='2047.30' && $registry['summary']['needs_amount']===1
         && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
     verify($group['compensation_total']==='1023.66','Round each partial office to kopecks, then sum by contract');
+    $accountShares = $registry['accountShares'][999991];
+    verify($accountShares['3Н/5']['pik']===['account'=>'100505600033','amount'=>'500.10','adjustment'=>'-10.00']
+        && $accountShares['3Н/5']['mosvodokanal']===['account'=>'90271853','amount'=>'11.73','adjustment'=>null]
+        && !isset($accountShares['06Н/6']),'Account shares retain both sources but omit the vacant office');
+    $customerCharges = new ReflectionMethod(VariableExpensesPage::class,'customerCharges');
+    $negative = $customerCharges->invoke(null,$accountShares['3Н/5'],$group,[],'3Н/5');
+    $positive = $customerCharges->invoke(null,$accountShares['15Н/5'],$group,[],'15Н/5');
+    verify(str_contains($negative,'ЛС 100505600033') && !str_contains($negative,'Корректировка')
+        && str_contains($positive,'Корректировка +25,00') && str_contains($positive,'справочно'),
+        'The customer breakdown exposes upward adjustments only and leaves them out of the charge');
     $priorBasis = static fn(array $group): string =>
         hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
     verify($group['basis']!==$priorBasis($group),'Old partial-month approval requires another confirmation');
@@ -348,6 +369,13 @@ try {
         'Use the confirmed November allocation, including both boundary dates');
     verify($split['groups'][999996]['compensation_total']==='136.49' && $split['groups'][999997]['compensation_total']==='887.16',
         'The two allocations sum to the original charge without an extra kopeck');
+    $firstShare = $split['accountShares'][999996]['166Н/16'];
+    $secondShare = $split['accountShares'][999997]['166Н/16'];
+    verify(bcadd($firstShare['pik']['amount'],$firstShare['mosvodokanal']['amount'],2)==='136.49'
+        && bcadd($secondShare['pik']['amount'],$secondShare['mosvodokanal']['amount'],2)==='887.16'
+        && bcadd($firstShare['pik']['amount'],$secondShare['pik']['amount'],2)==='1000.20'
+        && bcadd($firstShare['mosvodokanal']['amount'],$secondShare['mosvodokanal']['amount'],2)==='23.45',
+        'Each contract and each account reconcile to the original charge across adjacent periods');
     verify($db->query('SELECT start_date FROM contracts WHERE id=999997')->fetchColumn()==='2026-12-01',
         'The November calculation does not change the stored contract dates');
 
