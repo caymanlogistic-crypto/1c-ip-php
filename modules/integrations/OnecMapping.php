@@ -19,11 +19,11 @@ final class OnecMapping {
         if(array_key_exists('IsFolder',$facts))return $facts['IsFolder']===false;
         return in_array($type,[self::REFS['organization'],self::REFS['currency']],true);
     }
-    public static function customerContract(array $facts,string $organization,string $counterparty,string $currency): bool {
+    public static function customerContract(array $facts,string $organization,string $counterparty,string $currency,bool $allowClosed=false): bool {
         return ($facts['Организация_Key']??null)===$organization&&($facts['Owner_Key']??null)===$counterparty
             &&($facts['ВалютаВзаиморасчетов_Key']??null)===$currency&&($facts['ВидДоговора']??null)==='СПокупателем'
             // Закрыт is absent in the reviewed metadata. An explicit closed/null flag still denies.
-            &&(!array_key_exists('Закрыт',$facts)||$facts['Закрыт']===false);
+            &&($allowClosed||!array_key_exists('Закрыт',$facts)||$facts['Закрыт']===false);
     }
     public static function guid(mixed $v): string {
         if (!is_string($v) || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',

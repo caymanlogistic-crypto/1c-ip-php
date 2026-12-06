@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\Config;
-use Modules\Rental\{Importer, Service, VariableExpenses};
+use Modules\Rental\{Importer, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -17,6 +17,21 @@ function verify(bool $condition,string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
 }
+
+$ready=[];
+foreach ([11,11,12,13,14,15,16,17,18,19] as $i=>$party) {
+    $ready[$i+1]=['ready'=>true,'basis'=>'november','contract'=>['party_id'=>$party],
+        'saved'=>['basis'=>'november','amount'=>'100.00']];
+}
+$ready[8]['saved']['invoice_number']='Уже оформлен';
+$ready[9]['saved']['basis']='old';
+$ready[10]['saved']['amount']='0.00';
+$jobs=[4=>['state'=>'complete'],5=>['state'=>'rolled_back']];
+verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'one',11))===[1,2],'Single recipient includes each ready contract');
+verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'five'))===[1,2,3,5,6,7],
+    'Five eligible distinct recipients, excluding already issued and unconfirmed results');
+verify(VariableExpenseIssue::selection(array_slice($ready,0,4,true),[],'five')===[],
+    'A five-recipient trial requires five distinct recipients');
 
 function rejected(callable $run,int $code): void
 {
@@ -130,6 +145,47 @@ try {
     PagePolicy::guard(Auth::landing(),'GET');
     $result = Service::command(VariableExpenses::REVIEW,$input);
     verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
+    $fakeTransport=new class extends VariableExpenseInvoice {
+        public array $calls=[];
+        public bool $failDraft=true;
+        public function __construct() {}
+        public function prepare(array $job): array { $this->calls[]='prepare'; return $job+['data'=>['verified'=>true]]; }
+        public function issue(array $job): array { $this->calls[]='issue'; return ['number'=>'ТЕСТ-ВЕ-2','date'=>'2026-12-04']; }
+        public function draft(array $job,callable $save): array
+        {
+            $this->calls[]='draft';
+            $job['exchange']=['buyer'=>'fixture'];
+            $save($job);
+            if ($this->failDraft) throw new RuntimeException('Диадок не ответил.',409);
+            return $job+['edo'=>'draft','draft'=>'fixture-draft'];
+        }
+        public function rollback(array $job): void
+        {
+            verify(isset($job['invoice'],$job['draft']),'Rollback receives references to both allocated documents');
+            $this->calls[]='rollback';
+        }
+    };
+    $approved=VariableExpenses::registry($db,$month)['groups'][999991];
+    $batch=['rollback'=>false,'jobs'=>[999991=>['key'=>bin2hex(random_bytes(16)),'state'=>'queued',
+        'contract'=>999991,'number'=>'TEST-VE','party'=>999991,'basis'=>$approved['basis'],'amount'=>'1535.47']]];
+    $process=new ReflectionMethod(VariableExpenseIssue::class,'process');
+    $run=static function()use($process,$db,&$batch,$fakeTransport): void {
+        $process->invokeArgs(null,[$db,&$batch,999991,$fakeTransport]);
+    };
+    $run();
+    verify($batch['jobs'][999991]['state']==='failed' && isset($batch['jobs'][999991]['invoice']),
+        'Failed Diadoc confirmation retains 1C receipt');
+    $fakeTransport->failDraft=false;
+    $run();
+    $run();
+    verify($fakeTransport->calls===['prepare','issue','draft','draft'],'Retry and replay do not create a second invoice');
+    $summary=VariableExpenses::registry($db,$month)['summary'];
+    verify($summary['onec']===1 && $summary['drafts']===1 && $summary['sent']===0,'A draft counts as an invoice and draft only');
+    $batch['rollback']=true;
+    $run();
+    $run();
+    verify($batch['jobs'][999991]['state']==='rolled_back' && count($fakeTransport->calls)===5,
+        'Rollback is recorded once and does not change the approved amount');
     $record = ['version'=>1,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
         'invoice_date'=>$month.'-30','edo'=>'sent']+$input;
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,$record),422);

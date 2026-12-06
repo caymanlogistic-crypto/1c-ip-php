@@ -27,18 +27,42 @@ final class VariableExpensesPage
             .($summary['needs_sources'] ? '<div>Нужно уточнить данные по договорам <strong>'.$summary['needs_sources'].'</strong></div>' : '')
             .($summary['needs_amount'] ? '<div>Квитанции и даты сверены, нужно подтвердить суммы по договорам <strong>'.$summary['needs_amount'].'</strong></div>' : '')
             .($summary['approved'] ? '<div>Подтверждено счетов <strong>'.$summary['approved'].'</strong></div>' : '')
-            .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · отправлено в ЭДО <strong>'.$summary['sent'].'</strong></div>' : '');
+            .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · черновики Диадока <strong>'
+                .$summary['drafts'].'</strong> · отправлено в ЭДО <strong>'.$summary['sent'].'</strong></div>' : '');
     }
 
     public static function page(string $month): string
     {
         $registry = VariableExpenses::registry(DB::pdo(),$month);
+        $batch=$month===VariableExpenses::MONTH ? VariableExpenseIssue::current(DB::pdo()) : [];
+        $busy=$batch && VariableExpenseIssue::busy(DB::pdo(),$batch);
+        $jobs=$batch['jobs'] ?? [];
+        $ready=VariableExpenseIssue::selection($registry['groups'],$jobs,'mass');
+        $issueEnabled=$month===VariableExpenses::MONTH && \Modules\Integrations\YakovlevSandbox::expenseSettings();
         $flag = $_GET['flag'] ?? 'all';
         if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
+        if (($_GET['issue_status'] ?? null)==='1') {
+            header('Cache-Control: no-store');
+            $statuses=[];
+            foreach ($registry['groups'] as $id=>$group) {
+                foreach ($group['rooms'] as $room) {
+                    $statuses[$id][$room['name']]=self::status($room,$group,$jobs[$id] ?? []);
+                }
+            }
+            Http::json(['busy'=>$busy,'statuses'=>$statuses,'toolbar'=>self::canIssue()
+                ? self::issueToolbar($month,$flag,$batch,$ready,$issueEnabled,$busy) : '']);
+        }
+        if (($_GET['rollback_review'] ?? null)==='1' && self::canIssue() && $issueEnabled && !$busy) {
+            $actions=self::issueForm($month,$flag,$batch,VariableExpenseIssue::ROLLBACK,'Подтвердить полный откат');
+            return RentalUI::reviewModal('Откат выпуска за ноябрь',
+                '<p>ERP удалит черновики Диадока и отменит проведение и создание счетов, которые выпустила через этот реестр.</p>'
+                .'<p>Изменённые и отправленные черновики потребуют ручной сверки.</p>',$actions,DocumentSchedulePage::MENU_KEY,
+                closeLabel:'Отмена',returnUrl:self::route($month,$flag));
+        }
         if (isset($_GET['contract'])) {
             $id = (int)$_GET['contract'];
             if (!isset($registry['groups'][$id])) throw new RuntimeException('Расчёт по договору не найден.',404);
-            return self::contract($month,$flag,$registry['groups'][$id]);
+            return self::contract($month,$flag,$registry['groups'][$id],$batch,$jobs[$id] ?? [],$issueEnabled && !$busy);
         }
 
         $summary = $registry['summary'];
@@ -53,6 +77,10 @@ final class VariableExpensesPage
         $items = [];
         foreach (self::TABS as $key=>$name) $items[$key] = [$name,$key==='all' ? count($registry['rooms']) : $summary[$key]];
         $body .= Controller::tabs($items,$flag,context:['month'=>$month,'type'=>'variable-1']);
+        if (self::canIssue()) {
+            $body .= '<div data-expense-issue-status="'.View::e(self::route($month,$flag).'&issue_status=1').'"'
+                .' data-watch="'.($busy ? '1' : '0').'">'.self::issueToolbar($month,$flag,$batch,$ready,$issueEnabled,$busy).'</div>';
+        }
         $body .= '<section class="table-card registry-ui-card registry-ui-card--full-width">'
             .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
             .'<span>'.self::receiptCount($summary).'</span>'
@@ -77,7 +105,8 @@ final class VariableExpensesPage
                 self::rentedDays($room['days']),
                 self::receipt($room['sources']['pik'],$receiptAccess['pik']),
                 self::receipt($room['sources']['mosvodokanal'],$receiptAccess['mosvodokanal']),
-                self::status($room,$group),
+                $contract ? '<div data-expense-contract="'.(int)$contract['id'].'" data-expense-office="'.View::e($room['name']).'">'
+                    .self::status($room,$group,$jobs[(int)$contract['id']] ?? []).'</div>' : self::status($room,null,[]),
                 $group ? self::detailsLink($month,$flag,(int)$contract['id']) : '',
             ];
         }
@@ -86,7 +115,8 @@ final class VariableExpensesPage
             columnWidths:['10%','19%','11%','14%','13%','23%','10%'],inferRowLinks:false,horizontalScroll:true);
         if ($summary['onec']) {
             $body .= '<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions" role="status">'
-                .'<span>Отмечено бухгалтером · оформлено в 1С <strong>'.$summary['onec'].'</strong></span>'
+                .'<span>Оформлено в 1С <strong>'.$summary['onec'].'</strong></span>'
+                .'<span>Черновики Диадока <strong>'.$summary['drafts'].'</strong></span>'
                 .'<span>Отправлено в ЭДО <strong>'.$summary['sent'].'</strong></span>'
                 .'<span>Нет активного ЭДО <strong>'.$summary['without_edo'].'</strong></span>'
                 .'</div></div>';
@@ -98,7 +128,7 @@ final class VariableExpensesPage
                 'После оформления изменились данные по аренде. Откройте расчёт и проверьте, нужно ли исправление.','warning')
                 .self::detailsLink($month,$flag,$id);
         }
-        return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
+        return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY,['variable-expense-issue.js']);
     }
 
     private static function detailsLink(string $month,string $flag,int $id): string
@@ -147,10 +177,11 @@ final class VariableExpensesPage
         return $html;
     }
 
-    private static function status(array $room,?array $group): string
+    private static function status(array $room,?array $group,array $job): string
     {
         if (!$group) return '<span class="'.($room['occupancy']==='check' ? 'registry-ui-error' : 'registry-ui-reason').'">'
             .View::e($room['reason']).'</span>';
+        if ($job && $job['state']!=='rolled_back') return self::issueStatus($job);
         $saved = $group['saved'];
         if (!empty($saved['invoice_number'])) {
             $html = '<strong class="registry-ui-success">Счёт 1С № '.View::e($saved['invoice_number'])
@@ -181,7 +212,7 @@ final class VariableExpensesPage
         return (new \DateTimeImmutable($date))->format('d.m.Y');
     }
 
-    private static function contract(string $month,string $flag,array $group): string
+    private static function contract(string $month,string $flag,array $group,array $batch,array $job,bool $canIssue): string
     {
         $contract = $group['contract'];
         $saved = $group['saved'];
@@ -218,8 +249,9 @@ final class VariableExpensesPage
         }
 
         $actions = '';
-        $actor = Auth::user();
-        if ($actor && (empty($actor['grants_configured']) || PagePolicy::level('rental.invoice-list',$actor)>=2)) {
+        if ($job && $job['state']!=='rolled_back') {
+            $body .= self::issueStatus($job);
+        } elseif (self::canIssue()) {
             if (!$recorded && $group['ready']) {
                 $body .= self::form('variable-review',VariableExpenses::REVIEW,$group,$month,$flag,
                     Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$current ? $saved['amount'] : ''));
@@ -228,8 +260,9 @@ final class VariableExpensesPage
             if (($recorded || ($current && bccomp($saved['amount'],'0',2)>0)) && ($saved['edo'] ?? '')!=='sent') {
                 $fields = '';
                 if (!$recorded) {
-                    $body .= '<p>Подтверждено '.Controller::money($saved['amount']).'. Создайте счёт в 1С и укажите номер и дату. '
-                        .'Клиенту через Диадок нужен только счёт.</p>';
+                    $body .= '<p>Подтверждено '.Controller::money($saved['amount']).'.</p>';
+                    if ($canIssue) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,
+                        'Выпустить для контрагента','one',(int)$contract['party_id']);
                     $fields = '<div class="registry-ui-modal-grid">'.Controller::input('invoice_number','Номер счёта 1С')
                         .Controller::input('invoice_date','Дата счёта 1С','','date').'</div>';
                 }
@@ -242,6 +275,62 @@ final class VariableExpensesPage
         }
         return RentalUI::reviewModal('Расчёт счёта',$body,$actions,DocumentSchedulePage::MENU_KEY,
             closeLabel:'Закрыть',returnUrl:self::route($month,$flag));
+    }
+
+    private static function canIssue(): bool
+    {
+        $actor=Auth::user();
+        return $actor && (empty($actor['grants_configured']) || PagePolicy::level('rental.invoice-list',$actor)>=2);
+    }
+
+    private static function issueToolbar(string $month,string $flag,array $batch,array $ready,bool $enabled,bool $busy): string
+    {
+        $base=self::route($month,$flag);
+        $actions='';
+        if ($enabled && !$busy) {
+            if ($ready) {
+                if (VariableExpenseIssue::selection($ready,$batch['jobs'] ?? [],'five')) {
+                    $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Пробный выпуск на 5 контрагентов','five');
+                }
+                $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Выпустить все подтверждённые счета','mass');
+            }
+            $jobs=$batch['jobs'] ?? [];
+            $failed=array_filter($jobs,static fn(array $job): bool=>!in_array($job['state'],['complete','rolled_back'],true));
+            if ($failed) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::RESUME,'Продолжить очередь');
+            if (array_filter($jobs,static fn(array $job): bool=>$job['state']!=='rolled_back')) {
+                $url=View::e($base.'&rollback_review=1');
+                $actions .= '<a class="btn btn-danger" data-rental-open="'.$url.'" href="'.$url.'">Откатить весь выпуск</a>';
+            }
+        }
+        $notice=$batch['notice'] ?? ($busy ? 'Выполняется. Ход выпуска виден в строках.' :
+            (!$enabled ? 'Выпуск через 1С и Диадок пока не подключён.' : 'В Диадоке сохраняются черновики счетов.'));
+        return '<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions"><span role="status">'.View::e($notice)
+            .'</span>'.$actions.($busy ? '<a href="'.View::e($base).'">Проверить ход выпуска</a>' : '').'</div></div>';
+    }
+
+    private static function issueForm(string $month,string $flag,array $batch,string $action,string $label,string $mode='',int $party=0): string
+    {
+        $fields=['_csrf'=>Http::csrf(),'command_key'=>bin2hex(random_bytes(16)),'action'=>$action,
+            'month'=>$month,'flag'=>$flag,'batch'=>$batch['key'] ?? '','mode'=>$mode,'party'=>$party];
+        $html='<form method="post" action="/rental/action">';
+        foreach ($fields as $name=>$value) $html .= '<input type="hidden" name="'.$name.'" value="'.View::e((string)$value).'">';
+        $style=$action===VariableExpenseIssue::ROLLBACK ? 'btn-danger' : 'btn-success';
+        return $html.'<button type="submit" class="btn '.$style.'">'.View::e($label).'</button></form>';
+    }
+
+    private static function issueStatus(array $job): string
+    {
+        $invoice=$job['invoice'] ?? null;
+        $html=$invoice ? '<div class="registry-ui-success">Счёт 1С № '.View::e($invoice['number']).' от '
+            .View::e(self::dateText($invoice['date'])).'</div>' : '';
+        return $html.match($job['state']) {
+            'queued'=>'В очереди',
+            'running'=>'Выполняется',
+            'failed'=>'<span class="registry-ui-error">'.View::e($job['error']).'</span>',
+            'complete'=>($job['edo'] ?? '')==='draft' ? '<span class="registry-ui-success">Сохранён в черновиках Диадока</span>'
+                : '<span class="registry-ui-error">В ЭДО не сохранён. Нет активного обмена с контрагентом.</span>',
+            default=>'',
+        };
     }
 
     private static function form(string $id,string $action,array $group,string $month,string $flag,string $fields): string
