@@ -37,8 +37,11 @@ final class VariableExpensesPage
         $batch=$month===VariableExpenses::MONTH ? VariableExpenseIssue::current(DB::pdo()) : [];
         $busy=$batch && VariableExpenseIssue::busy(DB::pdo(),$batch);
         $jobs=$batch['jobs'] ?? [];
-        $ready=VariableExpenseIssue::selection($registry['groups'],$jobs,'mass');
-        $issueEnabled=$month===VariableExpenses::MONTH && \Modules\Integrations\YakovlevSandbox::expenseSettings();
+        $settings=$month===VariableExpenses::MONTH ? \Modules\Integrations\YakovlevSandbox::expenseSettings() : [];
+        $issueEnabled=(bool)$settings;
+        $trialContract=$settings['trial_contract'] ?? null;
+        $ready=VariableExpenseIssue::selection($registry['groups'],$jobs,'mass',trialContract:$trialContract);
+        $controlJobs=$trialContract===null ? $jobs : array_intersect_key($jobs,[$trialContract=>true]);
         $flag = $_GET['flag'] ?? 'all';
         if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
         if (($_GET['issue_status'] ?? null)==='1') {
@@ -50,7 +53,7 @@ final class VariableExpensesPage
                 }
             }
             Http::json(['busy'=>$busy,'statuses'=>$statuses,'toolbar'=>self::canIssue()
-                ? self::issueToolbar($month,$flag,$batch,$ready,$issueEnabled,$busy) : '']);
+                ? self::issueToolbar($month,$flag,$batch,$controlJobs,$ready,$issueEnabled,$busy) : '']);
         }
         if (($_GET['rollback_review'] ?? null)==='1' && self::canIssue() && $issueEnabled && !$busy) {
             $actions=self::issueForm($month,$flag,$batch,VariableExpenseIssue::ROLLBACK,'Подтвердить полный откат');
@@ -62,7 +65,8 @@ final class VariableExpensesPage
         if (isset($_GET['contract'])) {
             $id = (int)$_GET['contract'];
             if (!isset($registry['groups'][$id])) throw new RuntimeException('Расчёт по договору не найден.',404);
-            return self::contract($month,$flag,$registry['groups'][$id],$batch,$jobs[$id] ?? [],$issueEnabled && !$busy);
+            $canIssue=$issueEnabled && !$busy && ($trialContract===null || $trialContract===$id);
+            return self::contract($month,$flag,$registry['groups'][$id],$batch,$jobs[$id] ?? [],$canIssue);
         }
 
         $summary = $registry['summary'];
@@ -79,7 +83,7 @@ final class VariableExpensesPage
         $body .= Controller::tabs($items,$flag,context:['month'=>$month,'type'=>'variable-1']);
         if (self::canIssue()) {
             $body .= '<div data-expense-issue-status="'.View::e(self::route($month,$flag).'&issue_status=1').'"'
-                .' data-watch="'.($busy ? '1' : '0').'">'.self::issueToolbar($month,$flag,$batch,$ready,$issueEnabled,$busy).'</div>';
+                .' data-watch="'.($busy ? '1' : '0').'">'.self::issueToolbar($month,$flag,$batch,$controlJobs,$ready,$issueEnabled,$busy).'</div>';
         }
         $body .= '<section class="table-card registry-ui-card registry-ui-card--full-width">'
             .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
@@ -283,18 +287,17 @@ final class VariableExpensesPage
         return $actor && (empty($actor['grants_configured']) || PagePolicy::level('rental.invoice-list',$actor)>=2);
     }
 
-    private static function issueToolbar(string $month,string $flag,array $batch,array $ready,bool $enabled,bool $busy): string
+    private static function issueToolbar(string $month,string $flag,array $batch,array $jobs,array $ready,bool $enabled,bool $busy): string
     {
         $base=self::route($month,$flag);
         $actions='';
         if ($enabled && !$busy) {
             if ($ready) {
-                if (VariableExpenseIssue::selection($ready,$batch['jobs'] ?? [],'five')) {
+                if (VariableExpenseIssue::selection($ready,$jobs,'five')) {
                     $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Пробный выпуск на 5 контрагентов','five');
                 }
                 $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Выпустить все подтверждённые счета','mass');
             }
-            $jobs=$batch['jobs'] ?? [];
             $failed=array_filter($jobs,static fn(array $job): bool=>!in_array($job['state'],['complete','rolled_back'],true));
             if ($failed) $actions .= self::issueForm($month,$flag,$batch,VariableExpenseIssue::RESUME,'Продолжить очередь');
             if (array_filter($jobs,static fn(array $job): bool=>$job['state']!=='rolled_back')) {
