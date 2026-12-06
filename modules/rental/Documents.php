@@ -192,38 +192,33 @@ final class Documents {
         $f = $_FILES['file'] ?? null;
         $state['upload_error']=is_array($f)&&is_int($f['error']??null)?$f['error']:null;
         $state['upload_size']=is_array($f)&&is_int($f['size']??null)?$f['size']:null;
+        if ($photo) self::uploadInventoryPhoto($id,$version,$f);
         $mime=is_array($f)?($f['type']??null):null;
         $state['mime_category']=match($mime){'application/pdf'=>'pdf',
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document'=>'docx',
             'application/msword'=>'doc',default=>'other'};
-        if (!$f || $f['error'] !== UPLOAD_ERR_OK || $f['size'] <= 0 || $f['size']>($photo?5:20)*1024*1024 || !is_uploaded_file($f['tmp_name'])) {
-            throw new RuntimeException($photo?'Выберите фото в PNG или JPEG размером до 5 МБ.':'Выберите Word или PDF размером до 20 МБ.',422);
+        if (!$f || $f['error'] !== UPLOAD_ERR_OK || $f['size'] <= 0 || $f['size']>20*1024*1024 || !is_uploaded_file($f['tmp_name'])) {
+            throw new RuntimeException('Выберите Word или PDF размером до 20 МБ.',422);
         }
         $isReturnAct = $kind === ReturnAct::KIND;
         $ext = strtolower(pathinfo($f['name'], PATHINFO_EXTENSION));
-        if ($photo) {
-            $image=@getimagesize($f['tmp_name']);
-            $mime=$image['mime']??'';
-            $ext=match($mime){'image/png'=>'png','image/jpeg'=>'jpg',default=>throw new RuntimeException('Фото должно быть в PNG или JPEG.',422)};
-        } else {
-            if (!in_array($ext,['doc','docx','pdf'],true)) {
-                throw new RuntimeException($isReturnAct?'Поддерживаются файлы PDF, DOC и DOCX.':'Поддерживаются Word и PDF.', $isReturnAct?422:0);
-            }
-            $head=file_get_contents($f['tmp_name'],false,null,0,8);
-            if (($ext==='pdf' && !str_starts_with($head,'%PDF-')) || ($ext==='docx' && !str_starts_with($head,'PK'))
-                || ($ext==='doc' && !str_starts_with($head,"\xD0\xCF\x11\xE0"))) {
-                throw new RuntimeException('Формат файла не соответствует расширению.', $isReturnAct?422:0);
-            }
-            $state['extension_category']=$ext;
-            $state['stage']='file_validation';
-            try {
-                self::validateFile($f['tmp_name'],$ext);
-            } catch (RuntimeException $e) {
-                if (!$isReturnAct) throw $e;
-                throw new RuntimeException($e->getMessage(),422,$e);
-            }
-            $mime=match($ext){'pdf'=>'application/pdf','docx'=>'application/vnd.openxmlformats-officedocument.wordprocessingml.document',default=>'application/msword'};
+        if (!in_array($ext,['doc','docx','pdf'],true)) {
+            throw new RuntimeException($isReturnAct?'Поддерживаются файлы PDF, DOC и DOCX.':'Поддерживаются Word и PDF.', $isReturnAct?422:0);
         }
+        $head=file_get_contents($f['tmp_name'],false,null,0,8);
+        if (($ext==='pdf' && !str_starts_with($head,'%PDF-')) || ($ext==='docx' && !str_starts_with($head,'PK'))
+            || ($ext==='doc' && !str_starts_with($head,"\xD0\xCF\x11\xE0"))) {
+            throw new RuntimeException('Формат файла не соответствует расширению.', $isReturnAct?422:0);
+        }
+        $state['extension_category']=$ext;
+        $state['stage']='file_validation';
+        try {
+            self::validateFile($f['tmp_name'],$ext);
+        } catch (RuntimeException $e) {
+            if (!$isReturnAct) throw $e;
+            throw new RuntimeException($e->getMessage(),422,$e);
+        }
+        $mime=match($ext){'pdf'=>'application/pdf','docx'=>'application/vnd.openxmlformats-officedocument.wordprocessingml.document',default=>'application/msword'};
         $fid = bin2hex(random_bytes(16));
         $state['stage']='target_directory';
         $path = self::directory()
@@ -232,9 +227,9 @@ final class Documents {
         . '.'
         . $ext;
         try {
-            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $photo, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $oneReturn, &$state) {
+            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $oneReturn, &$state) {
                 $state['stage']='row_lock';
-                if ($actKind!==false || $photo || $serviceDoc || $guarantee || $expiry || $closingAgreement || $oneReturn) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
+                if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $oneReturn) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
                 FileOrder::lock($p);
                 $table=match($type){'contract'=>'contracts','party'=>'parties','object'=>'rental_objects',default=>'rental_documents'};
                 $r = Service::get($p,$table,$id);
@@ -263,7 +258,6 @@ final class Documents {
                 $state['stage']='baseline';
                 $baseline = $type === 'contract' && !$serviceDoc && !$guarantee && !$expiry?Evidence::signature($p, $id):null;
                 $filename = mb_substr(basename($f['name']), 0, 250);
-                if ($photo) $filename=mb_substr(pathinfo($filename,PATHINFO_FILENAME),0,240).'.'.$ext;
                 $sha=hash_file('sha256',$f['tmp_name']);
                 if ($closingAgreement && in_array($sha,array_column(FinalSettlement::files($p,$id),'sha256'),true)) return;
                 if ($oneReturn) {
@@ -286,10 +280,6 @@ final class Documents {
                     if ($previous && hash_equals($previous['sha256'],$sha)) return;
                 }
                 if ($guarantee && in_array($sha,array_column(DebtFollowUp::files($p,$invoiceId),'sha256'),true)) return;
-                if ($photo) {
-                    $item=PremisesInventory::editableItem($p,$id,$_POST);
-                    if (in_array($sha,array_column($item['photos'],'sha256'),true)) return;
-                }
                 if ($kind === ReturnAct::KIND) {
                     $act = ReturnAct::state($p, $r, $baseline);
                     if ($act['confirmed']) throw new RuntimeException('Акт возврата уже подтверждён.', 409);
@@ -330,7 +320,6 @@ final class Documents {
                 if ($actKind!==false) PremisesActs::pinUpload($p,$fid,$objectId);
                 if ($serviceDoc) RentalServices::pinUpload($p,$fid,$serviceKey);
                 if ($guarantee) DebtFollowUp::pin($p,$fid,$invoiceId);
-                if ($photo) PremisesInventory::addPhoto($p,(string)$_POST['item_id'],$item,$fid,$sha);
                 if($kind==='lawyer-file') {
                     $q=$p->prepare('SELECT * FROM rental_files WHERE id=?');$q->execute([$fid]);WordPack::inherit($p,$q->fetch());
                 }
@@ -355,7 +344,6 @@ final class Documents {
         if ($closingAgreement || $oneReturn)
             Http::redirect('/rental/action-form?id='.$id.'&action='.($closingAgreement?FinalSettlement::AGREEMENT:ReturnAct::RECORD_ONE));
         if ($actKind!==false) Http::redirect('/rental/acts?id='.$id.'&object_id='.(int)($_POST['object_id']??0).'&kind='.$actKind);
-        if ($photo) Http::redirect('/rental/object-inventory?id='.$id);
         if ($kind===PartyLegalReview::FILE) Http::redirect('/rental/party-review?id='.$id.'&action='.PartyLegalReview::SUBMIT);
         if (isset(ContractRevision::KINDS[$kind])) Http::redirect('/rental/action-form?id='.$id.'&action='.ContractRevision::ACTION);
         if ($kind === ReturnAct::KIND) Http::redirect('/rental/action-form?id='.$id.'&action=contract.return-act');
@@ -364,6 +352,29 @@ final class Documents {
         . '?id='
         . $id);
     }
+
+    private static function uploadInventoryPhoto(int $objectId,int $objectVersion,mixed $upload): never
+    {
+        $photo=InventoryPhoto::fromUpload($upload)
+            ?? throw new RuntimeException('Выберите фото в PNG или JPEG размером до 5 МБ.',422);
+        $files=[];
+        try {
+            DB::transaction(static function (\PDO $db) use ($objectId,$objectVersion,$photo,&$files) {
+                FileOrder::lock($db);
+                $object=Service::get($db,'rental_objects',$objectId);
+                if ((int)$object['version']!==$objectVersion) throw new RuntimeException('Версия документа изменилась.');
+                $item=PremisesInventory::editableItem($db,$objectId,$_POST);
+                if ($photo->alreadyAttached($item)) return;
+                $file=$photo->store($db,$objectId,$objectVersion,$files);
+                PremisesInventory::addPhoto($db,(string)$_POST['item_id'],$item,$file['id'],$file['sha256']);
+            });
+        } catch (\Throwable $error) {
+            self::removeUncommitted(DB::pdo(),$files);
+            throw $error;
+        }
+        Http::redirect('/rental/object-inventory?id='.$objectId);
+    }
+
     public static function dateText(?string $date):string {
         return $date?(new \DateTimeImmutable($date))->format('d.m.Y'):'Не подтверждено';
     }
