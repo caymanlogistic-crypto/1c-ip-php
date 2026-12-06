@@ -486,6 +486,10 @@ try {
         'Single-invoice progress retains successful preparation and the actual failed step');
     $batch['key']='test-resume';
     verify($snapshot->invoke(null,$batch,true)['events']===[], 'A retry never shows progress from the previous attempt');
+    $issueError=new ReflectionMethod(VariableExpenseIssue::class,'error');
+    verify(str_contains($issueError->invoke(null,new RuntimeException('DIADOC_LOCAL_NETWORK')),'тот же черновик')
+        && str_contains($issueError->invoke(null,new RuntimeException('DIADOC_LOCAL_ROUTE')),'не смог подключиться'),
+        'Show whether the provider is unreachable or the same draft needs confirmation');
     $fakeTransport->failDraft=false;
     $run();
     $run();

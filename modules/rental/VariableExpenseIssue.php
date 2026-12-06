@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{Auth,DB,SafeErrors};
-use Modules\Integrations\{Support,YakovlevOnecHttpError,YakovlevSandbox,YakovlevTestProgress};
+use Modules\Integrations\{Support,YakovlevDiadocApi,YakovlevOnecHttpError,YakovlevSandbox,YakovlevTestProgress};
 use PDO;
 use RuntimeException;
 
@@ -217,6 +217,13 @@ final class VariableExpenseIssue
         }
         if ($error->getMessage()==='ONEC_SANDBOX_NETWORK_28') {
             return '1С не ответила вовремя. При продолжении ERP сначала сверит состояние того же счёта.';
+        }
+        if ($error instanceof RuntimeException && str_starts_with($error->getMessage(),'DIADOC_LOCAL_')) {
+            return match ($error->getMessage()) {
+                'DIADOC_LOCAL_NETWORK','DIADOC_LOCAL_RECEIPT' => 'Диадок не подтвердил результат. При продолжении ERP проверит тот же черновик.',
+                'DIADOC_LOCAL_DRAFT_CHANGED' => 'PDF этого счёта отличается от сохранённой копии. Сверьте черновик в Диадоке.',
+                default => YakovlevDiadocApi::describe($error),
+            };
         }
         return $error instanceof RuntimeException && in_array($error->getCode(),[403,409,422],true)
             && preg_match('/[А-Яа-яЁё]/u',$error->getMessage())
