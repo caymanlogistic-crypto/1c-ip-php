@@ -30,13 +30,18 @@ def multipart(fields, files):
 
 
 class Client:
-    def __init__(self, base, credentials=None):
+    def __init__(self, base, credentials=None, return_to_ticket=None):
         self.base = base
         self.opener = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
         if credentials:
-            login, _ = self.get('/login')
+            entry = '/login' if return_to_ticket is None else '/administration/tickets?ticket=' + str(return_to_ticket)
+            login, _ = self.get(entry)
             token = re.search(r'name="_csrf" value="([^"]+)"', login.decode())[1]
-            self.fetch('/login', fields={'_csrf':token, **{k:credentials[k] for k in ('username', 'password')}})
+            landing, _ = self.fetch('/login', fields={'_csrf':token, **{k:credentials[k] for k in ('username', 'password')}})
+            if return_to_ticket is not None:
+                card_title = 'Тикет №' + str(return_to_ticket)
+                expect((card_title in landing.decode()) == (credentials['username'] == 'feedback-admin@example.test'),
+                       'Only administrators return directly to the bookmarked card after login')
             profile, _ = self.get('/profile')
             match = re.search(r'data-feedback-csrf="([^"]+)"', profile.decode())
             expect(match, 'feedback drawer missing on the authenticated profile')
@@ -105,6 +110,8 @@ def main():
     ticket = manager.api(fields=fields, files=files)['id']
     expect(manager.api(fields=fields, files=files)['id'] == ticket, 'repeated creation must return the same ticket')
     manager.api(fields=fields | {'description':'Changed'}, files=files, status=409)
+    Client(base, accounts['admin'], return_to_ticket=ticket)
+    Client(base, accounts['director'], return_to_ticket=ticket)
     query = '?ticket=' + str(ticket)
     file_path = '/tickets/file' + query + '&position=1'
     for client in (manager, admin):
@@ -124,6 +131,7 @@ def main():
     manager.transition(ticket, 'take', 0, status=403)
     admin.transition(ticket, 'take', 0)
     admin.transition(ticket, 'ask', 0, 'Уточните', status=409)
+    admin.transition(ticket, 'ask', 1, status=422)
     admin.transition(ticket, 'ask', 1, 'Уточните')
     expect(manager.api('?summary=1')['counts']['awaiting_reply'] == initial_counts['awaiting_reply'] + 1, 'question badge')
     director.transition(ticket, 'reply', 2, 'Чужой ответ', status=404)
@@ -140,9 +148,19 @@ def main():
     manager.transition(ticket, 'accept', 8)
     expect(manager.api(query)['label'] == 'Принято', 'acceptance')
     admin.transition(ticket, 'reopen', 9)
-    admin.transition(ticket, 'close', 10)
+    manager.transition(ticket, 'close', 10, status=403)
+    admin.transition(ticket, 'close', 10, 'x' * 4001, status=422)
+    close_key = uuid.uuid4().hex
+    close_reply = 'Готово, изменение опубликовано.'
+    admin.transition(ticket, 'close', 10, close_reply, close_key)
+    admin.transition(ticket, 'close', 10, close_reply, close_key)
     detail = manager.api(query)
     expect(detail['label'] == 'Сделано' and len(detail['events']) == 11, 'history without duplicate events')
+    expect(detail['events'][-1]['message'] == close_reply, 'the author can read the closing reply')
+    silent_ticket = manager.api(fields=manager.creation(marker + ' silent close'))['id']
+    admin.transition(silent_ticket, 'close', 0)
+    silent = manager.api('?ticket=' + str(silent_ticket))
+    expect(silent['label'] == 'Сделано' and silent['events'][0]['message'] == '', 'closing without a reply')
     expect(manager.api('?summary=1')['counts'] == initial_counts, 'cleared author badges')
 
     other_session = Client(base, accounts['manager'])

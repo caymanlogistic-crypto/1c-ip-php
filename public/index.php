@@ -11,7 +11,12 @@ try {
     if($path===\Modules\Integrations\ContractWorkflowRelay::PATH)\Modules\Integrations\ContractWorkflowReceiver::receive();
     if($path===FeedbackTicketPage::API)FeedbackTicketPage::api();
     if($path==='/')Http::redirect(Auth::user()?Auth::landing():'/login');
-    if($path!=='/login'&&!Auth::user())Http::redirect('/login');
+    if($path!=='/login'&&!Auth::user()){
+        if($path===FeedbackTicketPage::URL && $_SERVER['REQUEST_METHOD']==='GET'){
+            FeedbackTicketPage::rememberLink($_GET['ticket']??null);
+        }
+        Http::redirect('/login');
+    }
     if($path==='/design/demo')Http::redirect('/design/demo/index.html');
     if(preg_match('~^/design/demo/[^/]+\.html$~D',$path))\App\Showcase::page($path);
     if($path==='/api/menu-counts'){

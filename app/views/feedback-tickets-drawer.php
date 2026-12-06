@@ -1,8 +1,8 @@
 <button class="btn btn-primary registry-ui-edge-trigger registry-ui-badges" type="button" aria-haspopup="dialog"
         aria-controls="feedback-tickets" data-feedback-open data-drawer-open>
-    Тикеты
-    <span class="sub-count is-success" data-feedback-count="review" hidden></span>
-    <span class="sub-count is-warning" data-feedback-count="awaiting_reply" hidden></span>
+    <span>Тикеты</span>
+    <span class="sub-count is-success" data-feedback-count="review" aria-hidden="true" hidden></span>
+    <span class="sub-count is-warning" data-feedback-count="awaiting_reply" aria-hidden="true" hidden></span>
 </button>
 <dialog class="modal registry-ui-modal registry-ui-modal--drawer registry-ui-badges" id="feedback-tickets"
         aria-labelledby="feedback-tickets-title" data-feedback-account="<?= $e($u['id']) ?>"
