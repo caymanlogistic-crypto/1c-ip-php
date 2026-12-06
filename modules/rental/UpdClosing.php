@@ -17,8 +17,9 @@ final class UpdClosing
     public const NEXT='upd.closing-next';
     public const RETRY='upd.closing-retry';
     public const ROLLBACK='upd.closing-rollback';
+    public const RECONCILE='upd.closing-reconcile';
     public const BACKGROUND=[self::BATCH,self::SAMPLE,self::SAMPLE_ROLLBACK];
-    public const ACTIONS=[self::TRIAL,self::NEXT,self::RETRY,self::ROLLBACK,...self::BACKGROUND];
+    public const ACTIONS=[self::TRIAL,self::NEXT,self::RETRY,self::ROLLBACK,self::RECONCILE,...self::BACKGROUND];
     public const SAMPLE_SIZE=5;
     private const FACT='rental_upd_closing';
 
@@ -78,11 +79,21 @@ final class UpdClosing
     {
         if (!UpdAmountDecision::canDecide()) throw new RuntimeException('Выпуск УПД доступен бухгалтеру или администратору.',403);
         $month=UpdRegister::month($input['month'] ?? null);
+        $invoiceId=(int)($input['id'] ?? 0);
+        if ($action===self::RECONCILE) {
+            $row=self::entry($db,$month,$invoiceId);
+            if (!self::readable($db,$month,$invoiceId) || !self::canReconcile($row)) {
+                throw new RuntimeException('Запись о черновике Диадока недоступна.',404);
+            }
+            if (($input['operation'] ?? null)!==$row['operation']) {
+                throw new RuntimeException('Строка изменилась. Откройте основание УПД заново.',409);
+            }
+            return ['next'=>$invoiceId,'operation'=>$row['operation'],'message'=>'Запрошена сверка статуса Диадока.'];
+        }
         $availability=self::availability($month);
         $date=$availability['date'];
         if ($date===null) throw new RuntimeException(self::availabilityText($availability),409);
         $journal=self::journal($db,$month);
-        $invoiceId=(int)($input['id'] ?? 0);
         if ($action===self::NEXT) {
             $batch=UpdClosingBatch::current($db,$month);
             if (PHP_SAPI!=='cli' || ($batch['state'] ?? null)!=='running' || $batch['actor']!==(int)$actor['id']
@@ -102,6 +113,9 @@ final class UpdClosing
         if (in_array($action,[self::RETRY,self::ROLLBACK],true)) {
             if (!self::readable($db,$month,$invoiceId) || !isset($journal[$invoiceId])) throw new RuntimeException('Запись выпуска недоступна.',404);
             $row=$journal[$invoiceId];
+            if ($action===self::ROLLBACK && self::sent($row)) {
+                throw new RuntimeException('Исходящий УПД уже отправлен. Откат пробного выпуска недоступен.',409);
+            }
             if ($action===self::ROLLBACK && ($row['mode']!=='trial' || $row['state']==='rolled_back')) {
                 throw new RuntimeException('Откат доступен для пробного документа.',409);
             }
@@ -124,6 +138,7 @@ final class UpdClosing
         if ($action===self::SAMPLE_ROLLBACK || ($action===self::SAMPLE && $sampleRows)) {
             foreach ($sampleRows as $id=>$row) {
                 if ($action===self::SAMPLE && !self::issuePending($row,'sample')) continue;
+                if ($action===self::SAMPLE_ROLLBACK && self::sent($row)) continue;
                 if (!self::readable($db,$month,$id)) throw new RuntimeException('Один из пробных счетов недоступен.',403);
                 $items[$id]=$row['operation'];
             }
@@ -220,6 +235,7 @@ final class UpdClosing
                     if ($entry['mode']==='sample') $counts['samples']++;
                     else $issued[$entry['sale'] ?? 'invoice:'.$id]=[
                         'state'=>$state,'party'=>$invoice['party_name'],'reason'=>$entry['edo_reason'] ?? null,
+                        'edo_status'=>$entry['edo']['status'] ?? null,
                     ];
                 } elseif ($state==='running' || $state==='queued') $counts['pending']++;
                 else $counts['failed']++;
@@ -239,11 +255,15 @@ final class UpdClosing
             $counts[isset($proof['reason']) ? 'discrepancies' : 'ready']++;
         }
         $counts['issued']=count($issued);
-        $counts['drafts']=$counts['onec_only']=$counts['edo_unknown']=0;
+        $counts['drafts']=$counts['sent']=$counts['signed']=$counts['onec_only']=$counts['edo_unknown']=0;
         $counts['no_exchange']=[];
         foreach ($issued as $document) {
-            if ($document['state']==='saved') $counts['drafts']++;
-            elseif ($document['state']==='onec_only') {
+            if ($document['state']==='saved') {
+                $bucket=match ($document['edo_status']) {
+                    'sent'=>'sent', 'signed'=>'signed', default=>'drafts',
+                };
+                $counts[$bucket]++;
+            } elseif ($document['state']==='onec_only') {
                 $counts['onec_only']++;
                 if ($document['reason']===YakovlevClosingDocuments::NO_EXCHANGE) {
                     $counts['no_exchange'][$document['party']]=true;
@@ -288,12 +308,31 @@ final class UpdClosing
     {
         $kind=$job['kind'] ?? 'batch';
         if ($kind!=='sample-rollback') return self::issuePending($row,$kind);
-        return $row['mode']==='sample' && $row['state']!=='rolled_back'
+        return $row['mode']==='sample' && $row['state']!=='rolled_back' && !self::sent($row)
             && ($row['state']!=='error' || ($row['rollback_run'] ?? null)!==$job['key']);
     }
 
+    public static function entry(PDO $db,string $month,int $id): array
+    {
+        return UpdEvidence::fact($db,self::FACT,$month.':'.$id);
+    }
+
+    public static function canReconcile(array $entry): bool
+    {
+        return ($entry['state'] ?? null)==='saved'
+            && isset($entry['draft']['message'],$entry['draft']['entity'],$entry['draft']['date'],$entry['draft']['number'],
+                $entry['case']['boxes'][0]['box'],$entry['case']['boxes'][1]['box'])
+            && is_string($entry['basis']['amount'] ?? null);
+    }
+
+    public static function sent(array $entry): bool
+    {
+        return in_array($entry['edo']['status'] ?? null,['sent','signed'],true);
+    }
+
     public static function run(string $month,int $id,?string $operation,bool $rollback=false,
-        ?YakovlevTestProgress $progress=null,bool $batchStep=false,bool $willRetry=false,?string $rollbackRun=null): array
+        ?YakovlevTestProgress $progress=null,bool $batchStep=false,bool $willRetry=false,?string $rollbackRun=null,
+        bool $reconcile=false): array
     {
         $db=DB::pdo();
         $lock=$db->prepare($batchStep ? 'SELECT GET_LOCK(?,20)' : 'SELECT GET_LOCK(?,0)');
@@ -307,10 +346,11 @@ final class UpdClosing
         try {
             $actor=Auth::user();
             if (!UpdAmountDecision::canDecide() || !$actor) throw new RuntimeException('Нет доступа к выпуску УПД.',403);
-            $key=$month.':'.$id;
-            $old=UpdEvidence::fact($db,self::FACT,$key);
+            $old=self::entry($db,$month,$id);
             $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? null;
             if (!$invoice || !$old || ($operation!==null && $operation!==$old['operation'])) throw new RuntimeException('Запись выпуска изменилась.',409);
+            if ($reconcile) return self::reconcileDiadoc($db,$old,(int)$actor['id'],$progress);
+            if (self::sent($old)) return ['message'=>'Исходящий УПД уже отправлен.'];
             if (($rollback && ($old['mode']!==($rollbackRun===null ? 'trial' : 'sample') || $old['state']==='rolled_back'))
                 || (!$rollback && in_array($old['state'],['saved','onec_only','rolled_back'],true))) {
                 return ['message'=>'Строка уже обработана.'];
@@ -368,6 +408,31 @@ final class UpdClosing
         }
     }
 
+    private static function reconcileDiadoc(PDO $db,array $entry,int $actor,?YakovlevTestProgress $progress): array
+    {
+        if (!self::canReconcile($entry)) throw new RuntimeException('Запись о черновике Диадока изменилась.',409);
+        [$seller,$buyer]=$entry['case']['boxes'];
+        try {
+            $edo=YakovlevDiadocApi::closing($entry['month'],static fn(YakovlevDiadocApi $api): array=>
+                $api->closingDocumentStatus($seller,$buyer,$entry['draft'],$entry['basis']['amount']),$progress);
+            if (self::sent($entry) && $edo['status']==='draft') {
+                throw new RuntimeException('Диадок больше не подтверждает ранее найденный исходящий УПД. Требуется сверка.',409);
+            }
+        } catch (RuntimeException $error) {
+            if ($error instanceof \PDOException) throw $error;
+            return ['message'=>self::error($error),'failed'=>true];
+        }
+
+        if (($entry['edo'] ?? null)!==$edo) {
+            self::write($db,array_replace($entry,['edo'=>$edo,'last_actor'=>$actor]),$entry);
+        }
+        return ['message'=>match ($edo['status']) {
+            'signed'=>'УПД подписан контрагентом.',
+            'sent'=>'УПД отправлен.',
+            default=>'В Диадоке сохранён черновик.',
+        }];
+    }
+
     private static function temporary(\Throwable $error): bool
     {
         if ($error instanceof YakovlevOnecHttpError || $error instanceof YakovlevDiadocHttpError) {
@@ -404,7 +469,7 @@ final class UpdClosing
             $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
                 ON DUPLICATE KEY UPDATE fact_json=?,operative=1')->execute([self::FACT,$key,$json,$json]);
             $summary=static fn(array $row): array=>array_intersect_key($row,array_flip(['month','invoice_id','actor','last_actor','mode',
-                'state','sale','upd','operation','stage','number','error','draft','edo_reason','rollback_started']));
+                'state','sale','upd','operation','stage','number','error','draft','edo','edo_reason','rollback_started']));
             Audit::record('upd.closing','invoice',$intent['invoice_id'],$prior ? $summary($prior) : null,$summary($intent));
         });
     }

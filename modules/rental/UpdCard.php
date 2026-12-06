@@ -14,6 +14,7 @@ final class UpdCard
     private const DRAFT_ACTION='Подготовить УПД за месяц';
     private const REVIEW_DRAFT_ACTION='Подготовить УПД по счетам без расхождений';
     private const ERROR_NOTICE='rental_upd_error';
+    private const DIADOC_NOTICE='rental_upd_diadoc_result';
     private const FILTERS=['all'=>'Все','review'=>'Нет расхождений','figures'=>'Расхождения','excluded'=>'Исключены'];
 
     public static function page(): string
@@ -98,6 +99,9 @@ final class UpdCard
         $action=$input['action'];
         unset($input['action'],$input['flag']);
         $json=($_SERVER['HTTP_X_UPD_CLOSING'] ?? '')==='1';
+        $reconcile=$action===UpdClosing::RECONCILE;
+        $redirect=$reconcile ? self::route($month,(int)($input['id'] ?? 0),$filter)
+            : self::route($month,filter:$filter).'&view=prepare';
         if (in_array($action,UpdClosing::BACKGROUND,true)) ignore_user_abort(true);
         $execute=static function(?YakovlevTestProgress $progress=null) use($action,$input,$month): array {
             $result=Service::command($action,$input);
@@ -106,7 +110,7 @@ final class UpdCard
             $result['processed']=isset($result['next']);
             if ($result['processed']) {
                 $result=array_replace($result,UpdClosing::run($month,$result['next'],$result['operation'],$action===UpdClosing::ROLLBACK,
-                    $progress));
+                    $progress,reconcile:$action===UpdClosing::RECONCILE));
             }
             return ['message'=>$result['message'],'processed'=>$result['processed'],'failed'=>!empty($result['failed'])];
         };
@@ -122,10 +126,11 @@ final class UpdCard
             if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
             if ($json) Http::json(['message'=>$error->getMessage()],$error->getCode());
             $_SESSION[self::ERROR_NOTICE]=$error->getMessage();
-            Http::redirect(self::route($month,filter:$filter).'&view=prepare');
+            Http::redirect($redirect);
         }
         if ($json) Http::json($result);
-        Http::redirect(self::route($month,filter:$filter).'&view=prepare');
+        if ($reconcile) $_SESSION[self::DIADOC_NOTICE]=['invoice'=>(int)$input['id'],'result'=>$result];
+        Http::redirect($redirect);
     }
 
     private static function errorNotice(): string
@@ -530,12 +535,12 @@ final class UpdCard
         $state=$entry['state'];
         $cell=$resetStatus===null ? self::closingLabel($entry)
             : '<span class="registry-ui-status">'.View::e($resetStatus).'</span>';
-        if ($state==='saved') $cell.='<div class="registry-ui-reason"><a href="https://diadoc.kontur.ru/'
+        if ($state==='saved' && !UpdClosing::sent($entry)) $cell.='<div class="registry-ui-reason"><a href="https://diadoc.kontur.ru/'
             .\Modules\Integrations\YakovlevDiadocApi::SELLER_BOX.'/Folder/Drafts" target="_blank" rel="noopener">Открыть черновики</a></div>';
         if ($canOperate && in_array($state,['error','running','queued'],true) && empty($entry['rollback_started'])) {
             $cell.=self::closingForm($month,$filter,UpdClosing::RETRY,'Проверить и продолжить',$entry);
         }
-        if ($canOperate && $entry['mode']==='trial' && $state!=='rolled_back') {
+        if ($canOperate && $entry['mode']==='trial' && $state!=='rolled_back' && !UpdClosing::sent($entry)) {
             $cell.=self::closingForm($month,$filter,UpdClosing::ROLLBACK,'Откатить пробный',$entry);
         }
         return $cell;
@@ -549,7 +554,12 @@ final class UpdCard
         $document=isset($entry['number']) ? 'УПД № '.InvoiceDocument::number($entry['number'])
             .(isset($entry['date']) ? ' от '.Documents::dateText($entry['date']) : '') : 'УПД';
         $status=match ($state) {
-            'saved'=>'Черновик в Диадоке · '.$document,
+            'saved'=>match ($entry['edo']['status'] ?? null) {
+                'signed'=>'Подписан контрагентом · '.$document,
+                'sent'=>'Отправлен в Диадоке · '.$document,
+                'draft'=>'Черновик в Диадоке · '.$document,
+                default=>'Сохранён как черновик · '.$document,
+            },
             'onec_only'=>$document.' создан в 1С',
             'queued'=>'В очереди',
             'running'=>'Выполняется · '.($stage==='preflight' ? 'Проверка перед выпуском' : $stage),
@@ -574,7 +584,7 @@ final class UpdCard
     private static function closingVersion(array $entry,?string $resetStatus=null): string
     {
         $visible=array_intersect_key($entry,array_flip(
-            ['mode','state','stage','date','number','error','operation','edo_reason','rollback_started']));
+            ['mode','state','stage','date','number','error','operation','edo','edo_reason','rollback_started']));
         if ($resetStatus!==null) $visible['reset_status']=$resetStatus;
         return hash('sha256',Importer::json($visible));
     }
@@ -635,8 +645,9 @@ final class UpdCard
         };
         $confirmation=$prompt===null ? '' : ' data-confirm="'.View::e($prompt).'" data-confirm-title="'.View::e($label)
             .'" data-confirm-label="'.View::e($label).'"'.(in_array($action,[UpdClosing::ROLLBACK,UpdClosing::SAMPLE_ROLLBACK],true) ? '' : ' data-confirm-tone="success"');
-        $form='<form'.$id.' method="post" action="'.self::ROUTE.'" data-upd-closing-action="'.View::e($action)
-            .'" class="inline-actions"'.(in_array($entry['mode'] ?? null,['batch','sample'],true) ? ' data-upd-batch-row' : '')
+        $form='<form'.$id.' method="post" action="'.self::ROUTE.'"'
+            .($action!==UpdClosing::RECONCILE ? ' data-upd-closing-action="'.View::e($action).'"' : '')
+            .' class="inline-actions"'.(in_array($entry['mode'] ?? null,['batch','sample'],true) ? ' data-upd-batch-row' : '')
             .($hidden ? ' hidden' : '').$confirmation;
         if ($action===UpdClosing::BATCH) $form.=' data-upd-batch-start="'.View::e(self::batchLabel($filter))
             .'" data-upd-batch-resume="'.View::e(self::batchLabel($filter,true)).'"';
@@ -687,7 +698,13 @@ final class UpdCard
         $source=$row['original']['record'] ?? [];
         $contract=RentalUI::pairs([['Арендатор',$invoice['party_name']],['Месяц начислений',MonthlyRentReconciliationPage::monthLabel($month)]])
             .'<div class="demo-row">'.self::contract($invoice).self::service($row,$month).'</div>';
-        $body=RentalUI::reviewSection('Договор',$contract);
+        $body=self::errorNotice();
+        if (($_SESSION[self::DIADOC_NOTICE]['invoice'] ?? null)===$id) {
+            $notice=$_SESSION[self::DIADOC_NOTICE]['result'];
+            unset($_SESSION[self::DIADOC_NOTICE]);
+            $body.=RentalUI::alert($notice['message'],tone:$notice['failed'] ? 'error' : 'success');
+        }
+        $body.=RentalUI::reviewSection('Договор',$contract);
         $sums=[['Расчёт ERP',self::moneyText($check['calculated'])],
             ['Выставлено в 1С',self::moneyText($check['billed'])],
             ['Получено в 1С',self::moneyText($check['received'])],
@@ -733,6 +750,14 @@ final class UpdCard
         $body.=self::paymentPurpose($db,$invoice,$check,$row,$month,$filter);
         $body.=RentalUI::reviewSection('Данные УПД',RentalUI::pairs($fields),!empty($row['person_no_upd'])
             ? UpdRegister::PERSON_NOTICE : $row['status']);
+        if (UpdAmountDecision::canDecide()) {
+            $entry=UpdClosing::entry($db,$month,$id);
+            if (UpdClosing::canReconcile($entry)) {
+                $body.=RentalUI::reviewSection('Диадок',self::closingLabel($entry)
+                    .'<div class="demo-row">'.self::closingForm($month,$filter,UpdClosing::RECONCILE,
+                        'Сверить статус Диадока',$entry).'</div>');
+            }
+        }
         $lines=[];
         foreach ($row['lines'] ?? $row['original']['lines'] ?? [] as $line) $lines[]=[
             View::e($line['description']),self::money($line['net'] ?? null),self::money($line['tax'] ?? null),
