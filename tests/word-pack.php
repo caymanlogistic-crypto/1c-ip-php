@@ -99,7 +99,7 @@ function checkOfficeAct(string $text,string $unit): void {
         'Office deed identifies the object and points to its plan');
     ok(str_contains($text,'следующее имущество:')&&str_contains($text,'Стоимость за единицу (руб.)'),
         'Office deed has the agreed inventory table');
-    ok(!str_contains($text,'показания')&&!str_contains($text,'брелок'),
+    ok(!preg_match('/сч[её]тчик|показани[яй]\s+прибор/u',$text)&&!str_contains($text,'брелок'),
         'Office deed omits meter readings and parking accessories');
 }
 function stageGeneratedWord(PDO $db,array $contract,array $pack,array &$created,bool $zip): array {
@@ -272,13 +272,19 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
 
 function assertDraftDownload(PDO $db): void
 {
-    $id=fixture('Машиноместо',partyType:'entrepreneur',documentDate:'2026-11-18',draft:true);
+    $id=fixture('Офис',partyType:'entrepreneur',documentDate:'2026-11-18',draft:true);
     ok(Controller::completionTarget('contract.create',['intent'=>'draft'],['id'=>$id])===null,
         'New draft save keeps the created card open instead of completing in the registry');
     $contract=Service::get($db,'contracts',$id);
     $object=(int)ContractDraft::input($contract)['objects'][0];
-    $db->prepare("UPDATE rental_objects SET floor='2' WHERE id=?")->execute([$object]);
-    $db->prepare('UPDATE parties SET postal_same_as_legal=1 WHERE id=?')->execute([$contract['party_id']]);
+    $db->prepare("UPDATE rental_objects SET name='115Н/12',floor='12' WHERE id=?")->execute([$object]);
+    DirectoryDetails::store($db,'rental_objects',$object,['building_room_number'=>'115']);
+    $cadastre=(int)Service::get($db,'rental_objects',$object)['cadastre_id'];
+    DirectoryDetails::store($db,'cadastre',$cadastre,[
+        'ownership_record'=>'77-77-01/001/2026-1','ownership_date'=>'2026-01-15',
+    ]);
+    $db->prepare("UPDATE parties SET postal_same_as_legal=1,email='draft-office@example.test' WHERE id=?")
+        ->execute([$contract['party_id']]);
     $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
         VALUES(?,'Учебный банк','40702810000000000001','044525001','30101810000000000001',1,'{}')")
         ->execute([$contract['party_id']]);
@@ -307,10 +313,12 @@ function assertDraftDownload(PDO $db): void
         $zip=new ZipArchive();
         ok($zip->open($archive)===true,'Saved draft route returns a valid ZIP');
         try {
-            ok($zip->numFiles===2&&str_starts_with($zip->getNameIndex(0),'Проект · Договор аренды'),
-                'Parking draft includes a marked lease and a separate act');
-            ok(str_starts_with($zip->getNameIndex(1),'Проект · Акт приёма-передачи'),
-                'The act is a project and stays a separate document');
+            ok($zip->numFiles===3&&str_starts_with($zip->getNameIndex(0),'Проект · Договор аренды'),
+                'Office draft includes a marked lease, a separate act and a plan');
+            ok(str_starts_with($zip->getNameIndex(1),'Проект · Акт приёма-передачи помещений 115Н∕12'),
+                'The act filename keeps both parts of the office number');
+            ok(str_starts_with($zip->getNameIndex(2),'Приложение № 1 · поэтажный план 115Н∕12'),
+                'The flat ZIP entry for the plan keeps both parts of the office number');
         } finally {
             $zip->close();
         }
@@ -321,6 +329,62 @@ function assertDraftDownload(PDO $db): void
     ok($tableCounts()===$before,'Draft download writes no terms, occupancy, files, evidence, invoices, approvals or delivery intents');
     ok(Service::get($db,'contracts',$id)===$contract&&ContractDraft::deletable($db,$contract),
         'Draft is untouched and deletable after the download');
+}
+
+function assertParkingIndexationWord(PDO $db): void
+{
+    $db->exec('SAVEPOINT parking_indexation_word');
+    $db->exec('UPDATE organization SET vat=22 WHERE id=1');
+    $contractId=fixture('Машиноместо',rates:['10500.00'],documentDate:'2026-11-18');
+    $db->prepare("UPDATE contracts SET status='active',signed=1 WHERE id=?")->execute([$contractId]);
+    $base=Service::get($db,'contracts',$contractId);
+    $query=$db->prepare('SELECT object_id FROM contract_objects WHERE contract_id=?');
+    $query->execute([$contractId]);
+    $object=(int)$query->fetchColumn();
+    actor('manager');
+    $created=command('document.create',[
+        'contract_id'=>$contractId,'base_version'=>$base['version'],'number'=>'TEST-INDEXATION','kind'=>'renewal',
+        'intent'=>'draft','object_scope'=>'same','indexation'=>'1','index_percent'=>'10',
+        'document_date'=>'2026-12-06','effective_date'=>'2027-01-01','start_date'=>'2027-01-01',
+        'end_date'=>$base['end_date'],'objects'=>[$object],
+        'term_start'=>[$object=>'2027-01-01'],'term_end'=>[$object=>$base['end_date']],
+        'term_amount'=>[$object=>'11550.00'],'amount'=>'11550.00',
+    ]);
+    $id=(int)$created['id'];
+    $draft=Service::get($db,'rental_documents',$id);
+    $file=tempnam(sys_get_temp_dir(),'test-parking-indexation-');
+    try {
+        file_put_contents($file,Documents::draftAddendum($id,(int)$draft['version'],true));
+        $zip=new ZipArchive();
+        ok($zip->open($file)===true,'Parking indexation preview is a DOCX');
+        try {
+            $document=new DOMDocument();
+            ok($document->loadXML($zip->getFromName('word/document.xml')),'Parking indexation has valid Word XML');
+            $text=preg_replace('/[\p{Z}\s]+/u',' ',$document->textContent);
+        } finally {
+            $zip->close();
+        }
+        ok(str_contains($text,'TEST-INDEXATION') && str_contains($text,'«01» января 2027 года')
+            && str_contains($text,'машино-место № '.$object),'Nail template fills dates, number and parking place');
+        ok(str_contains($text,'9 467 (') && str_contains($text,'руб. 21 коп.')
+            && str_contains($text,'НДС по ставке 22% в размере 2 082,79 руб. (п. 3 ст. 164 НК РФ)'),
+            'Stored gross amount splits into exact rent and VAT');
+        ok(str_contains($text,'не позднее 25-го') && str_contains($text,'5 (Пяти) банковских дней'),
+            'Nail template preserves the wording of both payment deadlines');
+        ok(!str_contains($text,'{{') && Service::get($db,'rental_documents',$id)===$draft
+            && Service::get($db,'contracts',$contractId)===$base,'Preview fills the slots and leaves both records untouched');
+        $db->exec('UPDATE organization SET vat=5 WHERE id=1');
+        $text=implode(' ',array_column(Documents::draftAddendum($id,(int)$draft['version']),'text'));
+        ok(str_contains($text,'НДС по ставке 5% в размере 550,00 руб. (п. 8 ст. 164 НК РФ)'),
+            'The original 5% rate keeps its statutory reference');
+        $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative)
+            VALUES('rental_payment_terms',?,'{}',1)")->execute([$contractId.':exception']);
+        $text=implode(' ',array_column(Documents::draftAddendum($id,(int)$draft['version']),'text'));
+        ok(!str_contains($text,'без выставления счета'),'An unresolved invoice exception keeps the general addendum template');
+    } finally {
+        unlink($file);
+        $db->exec('ROLLBACK TO SAVEPOINT parking_indexation_word');
+    }
 }
 
 $created=[];$db->beginTransaction();
@@ -336,6 +400,7 @@ try{
         return;
     }
     assertDraftDownload($db);
+    assertParkingIndexationWord($db);
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
         &&WordGenerationData::floorWords('2')==='втором'&&WordGenerationData::floorWords('')==='','Floor numerals include the levels below ground');
     foreach(['Офис','Машиноместо'] as $type){
@@ -351,6 +416,7 @@ try{
         $pack=WordPack::produce($db,'contract',$id,(int)$c['version'],$selection,$input,$hashes,$key,$created);
         ok(array_column($pack['files'],'kind')===($type==='Офис'?['office','handover','office-plan']:['parking','parking-handover']),'Lease, object act, and applicable plan');
         $deed=wordText($db,$pack['files'][1]);
+        ok(!preg_match('/сч[её]тчик|показани[яй]\s+прибор/u',$deed),'Office and parking acts omit meter readings');
         ok(str_contains($deed,'именуемое далее по тексту «Арендатор», в лице Генерального директора'),'Manual mode retains the corporate preamble');
         if ($type==='Офис') {
             $unit=$plan['terms'][0]['name'];
