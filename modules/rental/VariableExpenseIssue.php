@@ -37,7 +37,7 @@ final class VariableExpenseIssue
             $groups=array_intersect_key($groups,[$trialContract=>true]);
         }
         $ready=array_filter($groups,static fn(array $group,int $id): bool=>$group['ready']
-            && ($group['saved']['basis'] ?? null)===$group['basis'] && !isset($group['saved']['invoice_number'])
+            && VariableExpenses::currentConfirmation($group) && !isset($group['saved']['invoice_number'])
             && bccomp($group['saved']['amount'],'0',2)>0 && (!isset($jobs[$id]) || $jobs[$id]['state']==='rolled_back'),
             ARRAY_FILTER_USE_BOTH);
         if ($mode==='mass') return $ready;
@@ -164,7 +164,7 @@ final class VariableExpenseIssue
             } else {
                 if (!isset($job['data'])) {
                     $group=VariableExpenses::registry($db,VariableExpenses::MONTH)['groups'][$id] ?? [];
-                    if (empty($group['ready']) || $group['basis']!==$job['basis'] || ($group['saved']['basis'] ?? null)!==$job['basis']
+                    if (empty($group['ready']) || $group['basis']!==$job['basis'] || !VariableExpenses::currentConfirmation($group)
                         || $group['saved']['amount']!==$job['amount'] || isset($group['saved']['invoice_number'])) {
                         throw new RuntimeException('Сумму или основание изменили после запуска. Сверьте договор.',409);
                     }

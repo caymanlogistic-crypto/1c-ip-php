@@ -19,6 +19,9 @@ class VariableExpenseInvoice
         if (($billing['basis'] ?? null)!==$job['basis'] || empty($billing['lines'])) {
             throw new RuntimeException('Для договора ещё не сверены услуги и платёжные реквизиты по актуальному расчёту.',409);
         }
+        if (OnecMapping::expenseInvoiceTotal($billing['lines'])!==$job['amount']) {
+            throw new RuntimeException('Сумма по правилам 1С изменилась. Подтвердите её в расчёте счёта.',409);
+        }
         $client=$this->client($job);
         $query=$this->db->prepare('SELECT p.name,p.inn,p.kpp,p.legal_address,c.document_date FROM parties p
             JOIN contracts c ON c.party_id=p.id WHERE c.id=? AND p.id=?');
@@ -157,7 +160,8 @@ class VariableExpenseInvoice
                 : sprintf('за период с %02d.11.2026 по %02d.11.2026',$days[0],end($days));
             $lines[]=['item'=>self::reference('item',$item),'description'=>"$name по договору аренды № $number от "
                 .Documents::dateText($date)." ($room) $period",
-                'quantity'=>$entry['quantity'] ?? null,'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5'];
+                'quantity'=>OnecMapping::expenseQuantity($entry['quantity'] ?? null),
+                'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5'];
             $units[]=$unit;
             $coveredRooms[$room]=true;
         }
