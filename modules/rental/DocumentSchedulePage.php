@@ -33,6 +33,7 @@ final class DocumentSchedulePage
         if (!is_string($type) || !isset(self::ENTRIES[$type]) || $type === 'upd') {
             throw new RuntimeException('Выпуск не найден.',404);
         }
+        if ($type === 'variable-1') return VariableExpensesPage::page($month);
         return self::detail($month,$type);
     }
 
@@ -55,6 +56,9 @@ final class DocumentSchedulePage
                 $status = '<div role="status" data-upd-schedule-status="'.View::e(self::route($period).'&upd_status=1').'"'
                     .' data-upd-schedule-watch="'.($summary['watch'] ? '1' : '0').'">'.$summary['html'].'</div>';
                 $action = '<a class="btn btn-primary" href="'.View::e(UpdCard::route($period)).'">Сверить УПД</a>';
+            } elseif ($type === 'variable-1' && $period === VariableExpenses::MONTH) {
+                $status = VariableExpensesPage::scheduleStatus(VariableExpenses::registry(DB::pdo(),$period)['summary']);
+                $action = '<a class="btn btn-primary" href="'.View::e(VariableExpensesPage::route($period)).'">Сверить расходы</a>';
             } else {
                 $status = $reviewDate === '—' || $issueDate === '—' ? 'Уточнить рабочий календарь' : 'Расчёт не выполнен';
                 $action = '<button class="btn btn-secondary" type="button" disabled aria-label="'

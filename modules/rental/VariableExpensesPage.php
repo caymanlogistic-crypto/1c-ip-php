@@ -1,0 +1,252 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Rental;
+
+use App\{Auth, DB, Http, PagePolicy, View};
+use RuntimeException;
+
+final class VariableExpensesPage
+{
+    private const TITLE = 'Переменные расходы · часть 1';
+    private const TABS = ['all'=>'Все','rented'=>'Компенсируемые','vacant'=>'Некомпенсируемые','check'=>'Нужно проверить'];
+
+    public static function route(string $month,string $flag = 'all'): string
+    {
+        $route = DocumentSchedulePage::route($month,'variable-1');
+        return isset(self::TABS[$flag]) && $flag!=='all' ? $route.'&flag='.$flag : $route;
+    }
+
+    public static function scheduleStatus(array $summary): string
+    {
+        if (!$summary['expected']) return 'Расчёт за этот месяц ещё не настроен.';
+        return '<div>'.self::receiptCount($summary).'</div>'
+            .'<div>Сдавались <strong>'.$summary['rented'].'</strong> · пустовали <strong>'.$summary['vacant'].'</strong></div>'
+            .($summary['check'] ? '<div>Нужно проверить занятость <strong>'.$summary['check'].'</strong></div>' : '')
+            .($summary['pending'] ? '<div>Нужно сверить расходы по договорам <strong>'.$summary['pending'].'</strong></div>' : '')
+            .($summary['approved'] ? '<div>Подтверждено счетов <strong>'.$summary['approved'].'</strong></div>' : '')
+            .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · отправлено в ЭДО <strong>'.$summary['sent'].'</strong></div>' : '');
+    }
+
+    public static function page(string $month): string
+    {
+        $registry = VariableExpenses::registry(DB::pdo(),$month);
+        $flag = $_GET['flag'] ?? 'all';
+        if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
+        if (isset($_GET['contract'])) {
+            $id = (int)$_GET['contract'];
+            if (!isset($registry['groups'][$id])) throw new RuntimeException('Расчёт по договору не найден.',404);
+            return self::contract($month,$flag,$registry['groups'][$id]);
+        }
+
+        $summary = $registry['summary'];
+        $back = '<a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">Вернуться к графику</a>';
+        $label = 'Офисы за '.mb_strtolower(MonthlyRentReconciliationPage::monthLabel($month));
+        $body = View::heading(self::TITLE,$label,actions:$back).RentalUI::notice();
+        if (!$summary['expected']) {
+            $body .= RentalUI::alert('Расчёт за этот месяц ещё не настроен.',
+                'Сверка доступна за ноябрь 2026 года.');
+            return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
+        }
+        $items = [];
+        foreach (self::TABS as $key=>$name) $items[$key] = [$name,$key==='all' ? count($registry['rooms']) : $summary[$key]];
+        $body .= Controller::tabs($items,$flag,context:['month'=>$month,'type'=>'variable-1']);
+        $body .= '<section class="table-card registry-ui-card registry-ui-card--full-width">'
+            .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
+            .'<span>'.self::receiptCount($summary).'</span>'
+            .'<span>Подтверждено к перевыставлению <strong>'.$summary['approved'].'</strong> счетов на <strong>'
+                .Controller::money($summary['approved_total']).'</strong></span>'
+            .'<span>Ещё сверить договоров <strong>'.$summary['pending'].'</strong></span>'
+            .'<span>Не перевыставляем по пустующим офисам <strong>'.Controller::money($summary['vacant_total']).'</strong></span>'
+            .($summary['not_billed'] ? '<span>По решению бухгалтера счёт не нужен по договорам <strong>'.$summary['not_billed'].'</strong></span>' : '')
+            .'</div></div>';
+        $rows = [];
+        $receiptAccess = self::receiptAccess();
+        foreach ($registry['rooms'] as $name=>$room) {
+            if ($flag!=='all' && $room['occupancy']!==$flag) continue;
+            $contract = $room['contract'];
+            $group = $contract ? $registry['groups'][(int)$contract['id']] : null;
+            $rows[] = [
+                '<strong>'.View::e($name).'</strong>'.($room['area']===null ? '' :
+                    '<div class="registry-ui-reason">'.DirectoryUi::area((string)$room['area']).' м²</div>'),
+                $contract ? View::e($contract['tenant']).'<div class="registry-ui-reason">Договор № '.View::e($contract['number']).'</div>' : '—',
+                self::rentedDays($room['days']),
+                self::receipt($room['sources']['pik'],$receiptAccess['pik']),
+                self::receipt($room['sources']['mosvodokanal'],$receiptAccess['mosvodokanal']),
+                self::status($room,$group),
+                $group ? self::detailsLink($month,$flag,(int)$contract['id']) : '',
+            ];
+        }
+        $body .= Controller::table(['Помещение','Арендатор','Дни аренды','ПИК Комфорт','Мосводоканал','Состояние','Действия'],
+            $rows,['text','text','text','text','text','text','text'],
+            columnWidths:['10%','19%','11%','14%','13%','23%','10%'],inferRowLinks:false,horizontalScroll:true);
+        if ($summary['onec']) {
+            $body .= '<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions" role="status">'
+                .'<span>Отмечено бухгалтером · оформлено в 1С <strong>'.$summary['onec'].'</strong></span>'
+                .'<span>Отправлено в ЭДО <strong>'.$summary['sent'].'</strong></span>'
+                .'<span>Нет активного ЭДО <strong>'.$summary['without_edo'].'</strong></span>'
+                .'</div></div>';
+        }
+        $body .= '</section>';
+        foreach ($registry['groups'] as $id=>$group) {
+            if ($group['basis']!=='' || !$group['saved']) continue;
+            $body .= RentalUI::alert('Счёт № '.$group['saved']['invoice_number'].' · '.$group['contract']['tenant'],
+                'После оформления изменились данные по аренде. Откройте расчёт и проверьте, нужно ли исправление.','warning')
+                .self::detailsLink($month,$flag,$id);
+        }
+        return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
+    }
+
+    private static function detailsLink(string $month,string $flag,int $id): string
+    {
+        $url = View::e(self::route($month,$flag).'&contract='.$id);
+        return '<a class="btn btn-secondary" href="'.$url.'" data-rental-open="'.$url.'">Расчёт</a>';
+    }
+
+    private static function receiptCount(array $summary): string
+    {
+        return ($summary['received']===$summary['expected'] ? 'Все квитанции получены' : 'Квитанции получены')
+            .' <strong>'.$summary['received'].' из '.$summary['expected'].'</strong>';
+    }
+
+    private static function rentedDays(array $days): string
+    {
+        if (!$days) return '—';
+        if (count($days)===30) return 'Весь ноябрь';
+        return count($days)===(end($days)-$days[0]+1)
+            ? $days[0].'–'.end($days).' ноября'
+            : implode(', ', $days).' ноября';
+    }
+
+    private static function receiptAccess(): array
+    {
+        $actor = Auth::user();
+        $canRead = $actor && Auth::canFor($actor,'integrations.read');
+        $access = [];
+        foreach (['pik','mosvodokanal'] as $provider) {
+            $access[$provider] = $canRead && (empty($actor['grants_configured'])
+                || PagePolicy::level('connections.'.$provider,$actor)>=1);
+        }
+        return $access;
+    }
+
+    private static function receipt(array $source,bool $canRead): string
+    {
+        $pdf = $source['pdf'];
+        if (!$pdf) return '<span class="registry-ui-error">'.View::e($source['note']).'</span>';
+        $label = $source['amount']===null ? 'Квитанция' : Controller::money($source['amount']);
+        $html = $canRead ? Controller::link('/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider']]),$label)
+            : View::e($label);
+        if ($source['amount']===null) $html .= '<div class="registry-ui-error">'.View::e($source['note']).'</div>';
+        if ($source['adjustment']!==null) $html .= '<div class="registry-ui-reason">Перерасчёт '.Controller::money($source['adjustment']).'</div>';
+        return $html;
+    }
+
+    private static function status(array $room,?array $group): string
+    {
+        if (!$group) return '<span class="'.($room['occupancy']==='check' ? 'registry-ui-error' : 'registry-ui-reason').'">'
+            .View::e($room['reason']).'</span>';
+        $saved = $group['saved'];
+        if (!empty($saved['invoice_number'])) {
+            $html = '<strong class="registry-ui-success">Счёт 1С № '.View::e($saved['invoice_number'])
+                .' от '.View::e(self::dateText($saved['invoice_date'])).'</strong>';
+            $html .= match ($saved['edo'] ?? '') {
+                'sent'=>'<div class="registry-ui-success">Отправлен в Диадоке</div>',
+                'no_exchange'=>'<div class="registry-ui-error">В ЭДО не отправлен. Нет активного обмена с контрагентом.</div>',
+                default=>'<div>Ожидает отправки счёта в Диадоке.</div>',
+            };
+            $html .= '<div class="registry-ui-reason">Отмечено бухгалтером</div>';
+            if (($saved['basis'] ?? null)!==$group['basis']) $html .= '<div class="registry-ui-error">После выставления изменились данные сверки.</div>';
+            return $html;
+        }
+        if (!$group['ready']) return '<span class="registry-ui-error">'
+            .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
+        if (($saved['basis'] ?? null)===$group['basis']) {
+            return bccomp($saved['amount'],'0',2)>0 ? '<strong class="registry-ui-success">Сумма подтверждена. Можно оформить счёт в 1С.</strong>'
+                : 'Счёт по договору не требуется. Отмечено бухгалтером.';
+        }
+        if ($saved) return '<span class="registry-ui-error">Данные изменились. Подтвердите сумму ещё раз.</span>';
+        if ($room['contract']['status']==='reconciling') return 'Проверьте даты аренды и сумму по договору на финальной сверке.';
+        return count($room['days'])<30 ? 'Проверьте сумму за дни аренды.' : 'Проверьте, какие начисления можно включить в счёт.';
+    }
+
+    private static function dateText(string $date): string
+    {
+        return (new \DateTimeImmutable($date))->format('d.m.Y');
+    }
+
+    private static function contract(string $month,string $flag,array $group): string
+    {
+        $contract = $group['contract'];
+        $saved = $group['saved'];
+        $recorded = isset($saved['invoice_number']);
+        $current = ($saved['basis'] ?? null)===$group['basis'];
+        $body = '<p><strong>'.View::e($contract['tenant']).' · договор № '.View::e($contract['number']).'</strong></p>';
+        $rows = [];
+        $receiptAccess = self::receiptAccess();
+        foreach ($group['rooms'] as $room) {
+            $rows[] = [View::e($room['name']),self::rentedDays($room['days']),self::receipt($room['sources']['pik'],$receiptAccess['pik']),
+                self::receipt($room['sources']['mosvodokanal'],$receiptAccess['mosvodokanal'])];
+        }
+        $body .= Controller::table(['Помещение','Дни аренды','ПИК Комфорт','Мосводоканал'],$rows,
+            ['text','text','text','text'],inferRowLinks:false,horizontalScroll:true);
+        if ($recorded) {
+            $body .= RentalUI::pairs([['Сумма счёта',Controller::money($saved['amount'])],
+                ['Счёт в 1С','№ '.$saved['invoice_number'].' от '.self::dateText($saved['invoice_date'])],
+                ['Отметка об отправке',match ($saved['edo'] ?? '') {
+                    'sent'=>'Отправлен в Диадоке · '.$saved['edo_reference'],
+                    'no_exchange'=>'Нет активного обмена с контрагентом',
+                    default=>'Ожидает отправки',
+                }]]);
+            if (!$current) $body .= RentalUI::alert('Данные сверки изменились после выставления.',
+                'Проверьте ранее оформленный счёт в 1С.','warning');
+        } elseif (!$group['ready']) {
+            $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
+                : 'Для расчёта нужны квитанции по всем помещениям этого договора.','По этому договору сумма пока не подтверждается.','warning');
+        } else {
+            $body .= '<p>Сверьте с договором, какие услуги, площадь и дни аренды входят в счёт. В таблице показаны начисления поставщиков за весь месяц. '
+                .'Проверьте перерасчёт отдельно. Укажите итог для счёта с учётом НДС, если он применяется.</p>';
+        }
+
+        $actions = '';
+        $actor = Auth::user();
+        if ($actor && (empty($actor['grants_configured']) || PagePolicy::level('rental.invoice-list',$actor)>=2)) {
+            if (!$recorded && $group['ready']) {
+                $body .= self::form('variable-review',VariableExpenses::REVIEW,$group,$month,$flag,
+                    Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$current ? $saved['amount'] : ''));
+                $actions .= self::submit('variable-review',$current ? 'Обновить сумму' : 'Подтвердить сумму');
+            }
+            if (($recorded || ($current && bccomp($saved['amount'],'0',2)>0)) && ($saved['edo'] ?? '')!=='sent') {
+                $fields = '';
+                if (!$recorded) {
+                    $body .= '<p>Подтверждено '.Controller::money($saved['amount']).'. Создайте счёт в 1С и укажите номер и дату. '
+                        .'Клиенту через Диадок нужен только счёт.</p>';
+                    $fields = '<div class="registry-ui-modal-grid">'.Controller::input('invoice_number','Номер счёта 1С')
+                        .Controller::input('invoice_date','Дата счёта 1С','','date').'</div>';
+                }
+                $fields .= DirectoryUi::select('edo','Отправка счёта',[
+                    ''=>'Ожидает отправки','sent'=>'Отправлен в Диадоке','no_exchange'=>'Нет активного обмена',
+                ],$saved['edo'] ?? '').Controller::input('edo_reference','Номер отправки в Диадоке, если отправлен',$saved['edo_reference'] ?? '',required:false);
+                $body .= self::form('variable-record',VariableExpenses::RECORD,$group,$month,$flag,$fields);
+                $actions .= self::submit('variable-record',$recorded ? 'Сохранить отметку об ЭДО' : 'Записать номер счёта');
+            }
+        }
+        return RentalUI::reviewModal('Расчёт счёта',$body,$actions,DocumentSchedulePage::MENU_KEY,
+            closeLabel:'Закрыть',returnUrl:self::route($month,$flag));
+    }
+
+    private static function form(string $id,string $action,array $group,string $month,string $flag,string $fields): string
+    {
+        $html = '<form id="'.$id.'" method="post" action="/rental/action" class="registry-ui-modal-grid">';
+        foreach (['_csrf'=>Http::csrf(),'command_key'=>bin2hex(random_bytes(16)),'action'=>$action,
+            'id'=>$group['contract']['id'],'version'=>$group['saved']['version'] ?? 0,'basis'=>$group['basis'],'month'=>$month,'flag'=>$flag] as $key=>$value) {
+            $html .= '<input type="hidden" name="'.$key.'" value="'.View::e($value).'">';
+        }
+        return $html.$fields.'</form>';
+    }
+
+    private static function submit(string $form,string $label): string
+    {
+        return '<button class="btn btn-success-solid" type="submit" form="'.$form.'">'.View::e($label).'</button>';
+    }
+}

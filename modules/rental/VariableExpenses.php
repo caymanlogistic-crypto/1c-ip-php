@@ -1,0 +1,301 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Rental;
+
+use App\ContractOccupancy;
+use DateTimeImmutable;
+use Modules\Integrations\Config;
+use PDO;
+use RuntimeException;
+
+final class VariableExpenses
+{
+    public const MONTH = '2026-11';
+    public const REVIEW = 'invoice.variable-expenses-review';
+    public const RECORD = 'invoice.variable-expenses-record';
+    public const ACTIONS = [self::REVIEW,self::RECORD];
+    private const NS = 'rental_variable_expenses_part_one';
+    // СогласованиеFINAL.xlsx, «Коэффициент переменных расходов», строки 89–111.
+    // Последний столбец связывает ноябрь с квитанцией, в PDF которой проверен расчётный период.
+    private const OFFICES = [
+        ['3Н/5', '77:07:0013001:4645', '100505600033', '90271853', '320abec3-0c04-489a-b780-8162e4cba93a'],
+        ['15Н/5', '77:07:0013001:4657', '100505600155', '90271866', 'de8bb5b1-010b-4ee2-bdaf-ddd840a0382b'],
+        ['06Н/6', '77:07:0013001:4619', '100505600164', '90271990', '128f0a9b-ccde-4cab-a7b8-d33e4dfcea0f'],
+        ['42Н/7', '77:07:0013001:4684', '140505600423', '90271892', '6f509a90-54b2-4fd0-a289-813d74d11331'],
+        ['43Н/7', '77:07:0013001:4685', '140505600434', '90271893', 'ba2b7a38-80cd-4e2d-89ea-a50bd5597acf'],
+        ['112Н/12', '77:07:0013001:4754', '140505601125', '90272004', 'e4ace0a3-2164-4390-9f44-db03f5b3d705'],
+        ['115Н/12', '77:07:0013001:4757', '100505601153', '90272007', '1273b96f-43c7-40f3-af84-7b964ff34429'],
+        ['122Н/13', '77:07:0013001:4764', '140505601225', '90272014', '60a95cb4-59f2-4c95-a9df-9b135894ebdf'],
+        ['136Н/14', '77:07:0013001:4778', '140505601363', '90272027', '2f7bbfd0-0d68-46fc-9345-ad5901771db3'],
+        ['137Н/14', '77:07:0013001:4779', '140505601373', '90272028', 'db85f8ea-a567-4f88-afdd-971ac2fbd431'],
+        ['166Н/16', '77:07:0013001:4808', '140505601665', '90272057', 'd64fce07-3e7d-4c56-9aff-63f7c58208d6'],
+        ['180Н/16', '77:07:0013001:4822', '1405056018056', '90272071', '821b7d96-9700-4cd6-b837-7dfd90f0d0c7'],
+        ['182Н/17', '77:07:0013001:4824', '140505601825', '90272073', '5e9f6df7-e449-44d9-b39f-3fef7c159588'],
+        ['194Н/17', '77:07:0013001:4836', '100505601943', '90272085', 'c22b25a1-b24c-4c14-a62b-f25540ac80da'],
+        ['245Н/21', '77:07:0013001:4965', '140505602455', '90272119', '4037d505-979e-41fa-be79-d46e0b9ca034'],
+        ['257Н/22', '77:07:0013001:4977', '100505602573', '90272131', '83cc6547-2409-43d5-840b-5b16ce2e33c8'],
+        ['264Н/22', '77:07:0013001:4984', '140505602643', '90272138', '573a6e54-bea9-4a70-afd0-ff3864f75426'],
+        ['24Н/24', '77:07:0013001:4637', '140505601245', '90271984', 'f1dd6420-7b58-48d2-afa0-4faaafa56545'],
+        ['290Н/24', '77:07:0013001:5010', '100505602903', '90272163', '5975514d-7e34-44f1-a8eb-e4847abd8939'],
+        ['300Н/24', '77:07:0013001:5020', '140505603004', '90272171', 'b374552a-70fc-4115-99cc-41b73c155cd0'],
+        ['26Н/26', '77:07:0013001:4639', '140505601265', '90271985', '1049e0de-2e93-40a9-81fc-26cd0eda64b7'],
+        ['331Н/27', '77:07:0013001:4888', '100505603314', '90272201', '79f1c785-5ab2-4e82-b3b9-e866781f4285'],
+        ['344Н/27', '77:07:0013001:4901', '140505603445', '90272214', 'f2b7a780-f1d3-452d-89eb-ed6fdee70700'],
+    ];
+
+    public static function registry(PDO $db,string $month): array
+    {
+        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'pending'=>0,'not_billed'=>0,
+            'approved_total'=>'0.00','vacant_total'=>'0.00','onec'=>0,'sent'=>0,'without_edo'=>0];
+        $rooms = $groups = [];
+        if ($month !== self::MONTH) return compact('summary','rooms','groups');
+
+        $objects = $db->query("SELECT o.id,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
+            WHERE c.number IN (".implode(',',array_map($db->quote(...),array_column(self::OFFICES,1))).') ORDER BY o.id')->fetchAll();
+        $objectsByCadastre = [];
+        foreach ($objects as $object) $objectsByCadastre[$object['number']][] = $object;
+        $first = $month.'-01';
+        $last = (new DateTimeImmutable($first))->format('Y-m-t');
+        $leases = self::leases($db,array_column($objects,'id'),$first,$last);
+        $receipts = self::receipts($db);
+        foreach (self::OFFICES as [$name,$cadastre,$pik,$water,$waterDocument]) {
+            $matches = $objectsByCadastre[$cadastre] ?? [];
+            $object = count($matches)===1 ? $matches[0] : null;
+            $sources = [
+                'pik'=>self::receipt('pik',$receipts['pik'][$pik] ?? []),
+                'mosvodokanal'=>self::receipt('mosvodokanal',$receipts['mosvodokanal'][$water] ?? [],$waterDocument),
+            ];
+            $periods = $object ? ($leases[$object['id']] ?? []) : [];
+            $room = self::room($name,$object,$sources,$periods,$first,$last);
+            $rooms[$name] = $room;
+            $summary['expected'] += count($sources);
+            $summary['received'] += count(array_filter($sources,static fn(array $source): bool => $source['received']));
+            $summary[$room['occupancy']]++;
+            if ($room['occupancy']==='vacant' && $room['total']!==null) {
+                $summary['vacant_total'] = bcadd($summary['vacant_total'],$room['total'],2);
+            }
+            if ($room['contract']) {
+                $id = (int)$room['contract']['id'];
+                $groups[$id]['contract'] = $room['contract'];
+                $groups[$id]['rooms'][$name] = $room;
+            }
+        }
+
+        // If a room has several possible contracts, it also blocks the associated invoice groups.
+        foreach ($rooms as $room) {
+            if ($room['occupancy']!=='check') continue;
+            foreach ($room['contract_ids'] as $id) {
+                if (isset($groups[$id])) $groups[$id]['conflicts'][] = $room['name'];
+            }
+        }
+
+        $saved = $db->prepare('SELECT source_key,fact_json FROM rental_facts WHERE namespace=? AND operative=1 AND source_key LIKE ?');
+        $saved->execute([self::NS,$month.':%']);
+        $facts = $saved->fetchAll(PDO::FETCH_KEY_PAIR);
+        foreach ($groups as $id=>&$group) {
+            $group += ['conflicts'=>[]];
+            $group['ready'] = !$group['conflicts'] && !in_array(null,array_column($group['rooms'],'total'),true);
+            $group['basis'] = hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
+            $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
+            unset($facts[$month.':'.$id]);
+            self::countGroup($summary,$group);
+        }
+        unset($group);
+        // Keep external results visible even if a subsequent refresh changes the occupancy.
+        foreach ($facts as $key=>$json) {
+            $fact = Importer::decodeExact($json);
+            if (!isset($fact['invoice_number'],$fact['contract'],$fact['rooms'])) continue;
+            $id = (int)substr($key,strlen($month)+1);
+            $groups[$id] = ['contract'=>$fact['contract'],'rooms'=>$fact['rooms'],'conflicts'=>[],
+                'ready'=>false,'basis'=>'','saved'=>$fact];
+            self::countGroup($summary,$groups[$id]);
+        }
+        return compact('summary','rooms','groups');
+    }
+
+    private static function countGroup(array &$summary,array $group): void
+    {
+        $saved = $group['saved'];
+        if (!empty($saved['invoice_number'])) {
+            $summary['onec']++;
+            if (($saved['edo'] ?? '')==='sent') $summary['sent']++;
+            if (($saved['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
+        }
+        if (($saved['basis'] ?? null)!==$group['basis']) {
+            if (empty($saved['invoice_number'])) $summary['pending']++;
+        } elseif (bccomp($saved['amount'],'0',2)>0) {
+            $summary['approved']++;
+            $summary['approved_total'] = bcadd($summary['approved_total'],$saved['amount'],2);
+        } else {
+            $summary['not_billed']++;
+        }
+    }
+
+    private static function receipts(PDO $db): array
+    {
+        $read = $db->query("SELECT d.id,d.provider,d.amount,d.raw_path,d.raw_sha256,x.account_display,f.id pdf_id,f.sha256 pdf_sha
+            FROM external_documents d JOIN external_document_details x ON x.document_id=d.id
+            LEFT JOIN external_files f ON f.id=(SELECT MIN(file.id) FROM external_files file
+                WHERE file.document_id=d.id AND file.mime='application/pdf' AND file.provenance IN ('native','original'))
+            WHERE (d.provider='pik' AND d.document_date='2026-11-01')
+                OR (d.provider='mosvodokanal' AND d.document_date='2026-12-03')");
+        $receipts = [];
+        foreach ($read->fetchAll() as $row) $receipts[$row['provider']][$row['account_display']][] = $row;
+        return $receipts;
+    }
+
+    private static function receipt(string $provider,array $rows,?string $verifiedDocument = null): array
+    {
+        $source = ['provider'=>$provider,'received'=>false,'pdf'=>null,'amount'=>null,'adjustment'=>null,'hash'=>null,
+            'note'=>'Квитанции за ноябрь пока нет.'];
+        if ($verifiedDocument!==null) $rows = array_values(array_filter($rows,static fn(array $row): bool => $row['id']===$verifiedDocument));
+        if (!$rows) return $source;
+        if (count($rows)!==1) return array_replace($source,['note'=>'Найдено несколько квитанций. Уточните, какая действует.']);
+        $row = $rows[0];
+        if (!$row['pdf_id']) return array_replace($source,['note'=>'Есть запись о начислениях, нужен PDF квитанции.']);
+        $source = array_replace($source,['received'=>true,'pdf'=>$row['pdf_id'],'hash'=>$row['raw_sha256'].':'.$row['pdf_sha']]);
+        try {
+            if ($provider==='pik') {
+                $raw = Importer::decodeExact(Config::store()->read($row['raw_path'],$row['raw_sha256']));
+                $record = $raw['fields']['record']['value'] ?? [];
+                $amount = ($record['period'] ?? null)===self::MONTH.'-01' ? UpdEvidence::money((string)($record['charge'] ?? '')) : null;
+                $adjustment = (string)($record['charge_correct'] ?? '');
+                $magnitude = UpdEvidence::money(ltrim($adjustment,'-'));
+                $source['adjustment'] = $magnitude===null || bccomp($magnitude,'0',2)===0 ? null
+                    : (str_starts_with($adjustment,'-') ? '-' : '').$magnitude;
+            } else {
+                // In the archived Mosvodokanal record, amount is the current period charge, including supplier VAT.
+                $amount = UpdEvidence::money($row['amount']);
+            }
+        } catch (RuntimeException|\JsonException) {
+            $amount = null;
+        }
+        return array_replace($source,['amount'=>$amount,'note'=>$amount===null ? 'Проверьте начисление в квитанции.' : 'Квитанция получена.']);
+    }
+
+    private static function leases(PDO $db,array $objectIds,string $first,string $last): array
+    {
+        if (!$objectIds) return [];
+        $slots = implode(',',array_fill(0,count($objectIds),'?'));
+        $physical = ContractOccupancy::contractPredicate('co');
+        $query = $db->prepare("SELECT co.object_id,c.id,c.number,c.party_id,c.status,c.signed,c.version,p.name tenant,
+                GREATEST(COALESCE(t.start_date,c.start_date),COALESCE(t.effective_date,'1000-01-01')) starts,
+                LEAST(COALESCE(t.end_date,c.end_date,'9999-12-31'),COALESCE(t.superseded_on,'9999-12-31'),
+                    COALESCE(c.return_confirmed,'9999-12-31'),
+                    COALESCE(DATE_SUB(JSON_UNQUOTE(JSON_EXTRACT(c.source_json,CONCAT('$.ownerConfirmedPhysicalRelease.\"',co.object_id,'\".effective_on'))),INTERVAL 1 DAY),
+                        '9999-12-31')) ends
+            FROM contract_objects co JOIN contracts c ON c.id=co.contract_id JOIN parties p ON p.id=c.party_id
+            LEFT JOIN contract_terms t ON t.contract_id=c.id AND t.object_id=co.object_id
+            WHERE co.object_id IN ($slots) AND $physical AND c.status IN ('active','reconciling','closed','ended')
+            HAVING (starts IS NULL OR starts<=?) AND ends>=? AND (starts IS NULL OR starts<=ends)
+            ORDER BY co.object_id,starts,c.id,t.id");
+        $query->execute([...$objectIds,$last,$first]);
+        $leases = [];
+        foreach ($query->fetchAll() as $row) $leases[$row['object_id']][] = $row;
+        return $leases;
+    }
+
+    private static function room(string $name,?array $object,array $sources,array $periods,string $first,string $last): array
+    {
+        $area = $object['area'] ?? null;
+        $total = null;
+        if ($sources['pik']['amount']!==null && $sources['mosvodokanal']['amount']!==null) {
+            $total = bcadd($sources['pik']['amount'],$sources['mosvodokanal']['amount'],2);
+        }
+        $occupancy = 'vacant';
+        $reason = 'В ноябре нет действовавшего договора аренды.';
+        $contract = null;
+        $days = [];
+        $contractIds = array_values(array_unique(array_map('intval',array_column($periods,'id'))));
+        if (!$object || $area===null || bccomp((string)$area,'0',4)<=0) {
+            $occupancy = 'check';
+            $reason = 'Проверьте привязку помещения и его площадь в ERP.';
+        } elseif (count($contractIds)>1 || ($periods && in_array(null,array_column($periods,'starts'),true))) {
+            $occupancy = 'check';
+            $reason = 'Уточните, по какому договору и за какие дни выставлять счёт.';
+        } elseif ($periods) {
+            $occupancy = 'rented';
+            $reason = '';
+            $contract = array_intersect_key($periods[0],array_flip(['id','number','tenant','party_id','status','signed','version']));
+            foreach ($periods as $period) {
+                $start = (int)substr(max($first,$period['starts']),-2);
+                $end = (int)substr(min($last,$period['ends']),-2);
+                foreach (range($start,$end) as $day) $days[$day] = $day;
+            }
+            sort($days);
+        }
+        return compact('name','area','sources','total','occupancy','reason','contract','days')+['contract_ids'=>$contractIds];
+    }
+
+    public static function save(PDO $db,array $actor,string $action,array $input): array
+    {
+        $month = UpdRegister::month($input['month'] ?? '');
+        $group = self::registry($db,$month)['groups'][(int)($input['id'] ?? 0)] ?? null;
+        if (!$group || !hash_equals($group['basis'],(string)($input['basis'] ?? ''))) {
+            throw new RuntimeException('Данные сверки изменились. Откройте расчёт заново.',409);
+        }
+        $saved = $group['saved'];
+        if ((int)($input['version'] ?? 0)!==($saved['version'] ?? 0)) {
+            throw new RuntimeException('Решение уже обновили. Откройте расчёт заново.',409);
+        }
+        if ($action===self::REVIEW) {
+            if (!$group['ready'] || isset($saved['invoice_number'])) {
+                throw new RuntimeException('Подтвердить сумму можно после сверки квитанций и до создания счёта в 1С.',409);
+            }
+            $amount = trim((string)($input['amount'] ?? ''));
+            if (preg_match('/^\d{1,3}(?:[ \x{00A0}\x{202F}]\d{3})+(?:[,.]\d{1,2})?$/uD',$amount)) {
+                $amount = preg_replace('/[ \x{00A0}\x{202F}]/u','',$amount);
+            }
+            $amount = Service::money(str_replace(',','.',$amount));
+            $saved = ['basis'=>$group['basis'],'amount'=>$amount,'contract'=>$group['contract'],'rooms'=>$group['rooms'],
+                'reviewed_by'=>(int)$actor['id']];
+            $message = bccomp($amount,'0',2)>0 ? 'Сумма счёта подтверждена.' : 'Счёт по договору не требуется.';
+        } else {
+            if (!isset($saved['invoice_number']) && (!$group['ready'] || ($saved['basis'] ?? null)!==$group['basis']
+                || bccomp($saved['amount'],'0',2)<=0)) {
+                throw new RuntimeException('Сначала подтвердите сумму счёта.',409);
+            }
+            $saved = self::record($db,$actor,$input,$saved,$month);
+            $message = 'Отметка бухгалтера сохранена.';
+        }
+        $saved['version'] = (int)$input['version']+1;
+        $key = $month.':'.$group['contract']['id'];
+        $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+            ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1')->execute([self::NS,$key,Importer::json($saved)]);
+        Service::event($db,$actor,$action,$message,(int)$group['contract']['id'],[
+            'month'=>$month,'amount'=>$saved['amount'],'basis'=>$saved['basis'],'version'=>$saved['version'],
+            'invoice_number'=>$saved['invoice_number'] ?? null,'invoice_date'=>$saved['invoice_date'] ?? null,
+            'edo'=>$saved['edo'] ?? null,'edo_reference'=>$saved['edo_reference'] ?? null,
+        ]);
+        return ['contract_id'=>(int)$group['contract']['id'],'message'=>$message];
+    }
+
+    private static function record(PDO $db,array $actor,array $input,array $saved,string $month): array
+    {
+        if (!isset($saved['invoice_number'])) {
+            $number = trim((string)($input['invoice_number'] ?? ''));
+            $date = Service::date((string)($input['invoice_date'] ?? ''));
+            if ($number==='' || mb_strlen($number)>80 || $date<$month.'-01' || $date>date('Y-m-d')) {
+                throw new RuntimeException('Укажите номер и дату счёта, созданного в 1С.',422);
+            }
+            $query = $db->prepare("SELECT 1 FROM rental_facts WHERE namespace=? AND operative=1
+                AND JSON_UNQUOTE(JSON_EXTRACT(fact_json,'$.invoice_number'))=?
+                AND JSON_UNQUOTE(JSON_EXTRACT(fact_json,'$.invoice_date'))=? LIMIT 1");
+            $query->execute([self::NS,$number,$date]);
+            if ($query->fetchColumn()) throw new RuntimeException('Этот счёт 1С уже указан в реестре переменных расходов.',409);
+            $saved += ['invoice_number'=>$number,'invoice_date'=>$date,'recorded_by'=>(int)$actor['id']];
+        }
+        if (($saved['edo'] ?? '')==='sent') throw new RuntimeException('Отправка этого счёта уже отмечена.',409);
+        $status = (string)($input['edo'] ?? '');
+        if (!in_array($status,['','sent','no_exchange'],true)) throw new RuntimeException('Укажите результат отправки.',422);
+        if ($status==='sent') {
+            $reference = trim((string)($input['edo_reference'] ?? ''));
+            if ($reference==='' || mb_strlen($reference)>200) throw new RuntimeException('Укажите номер или идентификатор отправки из Диадока.',422);
+            $saved['edo_reference'] = $reference;
+        }
+        $saved['edo'] = $status;
+        $saved['edo_recorded_by'] = (int)$actor['id'];
+        return $saved;
+    }
+}

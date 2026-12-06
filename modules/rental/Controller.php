@@ -1182,6 +1182,7 @@ final class Controller {
         $action = (string)($in['action'] ?? '');
         if (str_starts_with($action,'template.')) throw new RuntimeException('Откройте раздел «Шаблоны документов».',404);
         $target = match (true) {
+            in_array($action,VariableExpenses::ACTIONS,true) => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')),
             in_array($action,OnecRequest::ACTIONS,true) => OnecRequest::route((int)($in['id']??0)),
             in_array($action,InitialInvoice::ACTIONS,true) => InitialInvoiceCard::route((int)($in['id']??0)),
             $action===LeasePaymentTerms::SAVE => LeasePaymentTermsCard::route((int)($in['id']??0),(string)($in['month']??'')),
@@ -1233,6 +1234,10 @@ final class Controller {
                 $_SESSION['rental_notice'] = ($result['message'] ?? 'Сохранено.').$maxNotice;
             }
             if(is_string($in['command_key']??null))$_SESSION['rental_top_command']=$in['command_key'];
+            if (in_array($action,VariableExpenses::ACTIONS,true) && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
+                header('X-Rental-Completion-URL: '.$target);
+                exit;
+            }
             if ($completion !== null) {
                 $workspace=FinanceController::workspaceTarget($_SERVER['HTTP_X_RENTAL_WORKSPACE_URL'] ?? null);
                 if (parse_url($workspace,PHP_URL_PATH)===$completion) $completion=$workspace;
