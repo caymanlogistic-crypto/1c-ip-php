@@ -49,8 +49,8 @@ final class VariableExpenses
     {
         $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'not_billed'=>0,
             'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'drafts'=>0,'without_edo'=>0];
-        $rooms = $groups = $compensations = [];
-        if ($month !== self::MONTH) return compact('summary','rooms','groups');
+        $rooms = $groups = $compensations = $accountShares = [];
+        if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
         $billing = YakovlevSandbox::expenseSettings()['billing'] ?? [];
 
         $objects = $db->query("SELECT o.id,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
@@ -87,6 +87,7 @@ final class VariableExpenses
             $summary['received'] += count(array_filter($sources,static fn(array $source): bool => $source['received']));
             $summary[$room['occupancy']]++;
             $compensated = '0.00';
+            $waterCompensated = '0.00';
             $rentedDays = 0;
             foreach ($allocations ?: [$room] as $allocation) {
                 if (!$allocation['contract']) continue;
@@ -95,9 +96,14 @@ final class VariableExpenses
                 $compensation = null;
                 if ($allocation['total']!==null) {
                     // Round the cumulative amount so adjacent contracts do not add or lose a kopeck.
-                    $share = bcdiv(bcmul($allocation['total'],(string)$rentedDays,2),(string)$monthDays,3);
-                    $rounded = bcadd($share,'0.005',2);
+                    $rounded = self::prorated($allocation['total'],$rentedDays,$monthDays);
                     $compensation = bcsub($rounded,$compensated,2);
+                    $waterShare = self::waterShare($sources,$compensation,$compensated,$waterCompensated,$rentedDays,$monthDays);
+                    $waterCompensated = bcadd($waterCompensated,$waterShare,2);
+                    $accountShares[$id][$name] = [
+                        'pik'=>['account'=>$pik,'amount'=>bcsub($compensation,$waterShare,2),'adjustment'=>$sources['pik']['adjustment']],
+                        'mosvodokanal'=>['account'=>$water,'amount'=>$waterShare,'adjustment'=>$sources['mosvodokanal']['adjustment']],
+                    ];
                     $compensated = $rounded;
                 }
                 if ($allocations) $allocation['allocated_total'] = $compensation;
@@ -131,7 +137,13 @@ final class VariableExpenses
                 bcadd($sum,$amount,2),'0.00') : null;
             $group['compensation_total'] = $group['ready'] ? array_reduce($compensations[$id],
                 static fn(string $sum,string $amount): string => bcadd($sum,$amount,2),'0.00') : null;
-            $basis = [$month,$group['rooms'],$group['conflicts']];
+            $basisRooms = $group['rooms'];
+            foreach ($basisRooms as &$basisRoom) {
+                // A newly displayed water correction is informational. A change to the current charge still changes the basis.
+                $basisRoom['sources']['mosvodokanal']['adjustment'] = null;
+            }
+            unset($basisRoom);
+            $basis = [$month,$basisRooms,$group['conflicts']];
             foreach ($group['rooms'] as $room) {
                 if (count($room['days'])===$monthDays) continue;
                 // Ask for fresh approval of partial-month amounts decided before proration.
@@ -166,7 +178,27 @@ final class VariableExpenses
             if (($job['edo'] ?? '')==='draft') $summary['drafts']++;
             if (($job['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
         }
-        return compact('summary','rooms','groups');
+        return compact('summary','rooms','groups','accountShares');
+    }
+
+    private static function prorated(string $amount,int $days,int $monthDays): string
+    {
+        return bcadd(bcdiv(bcmul($amount,(string)$days,2),(string)$monthDays,3),'0.005',2);
+    }
+
+    private static function waterShare(
+        array $sources,string $compensation,string $compensated,string $waterCompensated,int $days,int $monthDays
+    ): string {
+        // Keep the existing contract total and preserve each account's unallocated balance for the next contract.
+        $waterAmount = $sources['mosvodokanal']['amount'];
+        $waterShare = bcsub(self::prorated($waterAmount,$days,$monthDays),$waterCompensated,2);
+        $waterRemaining = bcsub($waterAmount,$waterCompensated,2);
+        $pikRemaining = bcsub($sources['pik']['amount'],bcsub($compensated,$waterCompensated,2),2);
+        $minimum = bcsub($compensation,$pikRemaining,2);
+        if (bccomp($minimum,'0',2)<0) $minimum = '0.00';
+        $maximum = bccomp($compensation,$waterRemaining,2)<0 ? $compensation : $waterRemaining;
+        if (bccomp($waterShare,$minimum,2)<0) return $minimum;
+        return bccomp($waterShare,$maximum,2)>0 ? $maximum : $waterShare;
     }
 
     private static function countGroup(array &$summary,array $group): void
@@ -198,7 +230,8 @@ final class VariableExpenses
 
     private static function receipts(PDO $db): array
     {
-        $read = $db->query("SELECT d.id,d.provider,d.amount,d.raw_path,d.raw_sha256,x.account_display,f.id pdf_id,f.sha256 pdf_sha
+        $read = $db->query("SELECT d.id,d.provider,d.amount,d.raw_path,d.raw_sha256,x.account_display,f.id pdf_id,
+                f.sha256 pdf_sha,f.private_path pdf_path,f.byte_size pdf_size
             FROM external_documents d JOIN external_document_details x ON x.document_id=d.id
             LEFT JOIN external_files f ON f.id=(SELECT MIN(file.id) FROM external_files file
                 WHERE file.document_id=d.id AND file.mime='application/pdf' AND file.provenance IN ('native','original'))
@@ -233,6 +266,17 @@ final class VariableExpenses
             } else {
                 // In the archived Mosvodokanal record, amount is the current period charge, including supplier VAT.
                 $amount = UpdEvidence::money($row['amount']);
+                if ($amount!==null) {
+                    try {
+                        $verified = MosvodokanalReceiptAmounts::archived($row,$amount);
+                    } catch (RuntimeException) {
+                        $verified = null;
+                    }
+                    if ($verified!==null) {
+                        $amount = $verified['amount'];
+                        $source['adjustment'] = $verified['adjustment'];
+                    }
+                }
             }
         } catch (RuntimeException|\JsonException) {
             $amount = null;
