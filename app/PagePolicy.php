@@ -161,6 +161,7 @@ final class PagePolicy {
         if (str_starts_with($action, 'document.') && in_array($action, [
             'document.create',
             'document.edit',
+            \Modules\Rental\ManualAddendum::SAVE,
             'document.apply'
         ], true))return 'rental.contracts-active';
         return 'rental.approvals';

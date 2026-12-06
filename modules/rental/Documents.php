@@ -252,7 +252,7 @@ final class Documents {
                 if (($kind === 'signed-contract' && ($type !== 'contract' || !in_array($r['status'], [
                     'sent',
                     'active'
-                ], true))) || ($kind === 'signed-addendum' && ($type !== 'document' || $r['status'] !== 'sent')) || ($kind === ReturnAct::KIND && $type !== 'contract') || ($kind === 'removed-return-act' && ($type !== 'document' || $r['status'] !== 'signed' || !$r['applied'])))throw new RuntimeException('Вид файла не соответствует документу или этапу.', $kind === ReturnAct::KIND?409:0);
+                ], true))) || ($kind === 'signed-addendum' && ($type !== 'document' || $r['status'] !== 'sent')) || ($kind === ReturnAct::KIND && $type !== 'contract') || ($kind === 'removed-return-act' && ($type !== 'document' || !in_array($r['status'],['signed','applied'],true) || !$r['applied'])))throw new RuntimeException('Вид файла не соответствует документу или этапу.', $kind === ReturnAct::KIND?409:0);
                 if ($kind === 'lawyer-file' && !($r['status'] === 'legal' || ($r['status'] === 'returned' && $r['return_to'] === 'lawyer')))throw new RuntimeException('Работа с файлом не назначена юристу.');
                 if ($kind === ReturnAct::KIND && $r['status'] !== 'reconciling')throw new RuntimeException('Договор не на сверке.', 409);
                 if ($closingAgreement) FinalSettlement::stage($r);

@@ -39,7 +39,7 @@ final class ObjectReadModel
         foreach (Controller::query("SELECT d.contract_id,DATE(a.created_at) at,a.after_json FROM audit_log a JOIN rental_documents d ON d.id=a.entity_id WHERE a.action='document.objects-applied' AND a.entity_type='document' AND d.applied=1 AND d.status='signed'") as $row) {
             $id=$row['contract_id'];unset($row['contract_id']);$this->applied[$id][]=$row;
         }
-        foreach (Controller::query("SELECT d.contract_id,t.object_id,d.number,d.document_date FROM rental_documents d JOIN document_terms t ON t.document_id=d.id WHERE d.status='signed' AND d.applied=1 AND d.effective_date<=? AND (d.document_date IS NULL OR d.document_date<=?) AND t.start_date<=? AND t.end_date>=? ORDER BY d.effective_date DESC,d.id DESC",[$today,$today,$today,$today]) as $row) {
+        foreach (Controller::query("SELECT d.contract_id,t.object_id,d.number,d.document_date FROM rental_documents d JOIN document_terms t ON t.document_id=d.id WHERE ".ManualAddendum::appliedSql('d')." AND d.effective_date<=? AND (d.document_date IS NULL OR d.document_date<=?) AND t.start_date<=? AND t.end_date>=? ORDER BY d.effective_date DESC,d.id DESC",[$today,$today,$today,$today]) as $row) {
             $key=$row['contract_id'].':'.$row['object_id'];unset($row['contract_id'],$row['object_id']);$this->documents[$key]??=$row;
         }
     }

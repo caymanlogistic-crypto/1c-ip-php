@@ -4,7 +4,8 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{AddendumChanges,AddendumController,Documents,Evidence,Importer,Service};
+use Modules\Integrations\Config;
+use Modules\Rental\{AddendumChanges,AddendumController,Documents,Evidence,Importer,ManualAddendum,Service};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || getenv('APP_STAND') || getenv('IPPHP_ALLOW_EXTERNAL')
@@ -66,6 +67,59 @@ try {
     $changes = AddendumChanges::describe($db,$draft,$contract);
     expect(in_array('Срок продлён до 30.11.2027',$changes,true) && in_array('Добавлено: 1.48',$changes,true)
         && str_contains(implode(' ',$changes),'→'),'History describes the term, rate and newly added object.');
+    $db->exec('SAVEPOINT before_manual_entry');
+    $db->exec("INSERT INTO invoices(id,number,contract_id,kind,period,amount,issued,status,source_json)
+        VALUES(999991,'TEST-INVOICE',999991,'Аренда','2026-12',23100,'2026-11-20','active','{}')");
+    $invoice = Service::get($db,'invoices',999991);
+    $manual = [
+        'id'=>$id,'version'=>$draft['version'],'effective_date'=>'2026-12-01',
+        'start_date'=>'2026-12-01','term_start'=>[999991=>'2026-12-01',999992=>'2026-12-01'],
+        'manual_confirmed'=>'1','command_key'=>bin2hex(random_bytes(16)),
+    ]+$raw;
+    $blocked = Service::command(ManualAddendum::SAVE,$manual);
+    $saved = Service::get($db,'rental_documents',$id);
+    expect(ManualAddendum::stage($saved)==='Ручная сверка' && str_contains($blocked['message'],'TEST-INVOICE'),
+        'Issued invoice covering the new effective date puts the addendum on manual review.');
+    expect(Service::get($db,'contracts',999991)===$contract && Service::get($db,'invoices',999991)===$invoice,
+        'Manual review preserves the existing contract and invoice.');
+    try {
+        Service::command('document.submit',['id'=>$id,'version'=>$saved['version'],'command_key'=>bin2hex(random_bytes(16))]);
+        throw new RuntimeException('Manual review entered approval.');
+    } catch (RuntimeException $error) {
+        if ($error->getCode()!==409) throw $error;
+    }
+
+    $db->exec("UPDATE invoices SET status='revoked' WHERE id=999991");
+    $beforeApplyInvoice = Service::get($db,'invoices',999991);
+    $manual['version'] = $saved['version'];
+    $manual['command_key'] = bin2hex(random_bytes(16));
+    $db->exec('SAVEPOINT before_archived_invoice');
+    $receipt = Importer::json(['fields'=>['record'=>[
+        'Ref_Key'=>'fixture-archived-rent','ДоговорКонтрагента_Key'=>'fixture-archive-contract',
+        'Контрагент_Key'=>'fixture-archive-party','СуммаВключаетНДС'=>true,
+        'Услуги'=>[['Содержание'=>'Аренда машино-места 1.47 за декабрь 2026 г.','Сумма'=>'23100.00']],
+    ]]]);
+    $archive = $db->prepare("INSERT INTO external_documents(id,provider,source_id,account_id,document_date,number,title,amount,status,
+        raw_sha256,raw_path,batch_id) VALUES('29800000-0000-0000-0000-000000000001','onec-yakovlev','fixture-archived-rent',
+        'invoices','2026-11-20','TEST-ARCHIVE','Проверочный счёт','23100.00','Проведён',?,?,'fixture')");
+    $archive->execute([hash('sha256',$receipt),Config::store()->put('raw',$receipt)]);
+    $db->exec("INSERT INTO rental_source_bindings(namespace,collection,source_id,entity_type,entity_id,relation_kind,evidence_json,mapping_hash)
+        VALUES('fixture','Catalog_ДоговорыКонтрагентов','fixture-archive-contract','contract',999991,'rental_contract','{}',REPEAT('0',64))");
+    $archived = Service::command(ManualAddendum::SAVE,$manual);
+    expect(str_contains($archived['message'],'TEST-ARCHIVE') && Service::get($db,'contracts',999991)===$contract,
+        'A posted invoice present only in the 1C archive also requires manual review.');
+    $db->exec('ROLLBACK TO SAVEPOINT before_archived_invoice');
+
+    $applied = Service::command(ManualAddendum::SAVE,$manual);
+    $saved = Service::get($db,'rental_documents',$id);
+    $updated = Service::get($db,'contracts',999991);
+    expect($saved['status']==='applied' && (bool)$saved['applied'] && $updated['amount']==='24817.00'
+        && $updated['end_date']==='2027-11-30','Confirmed manual input applies through the regular contract terms service.');
+    expect(Service::get($db,'invoices',999991)===$beforeApplyInvoice
+        && Service::command(ManualAddendum::SAVE,$manual)===$applied
+        && Service::get($db,'contracts',999991)===$updated,'Applying and replaying leave invoices and application version consistent.');
+    $db->exec('ROLLBACK TO SAVEPOINT before_manual_entry');
+
     $db->exec("UPDATE contract_terms SET amount=99999 WHERE contract_id=999991");
     expect(!hash_equals($draft['base_hash'],Evidence::documentBase($db,999991))
         && AddendumChanges::describe($db,$draft,$contract)===$changes,'Later terms do not rewrite the saved comparison.');
@@ -76,7 +130,7 @@ try {
     } catch (RuntimeException $error) {
         if ($error->getCode()!==403) throw $error;
     }
-    echo "PASS: draft preview/download, permissions, project unchanged, and stable addendum history.\n";
+    echo "PASS: draft preview/download, permissions, stable history, manual review of issued invoices, and application without invoice writes.\n";
 } catch (Throwable $failure) {
     fwrite(STDERR,$failure->getMessage().' at '.$failure->getLine().PHP_EOL);
     $failed = true;
