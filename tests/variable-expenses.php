@@ -53,12 +53,13 @@ try {
     $details = $db->prepare("INSERT INTO external_document_details(document_id,account_display,search_text) VALUES(?,?,'')");
     $attachment = $db->prepare("INSERT INTO external_files(id,document_id,source_id,filename,mime,sha256,byte_size,private_path,provenance)
         VALUES(?,?,?,'receipt.pdf','application/pdf',?,5,?,'native')");
-    $raw = Importer::json(['fields'=>['record'=>['value'=>['period'=>$month.'-01',
-        'charge'=>'1000.20','charge_correct'=>'-10.00','total'=>'900.00']]]]);
-    $blob = Config::store()->put('raw',$raw);
+    $receipt = ['period'=>$month.'-01','charge'=>'1000.20','charge_correct'=>'-10.00','total'=>'900.00'];
+    $archiveShapes = [['fields'=>['record'=>$receipt]],['fields'=>['record'=>['value'=>$receipt]]],$receipt];
     $pdf = "%PDF-";
     $pdfPath = Config::store()->put('native',$pdf);
     foreach ($offices as $index=>[$name,$number,$pik,$water,$waterId]) {
+        $raw = Importer::json($archiveShapes[$index]);
+        $blob = Config::store()->put('raw',$raw);
         $id = 999991+$index;
         $cadastre->execute([$id,$number]);
         $object->execute([$id,$name,$id]);
@@ -75,6 +76,10 @@ try {
 
     $registry = VariableExpenses::registry($db,$month);
     verify($registry['summary']['expected']===46 && $registry['summary']['received']===6,'Receipt coverage');
+    foreach (array_column($offices,0) as $office) {
+        $pik = $registry['rooms'][$office]['sources']['pik'];
+        verify($pik['amount']==='1000.20' && $pik['adjustment']==='-10.00','Archived PIK receipt shape for '.$office);
+    }
     verify($registry['summary']['vacant_total']==='1023.65','Vacant costs should use current charges, excluding balances and adjustments');
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];
