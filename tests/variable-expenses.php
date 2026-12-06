@@ -288,7 +288,8 @@ try {
     $other['days'] = range(1,30);
     $full = $customerCharges->invoke(null,$accountShares['15Н/5'],$group,[],$other);
     verify(str_contains($unknown,'см. квитанции') && str_contains($partial,'ЛС 100505600033')
-        && str_contains($partial,'К оплате нами за весь месяц · 900,00') && str_contains($partial,'500,10')
+        && str_contains($partial,'К оплате нами за весь месяц · <span class="nowrap">900,00 ₽</span>')
+        && str_contains($partial,'<strong class="nowrap">500,10 ₽</strong>')
         && !str_contains($partial,'Корректировка') && !str_contains($partial,'К выставлению по квитанциям')
         && str_contains($full,'512,60') && !str_contains($full,'Корректировка') && !str_contains($full,'К оплате нами за весь месяц'),
         'The customer breakdown has no correction notes and shows the full supplier payable only for a partial month');

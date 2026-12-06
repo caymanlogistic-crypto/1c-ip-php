@@ -242,18 +242,19 @@ final class VariableExpensesPage
         $html = '';
         if ($issued && array_key_first($group['rooms'])===$room['name']) {
             $amount = isset($saved['invoice_number']) ? $saved['amount'] : $job['amount'];
-            $html .= '<div><strong>Счёт в 1С · '.Controller::money($amount).'</strong></div>';
+            $html .= '<div><strong>Счёт в 1С · <span class="nowrap">'.Controller::money($amount).'</span></strong></div>';
         }
         if (!$group['ready'] || !$accounts) return $html ?: '—';
         if (!$issued && VariableExpenses::confirmedAmount($group)==='0.00') return 'Счёт не требуется';
         foreach ($accounts as $provider=>$entry) {
             $html .= '<div>'.self::PROVIDERS[$provider].' · ЛС '.View::e($entry['account']).' · '
-                .'<strong>'.Controller::money($entry['amount']).'</strong></div>';
+                .'<strong class="nowrap">'.Controller::money($entry['amount']).'</strong></div>';
         }
         if (count($room['days'])<30) {
             $pik = $room['sources']['pik']['payable'] ?? null;
             $water = $room['sources']['mosvodokanal']['payable'] ?? null;
-            $fullMonth = $pik!==null && $water!==null ? Controller::money(bcadd($pik,$water,2)) : 'см. квитанции';
+            $fullMonth = $pik!==null && $water!==null ? '<span class="nowrap">'
+                .Controller::money(bcadd($pik,$water,2)).'</span>' : 'см. квитанции';
             $html .= '<div class="registry-ui-reason">К оплате нами за весь месяц · '.$fullMonth.'</div>';
         }
         return $html;
