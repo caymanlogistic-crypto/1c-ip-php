@@ -141,7 +141,7 @@ final class VariableExpensesPage
         }
         $body .= Controller::table(['Помещение','Арендатор','Дни аренды','ПИК Комфорт','Мосводоканал','Выставлено клиенту','Состояние','Действия'],
             $rows,['text','text','text','text','text','text','text','text'],
-            columnWidths:['code','text','code','text','text','long','long','short'],inferRowLinks:false,horizontalScroll:true);
+            columnWidths:['code','text','code','text','text','long','long','account'],inferRowLinks:false,horizontalScroll:true);
         if ($summary['onec']) {
             $body .= '<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions" role="status">'
                 .'<span>Оформлено в 1С <strong>'.$summary['onec'].'</strong></span>'
