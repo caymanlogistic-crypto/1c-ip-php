@@ -65,12 +65,13 @@ final class VariableExpensesPage
             .'</div></div>';
         $rows = [];
         $receiptAccess = self::receiptAccess();
-        foreach ($registry['rooms'] as $name=>$room) {
-            if ($flag!=='all' && $room['occupancy']!==$flag) continue;
+        $rooms = array_filter($registry['rooms'],static fn(array $room): bool => $flag==='all' || $room['occupancy']===$flag);
+        $allocations = array_merge(...array_values(array_map(static fn(array $room): array => $room['allocations'] ?? [$room],$rooms)));
+        foreach ($allocations as $room) {
             $contract = $room['contract'];
             $group = $contract ? $registry['groups'][(int)$contract['id']] : null;
             $rows[] = [
-                '<strong>'.View::e($name).'</strong>'.($room['area']===null ? '' :
+                '<strong>'.View::e($room['name']).'</strong>'.($room['area']===null ? '' :
                     '<div class="registry-ui-reason">'.DirectoryUi::area((string)$room['area']).' м²</div>'),
                 $contract ? View::e($contract['tenant']).'<div class="registry-ui-reason">Договор № '.View::e($contract['number']).'</div>' : '—',
                 self::rentedDays($room['days']),
@@ -138,8 +139,9 @@ final class VariableExpensesPage
         $pdf = $source['pdf'];
         if (!$pdf) return '<span class="registry-ui-error">'.View::e($source['note']).'</span>';
         $label = $source['amount']===null ? 'Квитанция' : Controller::money($source['amount']);
-        $html = $canRead ? Controller::link('/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider']]),$label)
-            : View::e($label);
+        $url = '/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider'],'preview'=>1]);
+        $html = $canRead ? '<a href="'.View::e($url).'" target="_blank" rel="noopener" aria-label="'
+            .View::e('Открыть квитанцию PDF · '.$label).'">'.View::e($label).'</a>' : View::e($label);
         if ($source['amount']===null) $html .= '<div class="registry-ui-error">'.View::e($source['note']).'</div>';
         if ($source['adjustment']!==null) $html .= '<div class="registry-ui-reason">Перерасчёт поставщика '.Controller::money($source['adjustment']).'</div>';
         return $html;

@@ -119,7 +119,26 @@ final class Controller
             'CREDENTIAL_REVISION_CONFLICT'=>'Версия токена MAX не соответствует настройкам. Запрос к MAX не выполнялся.','REVISION_CONFLICT'=>'Настройки уже изменены. Обновите страницу.','IDEMPOTENCY_CONFLICT'=>'Запрос уже использован с другими данными.','EXTERNAL_ACCESS_NOT_AUTHORIZED'=>'Внешний доступ не разрешён. Отправка не выполнялась.','CONNECTION_DISABLED'=>'Сначала сохраните и включите подключение.','ATTACHMENT_LIMIT'=>'Вложения: только Email, не более 10 файлов и 10 МБ.','GROUP_DISABLED_OR_UNKNOWN'=>'Группа выключена или не найдена.'];$result='Операция не выполнена. '.($safe[$e->getMessage()]??(in_array($e->getMessage(),['INVALID_EXACT_DECIMAL','SECRET_IN_BUSINESS_PAYLOAD','PROVIDER_BINDING_FAILED','CONFLICTING_SOURCE_ID','DELETED_OR_UNKNOWN_INVOICE','INVALID_DOCUMENT_DATE','ACCOUNT_BINDING_FAILED','INVALID_TARGET','MESSAGE_TARGETS_REQUIRED','SPOOL_HMAC_FAILED'],true)?$e->getMessage():($e instanceof \InvalidArgumentException?'Проверьте введённые данные.':'Операция не подтверждена. Сверьте результат в истории перед следующим действием.')));}
         Http::redirect('/connections/'.$p.'?tab='.(in_array($action,['save','login','send_code','confirm','select_working_destination'],true)?'settings':($action==='template'?'templates':'history')).'&result='.rawurlencode($result));
     }
-    public static function file(): never {$p=Support::provider((string)($_GET['provider']??''));self::read($p);if(isset($_GET['capture']))CaptureFiles::download(DB::pdo(),$p,(string)$_GET['capture'],(string)($_GET['id']??''));$q=DB::pdo()->prepare('SELECT f.* FROM external_files f JOIN external_documents d ON d.id=f.document_id WHERE f.id=? AND d.provider=?');$q->execute([(string)($_GET['id']??''),$p]);$f=$q->fetch(\PDO::FETCH_ASSOC);if(!$f)throw new \RuntimeException('Файл не найден',404);$bytes=Config::store()->read($f['private_path'],$f['sha256']);header('X-Content-Type-Options: nosniff');header('Content-Type: '.$f['mime']);header("Content-Disposition: attachment; filename*=UTF-8''".rawurlencode($f['filename']));header('Content-Length: '.strlen($bytes));echo $bytes;exit;}
+    public static function file(): never
+    {
+        $provider = Support::provider((string)($_GET['provider'] ?? ''));
+        self::read($provider);
+        $id = (string)($_GET['id'] ?? '');
+        if (isset($_GET['capture'])) CaptureFiles::download(DB::pdo(),$provider,(string)$_GET['capture'],$id);
+        $query = DB::pdo()->prepare('SELECT f.* FROM external_files f JOIN external_documents d ON d.id=f.document_id
+            WHERE f.id=? AND d.provider=?');
+        $query->execute([$id,$provider]);
+        $file = $query->fetch(\PDO::FETCH_ASSOC);
+        if (!$file) throw new \RuntimeException('Файл не найден',404);
+        $bytes = Config::store()->read($file['private_path'],$file['sha256']);
+        $inline = ($_GET['preview'] ?? '')==='1' && $file['mime']==='application/pdf' && str_starts_with($bytes,'%PDF-');
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Type: '.$file['mime']);
+        header('Content-Disposition: '.($inline ? 'inline' : 'attachment')."; filename*=UTF-8''".rawurlencode($file['filename']));
+        header('Content-Length: '.strlen($bytes));
+        echo $bytes;
+        exit;
+    }
     public static function export(): never
     {
         $provider=Support::provider((string)($_GET['provider']??''));

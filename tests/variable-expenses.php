@@ -146,7 +146,43 @@ try {
     $updated = VariableExpenses::registry($db,$month);
     verify($updated['summary']['approved']===0 && $updated['summary']['sent']===1,'A refresh preserves prior external records');
     verify(!$updated['groups'][999991]['ready'],'Changed occupancy cannot be reissued from the old basis');
-    echo "Receipt coverage, monthly occupancy, monetary basis, permissions and command replay OK\n";
+
+    $db->exec("INSERT INTO parties(id,name,inn,source_json) VALUES
+        (999996,'ТТК, первый контрагент','9725050020','{}'),(999997,'ТТК, второй контрагент','9728162187','{}')");
+    $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,source_json) VALUES
+        (999996,'140',999996,'2026-02-09','2026-11-30','active','{}'),
+        (999997,'162',999997,'2026-12-01',NULL,'active','{}')");
+    $cadastre->execute([999996,'77:07:0013001:4808']);
+    $object->execute([999996,'166Н/16',999996]);
+    $db->exec('INSERT INTO contract_objects(contract_id,object_id) VALUES(999996,999996),(999997,999996)');
+    foreach ([
+        ['pik','140505601665','2026-11-01','00000000-0000-0000-1000-000000999996','900.00'],
+        ['mosvodokanal','90272057','2026-12-03','d64fce07-3e7d-4c56-9aff-63f7c58208d6','23.45'],
+    ] as [$provider,$account,$date,$uid,$amount]) {
+        $document->execute([$uid,$provider,$uid,$date,'Проверочная квитанция',$amount,hash('sha256',$raw),$blob,$uid]);
+        $details->execute([$uid,$account]);
+        $attachment->execute([$uid,$uid,$uid,hash('sha256',$pdf),$pdfPath]);
+    }
+
+    $split = VariableExpenses::registry($db,$month);
+    verify($split['summary']['rented']===1 && $split['summary']['received']===8,'Count a split office and each receipt only once');
+    verify($split['groups'][999996]['rooms']['166Н/16']['days']===range(1,4)
+        && $split['groups'][999997]['rooms']['166Н/16']['days']===range(5,30),
+        'Use the confirmed November allocation, including both boundary dates');
+    verify($split['groups'][999996]['compensation_total']==='136.49' && $split['groups'][999997]['compensation_total']==='887.16',
+        'The two allocations sum to the original charge without an extra kopeck');
+    verify($db->query('SELECT start_date FROM contracts WHERE id=999997')->fetchColumn()==='2026-12-01',
+        'The November calculation does not change the stored contract dates');
+
+    $relation->execute([999996]);
+    $overlap = VariableExpenses::registry($db,$month);
+    verify($overlap['rooms']['166Н/16']['occupancy']==='check' && !isset($overlap['groups'][999996]) && !isset($overlap['groups'][999997]),
+        'An additional overlapping contract prevents an allocation');
+    $db->exec("UPDATE parties SET inn='9999999999' WHERE id=999997");
+    $unverified = VariableExpenses::registry($db,$month);
+    verify($unverified['rooms']['166Н/16']['occupancy']==='check' && !isset($unverified['groups'][999996]),
+        'An unverified replacement counterparty prevents an allocation');
+    echo "Receipt coverage, split occupancy, monetary basis, permissions and command replay OK\n";
 } catch (Throwable $failure) {
     fwrite(STDERR,$failure->getMessage().PHP_EOL);
     $failed = true;
