@@ -5,7 +5,7 @@ namespace Modules\Rental;
 
 use App\ContractOccupancy;
 use DateTimeImmutable;
-use Modules\Integrations\Config;
+use Modules\Integrations\{Config,OnecMapping,YakovlevSandbox};
 use PDO;
 use RuntimeException;
 
@@ -51,6 +51,7 @@ final class VariableExpenses
             'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'drafts'=>0,'without_edo'=>0];
         $rooms = $groups = $compensations = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups');
+        $billing = YakovlevSandbox::expenseSettings()['billing'] ?? [];
 
         $objects = $db->query("SELECT o.id,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
             WHERE c.number IN (".implode(',',array_map($db->quote(...),array_column(self::OFFICES,1))).') ORDER BY o.id')->fetchAll();
@@ -138,6 +139,13 @@ final class VariableExpenses
                 break;
             }
             $group['basis'] = hash('sha256',Importer::canonicalJson($basis));
+            if ($group['ready'] && ($billing[$id]['basis'] ?? null)===$group['basis']) {
+                try {
+                    $group['invoice_total'] = OnecMapping::expenseInvoiceTotal((array)($billing[$id]['lines'] ?? []));
+                } catch (\InvalidArgumentException) {
+                    $group['invoice_calculation_failed'] = true;
+                }
+            }
             $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
             unset($facts[$month.':'.$id]);
             self::countGroup($summary,$group);
@@ -169,7 +177,7 @@ final class VariableExpenses
             if (($saved['edo'] ?? '')==='sent') $summary['sent']++;
             if (($saved['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
         }
-        if (($saved['basis'] ?? null)!==$group['basis']) {
+        if (!self::currentConfirmation($group)) {
             if (empty($saved['invoice_number'])) $summary[$group['ready'] ? 'needs_amount' : 'needs_sources']++;
         } elseif (bccomp($saved['amount'],'0',2)>0) {
             $summary['approved']++;
@@ -177,6 +185,15 @@ final class VariableExpenses
         } else {
             $summary['not_billed']++;
         }
+    }
+
+    public static function currentConfirmation(array $group): bool
+    {
+        $saved = $group['saved'];
+        if (!isset($saved['amount']) || ($saved['basis'] ?? null)!==$group['basis']) return false;
+        if (isset($saved['invoice_number']) || $saved['amount']==='0.00') return true;
+        return empty($group['invoice_calculation_failed'])
+            && (!isset($group['invoice_total']) || $saved['amount']===$group['invoice_total']);
     }
 
     private static function receipts(PDO $db): array
@@ -339,11 +356,20 @@ final class VariableExpenses
                 $amount = preg_replace('/[ \x{00A0}\x{202F}]/u','',$amount);
             }
             $amount = Service::money(str_replace(',','.',$amount));
+            if ($amount!=='0.00') {
+                if (!empty($group['invoice_calculation_failed'])) {
+                    throw new RuntimeException('Проверьте объёмы и тарифы в строках счёта.',409);
+                }
+                if (isset($group['invoice_total']) && $amount!==$group['invoice_total']) {
+                    throw new RuntimeException('Подтвердите сумму по правилам 1С — '
+                        .Controller::money($group['invoice_total']).'.',409);
+                }
+            }
             $saved = ['basis'=>$group['basis'],'amount'=>$amount,'contract'=>$group['contract'],'rooms'=>$group['rooms'],
                 'reviewed_by'=>(int)$actor['id']];
             $message = bccomp($amount,'0',2)>0 ? 'Сумма счёта подтверждена.' : 'Счёт по договору не требуется.';
         } else {
-            if (!isset($saved['invoice_number']) && (!$group['ready'] || ($saved['basis'] ?? null)!==$group['basis']
+            if (!isset($saved['invoice_number']) && (!$group['ready'] || !self::currentConfirmation($group)
                 || bccomp($saved['amount'],'0',2)<=0)) {
                 throw new RuntimeException('Сначала подтвердите сумму счёта.',409);
             }

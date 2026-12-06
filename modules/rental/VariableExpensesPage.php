@@ -201,11 +201,14 @@ final class VariableExpensesPage
         }
         if (!$group['ready']) return '<span class="registry-ui-error">'
             .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
-        if (($saved['basis'] ?? null)===$group['basis']) {
+        if (!empty($group['invoice_calculation_failed'])) {
+            return '<span class="registry-ui-error">Проверьте объёмы и тарифы в строках счёта.</span>';
+        }
+        if (VariableExpenses::currentConfirmation($group)) {
             return bccomp($saved['amount'],'0',2)>0 ? '<strong class="registry-ui-success">Сумма подтверждена. Можно оформить счёт в 1С.</strong>'
                 : 'Счёт по договору не требуется. Отмечено бухгалтером.';
         }
-        if ($saved) return '<span class="registry-ui-error">Данные изменились. Подтвердите сумму ещё раз.</span>';
+        if ($saved) return '<span class="registry-ui-error">Данные расчёта изменились. Подтвердите сумму ещё раз.</span>';
         if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
         return count($room['days'])<30 ? 'Доля за дни аренды рассчитана. Подтвердите сумму счёта.'
             : 'Квитанции и даты сверены. Нужно подтвердить сумму счёта.';
@@ -221,7 +224,7 @@ final class VariableExpensesPage
         $contract = $group['contract'];
         $saved = $group['saved'];
         $recorded = isset($saved['invoice_number']);
-        $current = ($saved['basis'] ?? null)===$group['basis'];
+        $current = VariableExpenses::currentConfirmation($group);
         $body = '<p><strong>'.View::e($contract['tenant']).' · договор № '.View::e($contract['number']).'</strong></p>';
         $rows = [];
         $receiptAccess = self::receiptAccess();
@@ -245,11 +248,18 @@ final class VariableExpensesPage
             $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
                 : 'Для расчёта нужны квитанции по всем помещениям этого договора.','По этому договору сумма пока не подтверждается.','warning');
         } else {
-            $body .= RentalUI::pairs([
+            $pairs = [
                 ['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])],
                 ['К компенсации за дни аренды',Controller::money($group['compensation_total'])],
-            ]).'<p>По каждому офису ERP делит начисления за ноябрь на 30 и умножает на число дней аренды. '
-                .'Перерасчёты поставщиков в расчёт не входят. Укажите итог счёта с учётом применимого НДС.</p>';
+            ];
+            if (isset($group['invoice_total'])) {
+                $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($group['invoice_total'])];
+            }
+            $body .= RentalUI::pairs($pairs).'<p>По каждому офису ERP делит начисления за ноябрь на 30 и умножает на число дней аренды. '
+                .'Перерасчёты поставщиков в расчёт не входят.</p>';
+            if (!empty($group['invoice_calculation_failed'])) {
+                $body .= RentalUI::alert('Проверьте объёмы и тарифы в строках счёта.','','warning');
+            }
         }
 
         $actions = '';
@@ -257,8 +267,9 @@ final class VariableExpensesPage
             $body .= self::issueStatus($job);
         } elseif (self::canIssue()) {
             if (!$recorded && $group['ready']) {
+                $amount = $current ? $saved['amount'] : ($group['invoice_total'] ?? '');
                 $body .= self::form('variable-review',VariableExpenses::REVIEW,$group,$month,$flag,
-                    Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$current ? $saved['amount'] : ''));
+                    Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$amount));
                 $actions .= self::submit('variable-review',$current ? 'Обновить сумму' : 'Подтвердить сумму');
             }
             if (($recorded || ($current && bccomp($saved['amount'],'0',2)>0)) && ($saved['edo'] ?? '')!=='sent') {
