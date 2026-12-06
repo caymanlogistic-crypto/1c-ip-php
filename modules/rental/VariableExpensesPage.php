@@ -53,7 +53,7 @@ final class VariableExpensesPage
                     $name = $room['name'];
                     $job = $jobs[$id] ?? [];
                     $statuses[$id][$name]=self::status($room,$group,$job);
-                    $customerCharges[$id][$name]=self::customerCharges($registry['accountShares'][$id][$name] ?? [],$group,$job,$name);
+                    $customerCharges[$id][$name]=self::customerCharges($registry['accountShares'][$id][$name] ?? [],$group,$job,$room);
                 }
             }
             Http::json(['busy'=>$busy,'statuses'=>$statuses,'customerCharges'=>$customerCharges,'toolbar'=>self::canIssue()
@@ -116,7 +116,7 @@ final class VariableExpensesPage
                 self::receipt($room['sources']['pik'],$receiptAccess['pik']),
                 self::receipt($room['sources']['mosvodokanal'],$receiptAccess['mosvodokanal']),
                 $contract ? '<div data-expense-charge-contract="'.(int)$contract['id'].'" data-expense-office="'.View::e($room['name']).'">'
-                    .self::customerCharges($accounts,$group,$job,$room['name']).'</div>' : '—',
+                    .self::customerCharges($accounts,$group,$job,$room).'</div>' : '—',
                 $contract ? '<div data-expense-contract="'.(int)$contract['id'].'" data-expense-office="'.View::e($room['name']).'">'
                     .self::status($room,$group,$job).'</div>' : self::status($room,null,[]),
                 $group ? self::detailsLink($month,$flag,(int)$contract['id']) : '',
@@ -180,11 +180,16 @@ final class VariableExpensesPage
     {
         $pdf = $source['pdf'];
         if (!$pdf) return '<span class="registry-ui-error">'.View::e($source['note']).'</span>';
-        $label = $source['amount']===null ? 'Квитанция' : Controller::money($source['amount']);
+        $payable = $source['payable'] ?? null;
+        $label = $payable===null ? 'К оплате · см. квитанцию' : 'К оплате '.Controller::money($payable);
         $url = '/integrations/file?'.http_build_query(['id'=>$pdf,'provider'=>$source['provider'],'preview'=>1]);
         $html = $canRead ? '<a href="'.View::e($url).'" target="_blank" rel="noopener" aria-label="'
             .View::e('Открыть квитанцию PDF · '.$label).'">'.View::e($label).'</a>' : View::e($label);
-        if ($source['amount']===null) $html .= '<div class="registry-ui-error">'.View::e($source['note']).'</div>';
+        if ($source['amount']===null) {
+            $html .= '<div class="registry-ui-error">'.View::e($source['note']).'</div>';
+        } elseif ($source['amount']!==$payable) {
+            $html .= '<div class="registry-ui-reason">Начислено '.Controller::money($source['amount']).'</div>';
+        }
         if ($source['adjustment']!==null) {
             $html .= '<div class="registry-ui-reason">Корректировка '.self::signedMoney($source['adjustment']).'</div>';
         } elseif ($source['provider']==='mosvodokanal' && $source['amount']!==null) {
@@ -198,24 +203,26 @@ final class VariableExpensesPage
         return (bccomp($amount,'0',2)>0 ? '+' : '').Controller::money($amount);
     }
 
-    private static function customerCharges(array $accounts,array $group,array $job,string $office): string
+    private static function customerCharges(array $accounts,array $group,array $job,array $room): string
     {
         $saved = $group['saved'];
         $issued = isset($saved['invoice_number']) || (($job['state'] ?? '')!=='rolled_back' && isset($job['invoice']));
         $html = '';
-        if ($issued && array_key_first($group['rooms'])===$office) {
+        if ($issued && array_key_first($group['rooms'])===$room['name']) {
             $amount = isset($saved['invoice_number']) ? $saved['amount'] : $job['amount'];
             $html .= '<div><strong>Счёт в 1С · '.Controller::money($amount).'</strong></div>';
         }
         if (!$group['ready'] || !$accounts) return $html ?: '—';
         if (!$issued && VariableExpenses::currentConfirmation($group) && $saved['amount']==='0.00') return 'Счёт не требуется';
-        $html .= '<div class="registry-ui-reason">'.($issued ? 'Расчёт по квитанциям' : 'К выставлению по квитанциям').'</div>';
         foreach ($accounts as $provider=>$entry) {
             $html .= '<div>'.self::PROVIDERS[$provider].' · ЛС '.View::e($entry['account']).' · '
                 .'<strong>'.Controller::money($entry['amount']).'</strong></div>';
-            if ($entry['adjustment']!==null && bccomp($entry['adjustment'],'0',2)>0) {
-                $html .= '<div class="registry-ui-reason">Корректировка '.self::signedMoney($entry['adjustment']).' · справочно</div>';
-            }
+        }
+        if (count($room['days'])<30) {
+            $pik = $room['sources']['pik']['payable'] ?? null;
+            $water = $room['sources']['mosvodokanal']['payable'] ?? null;
+            $fullMonth = $pik!==null && $water!==null ? Controller::money(bcadd($pik,$water,2)) : 'см. квитанции';
+            $html .= '<div class="registry-ui-reason">К оплате нами за весь месяц · '.$fullMonth.'</div>';
         }
         return $html;
     }

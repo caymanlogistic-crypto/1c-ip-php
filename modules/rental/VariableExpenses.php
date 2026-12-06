@@ -101,8 +101,8 @@ final class VariableExpenses
                     $waterShare = self::waterShare($sources,$compensation,$compensated,$waterCompensated,$rentedDays,$monthDays);
                     $waterCompensated = bcadd($waterCompensated,$waterShare,2);
                     $accountShares[$id][$name] = [
-                        'pik'=>['account'=>$pik,'amount'=>bcsub($compensation,$waterShare,2),'adjustment'=>$sources['pik']['adjustment']],
-                        'mosvodokanal'=>['account'=>$water,'amount'=>$waterShare,'adjustment'=>$sources['mosvodokanal']['adjustment']],
+                        'pik'=>['account'=>$pik,'amount'=>bcsub($compensation,$waterShare,2)],
+                        'mosvodokanal'=>['account'=>$water,'amount'=>$waterShare],
                     ];
                     $compensated = $rounded;
                 }
@@ -141,6 +141,7 @@ final class VariableExpenses
             foreach ($basisRooms as &$basisRoom) {
                 // A newly displayed water correction is informational. A change to the current charge still changes the basis.
                 $basisRoom['sources']['mosvodokanal']['adjustment'] = null;
+                unset($basisRoom['sources']['pik']['payable'],$basisRoom['sources']['mosvodokanal']['payable']);
             }
             unset($basisRoom);
             $basis = [$month,$basisRooms,$group['conflicts']];
@@ -244,7 +245,7 @@ final class VariableExpenses
 
     private static function receipt(string $provider,array $rows,?string $verifiedDocument = null): array
     {
-        $source = ['provider'=>$provider,'received'=>false,'pdf'=>null,'amount'=>null,'adjustment'=>null,'hash'=>null,
+        $source = ['provider'=>$provider,'received'=>false,'pdf'=>null,'amount'=>null,'adjustment'=>null,'payable'=>null,'hash'=>null,
             'note'=>'Квитанции за ноябрь пока нет.'];
         if ($verifiedDocument!==null) $rows = array_values(array_filter($rows,static fn(array $row): bool => $row['id']===$verifiedDocument));
         if (!$rows) return $source;
@@ -257,8 +258,10 @@ final class VariableExpenses
                 $raw = Importer::decodeExact(Config::store()->read($row['raw_path'],$row['raw_sha256']));
                 $record = $raw['fields']['record'] ?? $raw;
                 $record = $record['value'] ?? $record;
-                // PIK charge is the current charge before signed corrections and payment balances.
-                $amount = ($record['period'] ?? null)===self::MONTH.'-01' ? UpdEvidence::money((string)($record['charge'] ?? '')) : null;
+                // The current charge is used for reimbursement. The receipt total is what the owner pays.
+                $november = ($record['period'] ?? null)===self::MONTH.'-01';
+                $amount = $november ? UpdEvidence::money((string)($record['charge'] ?? '')) : null;
+                $source['payable'] = $november ? UpdEvidence::money((string)($record['total'] ?? '')) : null;
                 $adjustment = (string)($record['charge_correct'] ?? '');
                 $magnitude = UpdEvidence::money(ltrim($adjustment,'-'));
                 $source['adjustment'] = $magnitude===null || bccomp($magnitude,'0',2)===0 ? null
@@ -273,8 +276,9 @@ final class VariableExpenses
                         $verified = null;
                     }
                     if ($verified!==null) {
-                        $amount = $verified['amount'];
-                        $source['adjustment'] = $verified['adjustment'];
+                        $amount = $verified['amount'] ?? $amount;
+                        $source['adjustment'] = $verified['adjustment'] ?? null;
+                        $source['payable'] = $verified['payable'];
                     }
                 }
             }
