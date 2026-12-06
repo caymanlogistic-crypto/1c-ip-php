@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use App\DB;
+use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\Config;
 use Modules\Rental\{Importer, Service, VariableExpenses};
 
@@ -82,8 +82,15 @@ try {
     $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1535,47',
         'command_key'=>bin2hex(random_bytes(16))];
     $_SESSION=['user_id'=>$manager,'auth_version'=>1];
+    verify(Auth::landing()==='/rental/objects','Existing landing for a manager with objects access');
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,$input),403);
     $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    $db->exec("UPDATE roles SET grants_configured=1 WHERE id='accountant'");
+    $db->exec("INSERT INTO role_page_grants(role_id,page_key,level) VALUES('accountant','rental.invoice-list',2)
+        ON DUPLICATE KEY UPDATE level=VALUES(level)");
+    rejected(static fn()=>PagePolicy::guard('/rental/objects','GET'),403);
+    verify(Auth::landing()==='/rental/document-schedule','Restricted accountant lands on the document schedule');
+    PagePolicy::guard(Auth::landing(),'GET');
     $result = Service::command(VariableExpenses::REVIEW,$input);
     verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
     $record = ['version'=>1,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',

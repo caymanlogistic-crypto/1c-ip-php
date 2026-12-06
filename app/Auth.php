@@ -1,6 +1,8 @@
 <?php
 declare(strict_types = 1);
 namespace App;
+use Modules\Rental\DocumentSchedulePage;
+
 final class Auth {
     public static function user():?array {
         if (empty($_SESSION['user_id'])) return null;
@@ -49,8 +51,11 @@ final class Auth {
         return true;
     }
     public static function landing():string {
-        if (!self::can('rental.read'))return '/profile';
-        return '/rental/objects';
+        $user = self::user();
+        if (!$user || !self::canFor($user,'rental.read')) return '/profile';
+        if (Menu::allowed('objects',$user)) return '/rental/objects';
+        if (Menu::allowed(DocumentSchedulePage::MENU_KEY,$user)) return DocumentSchedulePage::ROUTE;
+        return '/profile';
     }
     public static function login(string $name, string $password):bool {
         $q = DB::pdo()->prepare('SELECT * FROM users WHERE username=? AND active=1');
