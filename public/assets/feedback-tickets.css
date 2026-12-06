@@ -1,0 +1,26 @@
+.feedback-mine { margin-top: 16px; }
+.feedback-mine-list, .feedback-history, .feedback-files { display: grid; gap: 6px; margin-block: 0 10px; }
+.feedback-mine-list { list-style: none; padding: 0; }
+.feedback-mine-list .btn {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+  gap: 3px 8px;
+  padding: 5px 8px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.feedback-mine-list .sub-count { grid-column: 2; justify-self: start; text-align: left; }
+.feedback-card { display: grid; gap: 12px; padding: 14px; }
+.feedback-card p, .feedback-history p { margin: 0; }
+.feedback-history small { display: block; color: var(--p-secondary); }
+.feedback-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-feedback-detail] > .sub-count { justify-self: start; margin-inline-start: 0; }
+.feedback-action-form { flex: 1 1 100%; }
+.feedback-action-form .inline-actions { margin-top: 8px; }
+[data-feedback-files] { color: var(--p-success); font-weight: 600; overflow-wrap: anywhere; }
+[data-feedback-error] { margin: 0; flex: 0 0 100%; color: var(--p-error); }
+[data-feedback-error]:empty { display: none; }

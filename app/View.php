@@ -34,6 +34,7 @@ final class View {
             $extraScripts.='<script defer src="/assets/'.self::e($script).'"></script>';
         }
         $e=self::e(...);try{$u=Auth::user();}catch(\Throwable){$u=null;}$nav='';
+        $feedbackEnabled=$u&&FeedbackTickets::available();
         $rentalAllowed=$u&&Auth::can('rental.read');$groups=$rentalAllowed?Menu::GROUPS:[];$projected=$rentalAllowed?Menu::counts($u,$objects):['pages'=>[],'folders'=>[]];
         $folder='<svg class="nav-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2z"/></svg>';$folderIndex=0;
         foreach($groups as $name=>$items){$fid='menu-folder-'.$folderIndex++;$links='';foreach($items as $key=>$label){if($u&&!Menu::visible($key,$u))continue;$links.='<a class="nav-sub-item'.($active===$key?' is-active':'').'" href="/rental/'.$e($key).'" data-page="'.$e($key).'"'.($active===$key?' aria-current="page"':'').'><span class="nav-label">'.$e($label).'</span>'.Menu::badges($projected['pages'][$key]??[0,0,0,0],true,$key).'</a>';}
@@ -65,11 +66,13 @@ final class View {
             $connections.=self::navigationLink(\Modules\Integrations\CabinetSchedulePage::URL,\Modules\Integrations\CabinetSchedulePage::TITLE);
         }
         $nav.=self::navigationFolder('menu-connections','Подключения',$connections,$folder);
+        if($feedbackEnabled&&FeedbackTickets::manages($u))$administration.=self::navigationLink(FeedbackTicketPage::URL,'Тикеты');
         $administration.=self::navigationLink('/design/demo/index.html','Витрина');
         if($u&&$u['role_id']==='admin')$administration.=self::navigationLink(InterfaceDesign::URL,'Конструктор интерфейса');
         if($u&&$u['role']==='admin')$nav.=self::navigationFolder('menu-administration','Администрирование',$administration,$folder);
         if(!$u)$nav='';
-        $css=self::fontPreloads();foreach(['system/palette.css','system/css/erp-ui.css','system/css/registry-components.css?v=2','system/css/ui-controls.css','system/css/ui-shell.css','system/css/registry-viewport.css?v=3','system/css/notification-icons.css','demo/demo_geometry.css','system/css/interface-designer.css?v=2'] as $asset)$css.='<link rel="stylesheet" href="/design/'.$asset.'">';
+        $css=self::fontPreloads();foreach(['system/palette.css','system/css/erp-ui.css','system/css/registry-components.css?v=2','system/css/ui-controls.css?v=ticket-badges','system/css/ui-shell.css','system/css/registry-viewport.css?v=3','system/css/notification-icons.css','demo/demo_geometry.css','system/css/interface-designer.css?v=2'] as $asset)$css.='<link rel="stylesheet" href="/design/'.$asset.'">';
+        if($feedbackEnabled)$css.='<link rel="stylesheet" href="/design/system/css/drawer.css"><link rel="stylesheet" href="/assets/feedback-tickets.css">';
         ob_start();require APP_ROOT.'/app/views/workspace.php';return ob_get_clean();
     }
     public static function workspaceBody(string $body):string {

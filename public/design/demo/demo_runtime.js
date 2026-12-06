@@ -370,13 +370,15 @@ const roles={
  'registry.compact-table':['Таблица в попапе','objects','read'],
  'registry.compact-table-weight-single':['Матрица значений и полей','objects','value-edit'],
  'registry.entity-id':['Номер объекта в попапе','objects','read'],
+ 'registry.drawer':['Боковое окно и счётчики','objects','drawer'],
  'notifications.toast':['Информация, успех, предупреждение и ошибка','objects','toast']
 };
 function showComponent(id){
  const config=roles[id];if(!config)return;
  document.querySelectorAll('dialog[open]').forEach(d=>d.close());state.mode='normal';navigate(config[1]);const exampleRoot=document.querySelector('[data-page="'+config[1]+'"]');exampleRoot?.querySelector('.registry-ui-reset')?.click();if(['objects','documents','operations'].includes(config[1]))renderRows(config[1]);
  if(config[2]==='toast'){document.documentElement.dataset.componentShown=id;document.documentElement.dataset.componentFound='true';toast('info','Бухгалтерия согласовала пакет. Ожидается отправка клиенту.','ДС №2 к договору №178. ООО «Пример»');toast('success','Согласовано юристом и передано бухгалтеру.','Договор №178. ООО «Пример»');toast('warning','Согласовать и подготовить пакет','Договор №181. ООО «Пример»');toast('danger','Не удалось выполнить действие.');return;}
- if(config[2])openModal(config[2]);
+ if(config[2]==='drawer')document.querySelector('[aria-controls="demo-feedback-drawer"]').click();
+ else if(config[2])openModal(config[2]);
  if(id==='registry.state'){const q=document.querySelector('[data-page=objects] [data-registry-field=query]');q.value='Объект';q.dispatchEvent(new Event('input',{bubbles:true}));}
  const selector=D.catalog.find(c=>c.id===id)?.selector;
  requestAnimationFrame(()=>{const scope=config[2]?document.querySelector('dialog[open]'):document.querySelector('[data-page="'+config[1]+'"]');const target=scope?.matches(selector)?scope:scope?.querySelector(selector);if(target){target.scrollIntoView({block:'center',inline:'nearest'});}document.documentElement.dataset.componentShown=id;document.documentElement.dataset.componentFound=String(!!target);});
