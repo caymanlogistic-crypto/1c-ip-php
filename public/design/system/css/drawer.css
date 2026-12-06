@@ -1,14 +1,29 @@
 .registry-ui-edge-trigger.btn {
   position: fixed;
   z-index: 20;
-  top: 50%;
+  top: 42%;
   right: 0;
-  transform: translateY(-50%);
-  min-width: 0;
-  padding-inline: 8px;
-  flex-direction: column;
+  display: flex;
+  box-sizing: border-box;
+  width: 32px;
+  min-width: 32px;
+  min-height: 82px;
+  height: auto;
+  padding: 10px 6px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  writing-mode: vertical-rl;
   gap: 5px;
-  padding-block: 9px;
+}
+
+.registry-ui-edge-trigger .sub-count {
+  writing-mode: horizontal-tb;
+  min-width: 19px;
+  min-height: 19px;
+  margin: 0;
+  padding-inline: 2px;
+  border-radius: 999px;
+  justify-content: center;
 }
 
 .registry-ui-edge-trigger .sub-count[hidden] { display: none; }

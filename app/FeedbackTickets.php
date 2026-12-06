@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace App;
 
+use Modules\Integrations\ServerFeedbackTicketMax;
 use PDO;
 use PDOException;
 use RuntimeException;
@@ -180,6 +181,7 @@ final class FeedbackTickets
                 $insert->bindValue(5, base64_encode($file['contents']));
                 $insert->execute();
             }
+            ServerFeedbackTicketMax::enqueue($db, $id);
             return $id;
         });
     }
@@ -194,7 +196,9 @@ final class FeedbackTickets
         if ($revision === false) throw new RuntimeException('Некорректная версия тикета.', 422);
         $key = self::key($input['key'] ?? null);
         $message = isset($action['prompt']) ? self::text($input['message'] ?? '', 'Комментарий') : '';
-        if (isset($action['prompt']) && $message === '') throw new RuntimeException('Введите комментарий.', 422);
+        if (isset($action['prompt']) && !($action['messageOptional'] ?? false) && $message === '') {
+            throw new RuntimeException('Введите комментарий.', 422);
+        }
 
         DB::transaction(static function() use ($id, $user, $code, $action, $revision, $key, $message): void {
             $ticket = self::find($id, $action['admin'] ? null : (int)$user['id'], true);
