@@ -11,6 +11,7 @@ use ZipArchive;
 /** Bounded OOXML substitution; source styles, geometry and untouched ZIP parts survive. */
 final class DocxTemplate
 {
+    public const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     private const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
     private const XML='http://www.w3.org/XML/1998/namespace';
 
@@ -84,6 +85,25 @@ final class DocxTemplate
                 $text.=$node->textContent;
             }
             yield [$texts,$text,$paragraph];
+        }
+    }
+
+    public static function previewBlocks(string $path): array
+    {
+        $zip = new ZipArchive();
+        if ($zip->open($path)!==true) throw new RuntimeException('Не удалось открыть Word проекта.',422);
+        try {
+            $xml = $zip->getFromName('word/document.xml');
+            if ($xml===false) throw new RuntimeException('Основной текст проекта не найден.',422);
+            $blocks = [];
+            foreach (self::paragraphs(self::xml($xml)) as [, $text, $paragraph]) {
+                if (trim($text)==='') continue;
+                $style = $paragraph->getElementsByTagNameNS(self::W,'pStyle')->item(0);
+                $blocks[] = ['text'=>$text,'heading'=>preg_match('/^(Title|Heading[1-9])$/i',$style?->getAttributeNS(self::W,'val') ?? '')===1];
+            }
+            return $blocks;
+        } finally {
+            $zip->close();
         }
     }
 

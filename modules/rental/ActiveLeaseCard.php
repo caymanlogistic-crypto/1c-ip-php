@@ -20,7 +20,8 @@ final class ActiveLeaseCard
             .RentalUI::reviewSection('Контрагент',self::party($contract))
             .RentalUI::reviewSection('Условия договора',self::terms($contract,$managed),'Действует',true);
 
-        $documents=CustomerBookings::contractOrigin($contract);
+        $documents=CustomerBookings::contractOrigin($contract)
+            .RentalUI::button('История допсоглашений','/rental/documents?contract_id='.$id);
         $links=Documents::signedContractLinks($id);
         if ($links) $documents.='<div class="demo-row">'.implode(' ',$links).'</div>';
         $delivery=Delivery::presentation(DB::pdo(),'contract',$id);

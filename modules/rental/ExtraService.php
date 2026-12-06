@@ -508,9 +508,13 @@ final class ExtraService {
                     (int)$c['id'])
                 ]);
             }
-            if (!$d)$p->prepare("UPDATE rental_documents SET source_json=JSON_SET(source_json,'$.entryMode','current') WHERE id=?")->execute([
-                $id
-            ]);
+            if (!$d || !isset(Importer::decodeExact($d['source_json'])['change_baseline'])) {
+                $baseline = AddendumChanges::baseline($p,$c);
+                $source = ($d ? Importer::decodeExact($d['source_json']) : ['entryMode'=>'current']);
+                $source['change_baseline'] = $baseline;
+                $p->prepare('UPDATE rental_documents SET source_json=CAST(? AS JSON) WHERE id=?')
+                    ->execute([Importer::json($source),$id]);
+            }
             $p->prepare('UPDATE rental_documents SET base_date=? WHERE id=?')->execute([
                 $baseDate,
                 $id

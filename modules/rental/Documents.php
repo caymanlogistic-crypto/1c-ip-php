@@ -395,6 +395,47 @@ final class Documents {
         $record = Service::get($p, $entity === 'contract'?'contracts':'rental_documents', $id);
         if ((int)$record['version'] !== $version)throw new RuntimeException('Версия документа изменилась.');
         if (!($record['status'] === 'legal' || ($record['status'] === 'returned' && $record['return_to'] === 'lawyer')))throw new RuntimeException('Работа с документом не назначена юристу.');
+        [$c,$templateType,$template,$values,$security,$phrases] = self::wordData($p,$entity,$record);
+        $fid = bin2hex(random_bytes(16));
+        $path = self::directory().'/'.$fid.'.docx';
+        self::buildDocx($values,$templateType,$path,$template['asset']['path'],$phrases);
+        $filename = ($entity === 'document'?'ДС ':'Договор ').$record['number'].' v'.$version.'.docx';
+        $hash = hash_file('sha256',$path);
+        $p->prepare('INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime) VALUES(?,?,?,?,?,?,?,?,?)')
+            ->execute([$fid,$entity,$id,$version,'lawyer-file',$filename,basename($path),$hash,DocxTemplate::MIME]);
+        $p->prepare('DELETE FROM rental_approvals WHERE entity_type=? AND entity_id=?')->execute([$entity,$id]);
+        FileOrder::assign($p,$fid);
+        WordSecurityTerms::remember($p,$c,$hash,$security);
+        Audit::record('document.generate',$entity,$id,null,[
+            'file'=>$fid,'template'=>$template['id'],'templateVersion'=>$template['version'],'sha256'=>$hash,
+        ]);
+        return ['id'=>$fid,'path'=>$path,'sha256'=>$hash,'values'=>$values];
+    }
+
+    public static function draftAddendum(int $id,int $version,bool $download = false): array|string
+    {
+        $record = Access::document($id);
+        Service::version($record,['version'=>$version]);
+        if ($record['status']!=='draft' && !($record['status']==='returned' && $record['return_to']==='manager')) {
+            throw new RuntimeException('Предпросмотр проекта доступен на этапе подготовки у менеджера.',409);
+        }
+        Service::roles(['manager']);
+        [, $templateType,$template,$values,,$phrases] = self::wordData(DB::pdo(),'document',$record);
+        $path = tempnam(self::directory(),'draft-addendum-');
+        if ($path===false) throw new RuntimeException('Не удалось подготовить файл проекта.',503);
+        try {
+            self::buildDocx($values,$templateType,$path,$template['asset']['path'],$phrases);
+            if (!$download) return DocxTemplate::previewBlocks($path);
+            $bytes = file_get_contents($path);
+            if ($bytes===false) throw new RuntimeException('Не удалось прочитать файл проекта.',503);
+            return $bytes;
+        } finally {
+            unlink($path);
+        }
+    }
+
+    private static function wordData(\PDO $p,string $entity,array $record): array {
+        $id = (int)$record['id'];
         $c = $entity === 'contract'?$record:Service::get($p, 'contracts', (int)$record['contract_id']);
         if ($entity === 'document' && $record['base_hash'] !== Evidence::documentBase($p, (int)$c['id']))throw new RuntimeException('Исходные условия договора изменились.');
         $q = $p->prepare('SELECT * FROM parties WHERE id=?');
@@ -498,47 +539,7 @@ final class Documents {
             $values+=$wording['values'];
             $phrases=$wording['phrases'];
         }
-        $fid = bin2hex(random_bytes(16));
-        $path = self::directory()
-        . '/'
-        . $fid
-        . '.docx';
-        self::buildDocx($values, $templateType, $path,$template['asset']['path'],$phrases);
-        $filename = ($entity === 'document'?'ДС ':'Договор ')
-        . $record['number']
-        . ' v'
-        . $version
-        . '.docx';
-        $hash = hash_file('sha256', $path);
-        $p->prepare('INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime) VALUES(?,?,?,?,?,?,?,?,?)')->execute([
-            $fid,
-            $entity,
-            $id,
-            $version,
-            'lawyer-file',
-            $filename,
-            basename($path),
-            $hash,
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        ]);
-        $p->prepare('DELETE FROM rental_approvals WHERE entity_type=? AND entity_id=?')->execute([
-            $entity,
-            $id
-        ]);
-        FileOrder::assign($p, $fid);
-        WordSecurityTerms::remember($p,$c,$hash,$security);
-        Audit::record('document.generate', $entity, $id, null, [
-            'file' => $fid,
-            'template' => $template['id'],
-            'templateVersion' => $template['version'],
-            'sha256' => $hash
-        ]);
-        return [
-            'id' => $fid,
-            'path' => $path,
-            'sha256' => $hash,
-            'values' => $values
-        ];
+        return [$c,$templateType,$template,$values,$security,$phrases];
     }
     public static function export(\PDO $db,string $entity,int $id,int $version,string $format): array {
         if ($format==='docx') return self::produce($db,$entity,$id,$version);
