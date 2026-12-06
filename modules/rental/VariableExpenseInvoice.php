@@ -11,7 +11,7 @@ class VariableExpenseInvoice
 {
     private const PAYMENT_TERMS='Оплатить в течение пяти рабочих дней с даты получения счёта.';
 
-    public function __construct(private PDO $db,private array $settings,private int $actor) {}
+    public function __construct(private PDO $db,private array $settings,private int $actor,private bool $previewOnly=false) {}
 
     public function prepare(array $job): array
     {
@@ -20,7 +20,7 @@ class VariableExpenseInvoice
             throw new RuntimeException('Для договора ещё не сверены услуги и платёжные реквизиты по актуальному расчёту.',409);
         }
         if (OnecMapping::expenseInvoiceTotal($billing['lines'])!==$job['amount']) {
-            throw new RuntimeException('Сумма по правилам 1С изменилась. Подтвердите её в расчёте счёта.',409);
+            throw new RuntimeException('Сумма по правилам 1С изменилась. Откройте расчёт счёта заново.',409);
         }
         $client=$this->client($job);
         $query=$this->db->prepare('SELECT p.name,p.inn,p.kpp,p.legal_address,c.document_date FROM parties p
@@ -35,16 +35,29 @@ class VariableExpenseInvoice
         $organization=$client->get('organization',OnecMapping::ORGANIZATION);
         $header=$client->get('invoice_header',$this->settings['invoice_header']);
         $contractDate=Service::date((string)($party['document_date'] ?? ''));
+        $buyerName=(($buyer['НаименованиеПолное'] ?? '') ?: ($buyer['Description'] ?? ''));
+        $buyerMatches=($party['inn'] ?? '')!=='' && $party['inn']===($buyer['ИНН'] ?? null)
+            && in_array(mb_strlen($party['inn']),[10,12],true);
+        if ($this->previewOnly && !$buyerMatches && empty($party['inn']) && isset($billing['identity_invoice']) && $buyer) {
+            $proof=$client->get('invoice',OnecMapping::guid($billing['identity_invoice']));
+            $name=static fn(string $text): string=>mb_strtolower(trim(preg_replace('/\s+/u',' ',$text)));
+            $buyerMatches=$buyerName!=='' && $name($party['name'] ?? '')===$name($buyerName)
+                && ($proof['Posted'] ?? null)===true && ($proof['DeletionMark'] ?? null)===false
+                && ($proof['Организация_Key'] ?? null)===OnecMapping::ORGANIZATION
+                && ($proof['ДоговорКонтрагента_Key'] ?? null)===$contractKey && ($proof['Контрагент_Key'] ?? null)===$buyer['Ref_Key'];
+            if ($buyerMatches) $party['inn']=$buyer['ИНН'] ?? '';
+        }
         if (!$buyer || !$currency || !$organization || !$header
-            || ($currency['Code'] ?? '')!=='643' || ($party['inn'] ?? '')==='' || $party['inn']!==($buyer['ИНН'] ?? null)
+            || ($currency['Code'] ?? '')!=='643' || !$buyerMatches
             || trim((string)($party['kpp'] ?? ''))!==trim((string)($buyer['КПП'] ?? ''))
             || !OnecMapping::customerContract($contract,$organization['Ref_Key'],$buyer['Ref_Key'],$currency['Ref_Key'],allowClosed:true)
-            || trim((string)($contract['Номер'] ?? ''))!==$job['number']
+            || trim((string)($contract['Номер'] ?? ''))!==($this->previewOnly ? ($billing['onec_contract_number'] ?? $job['number']) : $job['number'])
             || substr((string)($contract['Дата'] ?? ''),0,10)!==$contractDate
-            || ($header['DeletionMark'] ?? null)!==false || !in_array(mb_strlen($party['inn']),[10,12],true)) {
+            || ($header['DeletionMark'] ?? null)!==false) {
             throw new RuntimeException('Договор, контрагент или номенклатура не совпали с реквизитами 1С.',409);
         }
-        foreach ($client->closingDocuments('invoice',$contractKey,VariableExpenses::MONTH) as $existing) {
+        $existingInvoices=$this->previewOnly ? [] : $client->closingDocuments('invoice',$contractKey,VariableExpenses::MONTH);
+        foreach ($existingInvoices as $existing) {
             $text=(string)($existing['Комментарий'] ?? '').' '.Importer::canonicalJson($existing['Товары'] ?? []);
             if (preg_match('/переменн|\bперем[.\s]|компенсац|возмещени/iu',$text)
                 && preg_match('/ноябр|2026-11/iu',$text)) {
@@ -71,15 +84,21 @@ class VariableExpenseInvoice
             'comment'=>'Переменные расходы 2026-11 · ERP '.$job['key'],'total'=>$job['amount'],'lines'=>$lines,
         ];
         $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'units'=>$units,
-            'payer'=>array_replace($party,['name'=>(($buyer['НаименованиеПолное'] ?? '') ?: $buyer['Description'])]),
+            'payer'=>array_replace($party,['name'=>$buyerName]),
             'payee'=>self::payee($client,$billing,$organization,$currency['Ref_Key'],$sampleRows!==null),'description'=>$description];
         try {
             $body=$this->body($plan);
         } catch (\InvalidArgumentException $error) {
             throw new RuntimeException('Строки услуг с НДС не дают подтверждённую сумму счёта. Проверьте объёмы и тарифы.',409,$error);
         }
-        InvoiceDocument::html($this->db,self::printData($plan,$body,'Проверка'));
+        VariableExpensePrint::html($this->db,self::printData($plan,$body,''));
         return $plan;
+    }
+
+    public function preview(array $job): string
+    {
+        $plan=$this->prepare($job);
+        return Documents::renderPdf(VariableExpensePrint::html($this->db,self::printData($plan,$this->body($plan),'')));
     }
 
     private static function paidSample(array $invoice,array $payment,string $contract,string $buyer,string $bankAccount): array
@@ -156,10 +175,12 @@ class VariableExpenseInvoice
                 }
                 $name=$label[1];
             }
+            $name=$entry['print_label'] ?? $name;
             $period=$days===range(1,30) ? 'за ноябрь 2026 г.'
                 : sprintf('за период с %02d.11.2026 по %02d.11.2026',$days[0],end($days));
+            $note=isset($entry['note']) ? ' '.$entry['note'] : '';
             $lines[]=['item'=>self::reference('item',$item),'description'=>"$name по договору аренды № $number от "
-                .Documents::dateText($date)." ($room) $period",
+                .Documents::dateText($date)." ($room) $period".$note,
                 'quantity'=>OnecMapping::expenseQuantity($entry['quantity'] ?? null),
                 'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5'];
             $units[]=$unit;
@@ -173,6 +194,7 @@ class VariableExpenseInvoice
 
     private function client(array $job): YakovlevSandbox
     {
+        if ($this->previewOnly) return YakovlevSandbox::configuredExpensePreview($this->settings,$job['key'],$this->actor);
         return YakovlevSandbox::configuredExpense($this->settings,$job['key'],$this->actor);
     }
 
@@ -289,7 +311,7 @@ class VariableExpenseInvoice
                 if ($exchange['status']==='not_connected') return $job+['edo'=>'no_exchange'];
                 if ($exchange['status']!=='confirmed') throw new RuntimeException('Диадок не подтвердил ящик получателя.',409);
                 $print=self::printData($job,$this->body($job),$job['invoice']['number']);
-                $pdf=Documents::renderPdf(InvoiceDocument::html($this->db,$print));
+                $pdf=Documents::renderPdf(VariableExpensePrint::html($this->db,$print));
                 $job['exchange']=$exchange;
                 $job['pdf']=Config::store()->put('expense-invoice-pdf',$pdf);
                 $job['filename']=InvoiceDocument::filename($print);

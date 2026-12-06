@@ -37,8 +37,9 @@ final class VariableExpenseIssue
             $groups=array_intersect_key($groups,[$trialContract=>true]);
         }
         $ready=array_filter($groups,static fn(array $group,int $id): bool=>$group['ready']
-            && VariableExpenses::currentConfirmation($group) && !isset($group['saved']['invoice_number'])
-            && bccomp($group['saved']['amount'],'0',2)>0 && (!isset($jobs[$id]) || $jobs[$id]['state']==='rolled_back'),
+            && empty($group['invoice_profile_stale'])
+            && !isset($group['saved']['invoice_number']) && bccomp(VariableExpenses::confirmedAmount($group) ?? '0','0',2)>0
+            && (!isset($jobs[$id]) || $jobs[$id]['state']==='rolled_back'),
             ARRAY_FILTER_USE_BOTH);
         if ($mode==='mass') return $ready;
         if (!in_array($mode,['one','five'],true)) throw new RuntimeException('Выберите способ выпуска счетов.',422);
@@ -46,6 +47,13 @@ final class VariableExpenseIssue
             static fn(array $group): int=>(int)$group['contract']['party_id'],$ready)),0,5);
         if ($mode==='five' && count($parties)!==5) return [];
         return array_filter($ready,static fn(array $group): bool=>in_array((int)$group['contract']['party_id'],$parties,true));
+    }
+
+    public static function roomDays(array $group,array $shares): array
+    {
+        $rooms=array_filter($group['rooms'],static fn(array $room): bool=>
+            bccomp(bcadd($shares[$room['name']]['pik']['amount'],$shares[$room['name']]['mosvodokanal']['amount'],2),'0',2)>0);
+        return array_map(static fn(array $room): array=>$room['days'],$rooms);
     }
 
     public static function reserve(PDO $db,array $actor,string $action,array $input): array
@@ -75,7 +83,7 @@ final class VariableExpenseIssue
                 : 'Нет подтверждённых счетов, готовых к выпуску.',409);
             foreach ($selected as $id=>$group) {
                 $jobs[$id]=['key'=>Support::uuid(),'state'=>'queued','contract'=>$id,'number'=>$group['contract']['number'],
-                    'party'=>(int)$group['contract']['party_id'],'basis'=>$group['basis'],'amount'=>$group['saved']['amount']];
+                    'party'=>(int)$group['contract']['party_id'],'basis'=>$group['basis'],'amount'=>VariableExpenses::confirmedAmount($group)];
             }
             $targets=array_keys($selected);
         } elseif ($action===self::ROLLBACK) {
@@ -163,14 +171,14 @@ final class VariableExpenseIssue
                 $job['state']='rolled_back';
             } else {
                 if (!isset($job['data'])) {
-                    $group=VariableExpenses::registry($db,VariableExpenses::MONTH)['groups'][$id] ?? [];
-                    if (empty($group['ready']) || $group['basis']!==$job['basis'] || !VariableExpenses::currentConfirmation($group)
-                        || $group['saved']['amount']!==$job['amount'] || isset($group['saved']['invoice_number'])) {
+                    $registry=VariableExpenses::registry($db,VariableExpenses::MONTH);
+                    $group=$registry['groups'][$id] ?? [];
+                    if (empty($group['ready']) || $group['basis']!==$job['basis']
+                        || VariableExpenses::confirmedAmount($group)!==$job['amount'] || !empty($group['invoice_profile_stale'])
+                        || isset($group['saved']['invoice_number'])) {
                         throw new RuntimeException('Сумму или основание изменили после запуска. Сверьте договор.',409);
                     }
-                    $chargedRooms=array_filter($group['rooms'],
-                        static fn(array $room): bool=>bccomp($room['allocated_total'] ?? '0','0',2)>0);
-                    $job['room_days']=array_map(static fn(array $room): array=>$room['days'],$chargedRooms);
+                    $job['room_days']=self::roomDays($group,$registry['accountShares'][$id]);
                     $job=$transport->prepare($job);
                     $save($job);
                 }
