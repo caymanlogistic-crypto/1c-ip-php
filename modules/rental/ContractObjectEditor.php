@@ -50,9 +50,10 @@ final class ContractObjectEditor
     private static function dateFields(array $object,array $period): string
     {
         $id=$object['object_id'] ?? $object['id'];
+        $label=$period['object_dates'] ?? ['Начало аренды','Окончание аренды'];
         return '<div class="registry-ui-modal-grid registry-ui-modal-grid--reading">'
-            .Controller::input('term_start['.$id.']','Начало аренды',$object['start_date'] ?? $period['start'],'date',true)
-            .Controller::input('term_end['.$id.']','Окончание аренды',$object['end_date'] ?? $period['end'],'date',true).'</div>';
+            .Controller::input('term_start['.$id.']',$label[0],$object['start_date'] ?? $period['start'],'date',true)
+            .Controller::input('term_end['.$id.']',$label[1],$object['end_date'] ?? $period['end'],'date',true).'</div>';
     }
 
     private static function periodDetails(array $objects,array $period): string
@@ -63,7 +64,7 @@ final class ContractObjectEditor
                 .self::dateFields($object,$period).'</div>';
         }
         return '<details class="registry-ui-form-disclosure" data-form-disclosure>'
-            .'<summary class="btn btn-secondary">Сроки по помещениям</summary>'
+            .'<summary class="btn btn-secondary">'.View::e($period['object_period_label'] ?? 'Сроки по помещениям').'</summary>'
             .'<div class="registry-ui-form-section">'.$body.'</div></details>';
     }
 }

@@ -43,7 +43,7 @@ final class LeaseCalculationAddenda
                 MAX(CASE WHEN d.id=c.servicing_document_id AND d.effective_date=c.servicing_effective_date THEN d.number END),
                 IF(COUNT(*)=1,MAX(d.number),NULL))
              FROM rental_documents d JOIN document_terms dt ON dt.document_id=d.id
-             WHERE d.contract_id=t.contract_id AND d.status='signed' AND d.applied=1 AND d.kind<>'termination'
+             WHERE d.contract_id=t.contract_id AND ".ManualAddendum::appliedSql('d')." AND d.kind<>'termination'
                  AND d.effective_date=t.effective_date AND (d.document_date IS NULL OR d.document_date<=?)
                  AND dt.object_id=t.object_id AND dt.start_date=t.start_date AND dt.end_date=t.end_date
                  AND dt.amount=t.amount) applied_number

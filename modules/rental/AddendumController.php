@@ -19,9 +19,11 @@ final class AddendumController {
         ]);
         $id = (int)($_GET['contract_id'] ?? 0);
         $c = $id?Access::contract($id):null;
+        $manualReview = ($_GET['review'] ?? '')==='manual';
         $rows = [
         ];
-        foreach (Controller::query('SELECT d.*,c.number base_number FROM rental_documents d JOIN contracts c ON c.id=d.contract_id WHERE (?=0 OR d.contract_id=?) AND '.WorkspaceReset::visibleSql('d').' ORDER BY d.id DESC', [
+        $filter = $manualReview ? " AND d.status='draft' AND JSON_CONTAINS_PATH(d.source_json,'one','$.manual_review')" : '';
+        foreach (Controller::query('SELECT d.*,c.number base_number FROM rental_documents d JOIN contracts c ON c.id=d.contract_id WHERE (?=0 OR d.contract_id=?) AND '.WorkspaceReset::visibleSql('d').$filter.' ORDER BY d.id DESC', [
             $id,
             $id
         ]) as $d) {
@@ -32,17 +34,25 @@ final class AddendumController {
                 if ($e->getCode() === 403)continue;
                 throw $e;
             }
-            $rows[] = [
+            $row = [
                 Controller::link('/rental/document?id='
                 . $d['id'],
                 'ДС №'
                 . $d['number']
                 . ' от '
                 . Documents::dateText($d['document_date'])),
-                View::e(Controller::status($d['status'])
+                View::e(ManualAddendum::stage($d)
                 . ($d['applied']?' · условия применены':'')),
                 View::e(Documents::dateText($d['effective_date']))
             ];
+            if ($c) {
+                $row[] = implode('<br>',array_map(View::e(...),AddendumChanges::describe(DB::pdo(),$d,$c)));
+            }
+            if ($manualReview) {
+                if (!$c) $row[] = Controller::link('/rental/contract?id='.$d['contract_id'],'№'.$d['base_number']);
+                $row[] = View::e(ManualAddendum::reason($d));
+            }
+            $rows[] = $row;
         }
         $actions = $c?RentalUI::button('Открыть договор', '/rental/contract?id='
         . $id):'';
@@ -51,13 +61,18 @@ final class AddendumController {
             'manager'
         ], true))$actions.=RentalUI::button('Создать допсоглашение', '/rental/addendum-form?contract_id='
         . $id, true);
-        return RentalUI::modal('Допсоглашения'
+        $columns = ['Документ','Стадия','Вступает в силу'];
+        if ($c) $columns[] = 'Что изменилось';
+        if ($manualReview) {
+            if (!$c) $columns[] = 'Договор';
+            $columns[] = 'Причина сверки';
+        }
+        if (!$manualReview && in_array(Auth::user()['role'],['manager','admin'],true)) {
+            $actions.=RentalUI::button('ДС на ручной сверке','/rental/documents?review=manual');
+        }
+        return RentalUI::modal(($manualReview?'ДС на ручной сверке':($c?'История допсоглашений':'Допсоглашения'))
         . ($c?' · '
-        . $c['number']:''), Controller::table([
-            'Документ',
-            'Стадия',
-            'Вступает в силу'
-        ], $rows), $actions, 'contracts-active');
+        . $c['number']:''), Controller::table($columns,$rows), $actions, 'contracts-active');
     }
     public static function indexation(): never
     {
@@ -91,6 +106,8 @@ final class AddendumController {
         $d = $id?self::record($id):null;
         $cid = (int)($d['contract_id'] ?? $_GET['contract_id'] ?? 0);
         $c = Access::contract($cid);
+        $manual = ($_GET['manual'] ?? '')==='1' || ($d && ManualAddendum::isManual($d));
+        if ($manual) \App\PagePolicy::requireCommand(ManualAddendum::SAVE);
         $continuation=ExpiryContinuation::editorContext($d,'addendum');
         if ($continuation && $continuation['contract_id']!==$cid) throw new RuntimeException('Уведомление относится к другому договору.',422);
         if ($c['status'] !== 'active' || ($d && ($d['applied'] || !in_array($d['status'], [
@@ -98,8 +115,11 @@ final class AddendumController {
             'returned'
         ], true) || ($d['status'] === 'returned' && $d['return_to'] !== 'manager'))))throw new RuntimeException('Редактирование ДС не назначено менеджеру.', 403);
         if ($d && $d['base_hash'] !== Evidence::documentBase(DB::pdo(), $cid))throw new RuntimeException('Исходные условия договора изменились.', 409);
-        if (!$d && !$continuation && !isset($_GET['object_scope'])) return DocumentCreator::render($c);
-        $selection = AddendumIndexation::selection($continuation ? [] : $_GET,$d);
+        if ($manual && (($d && $d['status']!=='draft') || $continuation)) {
+            throw new RuntimeException('Выберите действующий договор или черновик без согласованного уведомления.',409);
+        }
+        if (!$manual && !$d && !$continuation && !isset($_GET['object_scope'])) return DocumentCreator::render($c);
+        $selection = $manual ? ['scope'=>'change','percent'=>null] : AddendumIndexation::selection($continuation ? [] : $_GET,$d);
         $fixed = $selection['scope'] === 'same';
         $indexed = $selection['percent'] !== null;
         $effective = $d['effective_date'] ?? $continuation['offer']['new_start'] ?? date('Y-m-d');
@@ -135,6 +155,7 @@ final class AddendumController {
         $numberLabel=AddendumNumber::token($number);
         $baseLabel='к договору №'.$c['number'].($c['document_date']?' от '.Documents::dateText($c['document_date']):'');
         $title=($numberLabel!==''?'ДС №'.$numberLabel:'Допсоглашение').' '.$baseLabel;
+        if ($manual) $title = 'Ручной ввод ДС '.$baseLabel;
         $form = 'rental-addendum-form';
         $body = '<form id="'.$form.'" class="registry-ui-modal-grid" data-rental-contract-form data-rental-addendum-form'
             .' data-rental-addendum-base="'.View::e($baseLabel).'"'
@@ -144,7 +165,7 @@ final class AddendumController {
             .' method="post" action="/rental/action">'
             .'<input type="hidden" name="_csrf" value="'.View::e(Http::csrf()).'">'
             .'<input type="hidden" name="command_key" value="'.bin2hex(random_bytes(16)).'">'
-            .'<input type="hidden" name="action" value="'.($d?'document.edit':'document.create').'">'
+            .'<input type="hidden" name="action" value="'.($manual?ManualAddendum::SAVE:($d?'document.edit':'document.create')).'">'
             .'<input type="hidden" name="id" value="'.$id.'"><input type="hidden" name="version" value="'.($d['version'] ?? 0).'">'
             .'<input type="hidden" name="contract_id" value="'.$cid.'"><input type="hidden" name="base_version" value="'.$c['version'].'">'
             .'<input type="hidden" name="kind" value="renewal">'
@@ -153,13 +174,14 @@ final class AddendumController {
             .($continuation?ExpiryContinuation::fields($continuation).ExpiryContinuation::editorNote($continuation):'')
             .Controller::input('base_party','Контрагент',$party,'text',false);
         $body=str_replace('name="base_party"','name="base_party" readonly aria-readonly="true"',$body);
+        $body.=RentalUI::pairs([['Текущий срок аренды',Documents::dateText($c['start_date']).' — '.Documents::dateText($c['end_date'])]]);
         $body.='<div class="registry-ui-modal-grid registry-ui-modal-grid--reading">'
             .Controller::input('number','Номер допсоглашения',$number,'text',true)
             .Controller::input('document_date','Дата допсоглашения',$d['document_date'] ?? date('Y-m-d'),'date',true)
-            .Controller::input('start_date','Начало аренды',$start,'date',true)
-            .Controller::input('end_date','Окончание аренды',$end,'date',true)
+            .Controller::input('start_date','Начало нового срока аренды',$start,'date',true)
+            .Controller::input('end_date','Окончание нового срока аренды',$end,'date',true)
             .Controller::input('base_date','Дата базового договора',$d['base_date'] ?? $c['document_date'],'date',false)
-            .Controller::input('effective_date','Дата вступления в силу',$effective,'date',true).'</div>';
+            .Controller::input('effective_date','Новые условия действуют с',$effective,'date',true).'</div>';
         if ($indexed) {
             $body .= RentalUI::reviewSection('Индексация',DocumentCreator::percentField($selection['percent'])
                 .'<p data-rental-indexation-status class="field-msg'.($indexError!==''?' is-error':'').'" role="status">'
@@ -175,15 +197,22 @@ final class AddendumController {
         foreach ($terms as $term) if ($term['amount']!==null) $total=bcadd($total,$term['amount'],2);
         $options=$fixed?'':Availability::options(Availability::items($previewStart,$previewEnd,$cid,null,true));
         $body.=($fixed?'<input type="hidden" data-rental-fixed-extra-total value="'.View::e($partTotal).'">':'')
-            .ContractObjectEditor::render($terms,$options,$total,['start'=>$start,'end'=>$end],fixed:$fixed,indexed:$indexed)
-            .'<span class="registry-ui-modal-help">Новые условия применяются после подписания с даты вступления ДС в силу. Индивидуальные сроки помещений сохранены.</span>'
-            .($fixed?'':PartTerms::render(DB::pdo(),$d?'document':'contract',(int)($d['id'] ?? $cid),$start,$end)).'</form>';
+            .ContractObjectEditor::render($terms,$options,$total,[
+                'start'=>$start,'end'=>$end,'object_dates'=>['Начало аренды по объекту','Окончание аренды по объекту'],
+                'object_period_label'=>'Отдельные сроки по объектам',
+            ],fixed:$fixed,indexed:$indexed)
+            .'<span class="registry-ui-modal-help">Общий срок применяется ко всем объектам. Если у объекта свои даты, укажите их отдельно.'
+            .($manual?'':' Новые условия вступают в силу после подписания.').'</span>'
+            .($fixed?'':PartTerms::render(DB::pdo(),$d?'document':'contract',(int)($d['id'] ?? $cid),$start,$end))
+            .($manual?'<label class="registry-ui-checkbox"><input type="checkbox" name="manual_confirmed" value="1" required>'
+                .'<span>Я сверила даты, объекты и ставки. Если есть выставленные счета, запись останется на ручной сверке.</span></label>':'').'</form>';
         $actions = (!$d || $d['status'] === 'draft'?'<button class="btn btn-secondary" type="submit" form="'
         . $form
         . '" name="intent" value="draft">Сохранить в черновиках</button>':'')
         . '<button class="btn btn-primary" type="submit" form="'
         . $form
         . '" name="intent" value="submit">Отправить на согласование</button>';
+        if ($manual) $actions = '<button class="btn btn-primary" type="submit" form="'.$form.'">Проверить и внести ДС</button>';
         return RentalUI::modal($title, $body, $actions, 'contracts-active', true);
     }
     public static function card():string {
@@ -194,6 +223,7 @@ final class AddendumController {
             (int)$d['contract_id']
         ])[0] ?? throw new RuntimeException('Договор не найден.', 404);
         $role = Auth::user()['role'];
+        $manual = ManualAddendum::isManual($d);
         $target = match ($d['status']) {
             'legal' => 'lawyer', 'accounting', 'approved' => 'accountant', 'returned' => $d['return_to'] ?? 'manager', default => 'manager'
         };
@@ -201,12 +231,14 @@ final class AddendumController {
         $delivery=Delivery::presentation(\App\DB::pdo(),'document',$id);
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         $body.=RentalUI::notice();
-        $body.=RentalUI::alert($d['status'] === 'cancelled'?'Проект аннулирован':($d['status'] === 'returned'?'Возврат на доработку':($d['status'] === 'signed'?'Соглашение подписано':'Согласование допсоглашения')), $d['reason']?:($d['status'] === 'draft'?'Черновик допсоглашения. Согласование ещё не начато.':'Текущий исполнитель: '
+        $body.=($manual && $d['status']!=='cancelled')
+            ? RentalUI::alert(ManualAddendum::stage($d),ManualAddendum::reason($d) ?: 'Условия договора обновлены.', $d['applied']?'info':'warning')
+            : RentalUI::alert($d['status'] === 'cancelled'?'Проект аннулирован':($d['status'] === 'returned'?'Возврат на доработку':($d['status'] === 'signed'?'Соглашение подписано':'Согласование допсоглашения')), $d['reason']?:($d['status'] === 'draft'?'Черновик допсоглашения. Согласование ещё не начато.':'Текущий исполнитель: '
         . $target), in_array($d['status'], [
             'returned',
             'cancelled'
-        ], true)?'error':'info')
-        . RentalUI::pairs([
+        ], true)?'error':'info');
+        $body.=RentalUI::pairs([
             [
                 'Номер ДС',
                 $d['number']
@@ -217,7 +249,7 @@ final class AddendumController {
             ],
             [
                 'Стадия',
-                Controller::status($d['status'])
+                ManualAddendum::stage($d)
             ],
             [
                 'Начало новых условий',
@@ -260,9 +292,9 @@ final class AddendumController {
             'Окончание',
             'В месяц с НДС'
         ], $rows)
-        . '<span class="registry-ui-modal-help">ДС содержит полный новый состав условий. Обеспечение и первый арендный счёт выставляются только по добавленным помещениям и уходят вместе с ДС.</span>'
+        . ($manual?'':'<span class="registry-ui-modal-help">ДС содержит полный новый состав условий. Обеспечение и первый арендный счёт выставляются только по добавленным помещениям и уходят вместе с ДС.</span>')
         . '<div class="demo-row">'
-        . RentalUI::button('Сформировать и посмотреть', '/rental/addendum-preview?id='
+        . RentalUI::button(self::canPreviewDraft($d) ? 'Посмотреть проект' : 'Файлы допсоглашения', '/rental/addendum-preview?id='
         . $id)
         . RentalUI::button('Счета', '/rental/invoice-list?contract_id='
         . $c['id'])
@@ -285,9 +317,14 @@ final class AddendumController {
             'cancelled'
         ], true)) {
             if ($d['status'] === 'draft' || ($d['status'] === 'returned' && $target === 'manager')) {
-                $actions.=RentalUI::button('Редактировать черновик', '/rental/addendum-form?id='
+                $actions.=RentalUI::button($manual?'Редактировать запись':'Редактировать черновик', '/rental/addendum-form?id='
                 . $id);
-                $add('Отправить на согласование', 'document.submit', true);
+                if (!$manual) {
+                    if ($d['status']==='draft' && \App\PagePolicy::level(\App\PagePolicy::commandPage(ManualAddendum::SAVE),Auth::user())>=2) {
+                        $actions.=RentalUI::button('Внести действующее ДС','/rental/addendum-form?id='.$id.'&manual=1');
+                    }
+                    $add('Отправить на согласование', 'document.submit', true);
+                }
             }
             if (in_array($d['status'], [
                 'legal',
@@ -419,9 +456,40 @@ final class AddendumController {
         . '<button class="btn btn-secondary" name="format" value="pdf">Сформировать PDF</button>'
         . '</form>';
     }
+    private static function canPreviewDraft(array $d): bool
+    {
+        return in_array(Auth::user()['role'],['manager','admin'],true)
+            && ($d['status']==='draft' || ($d['status']==='returned' && $d['return_to']==='manager'));
+    }
+
     public static function preview():string {
         Auth::requirePermission('rental.read');
         $d = self::record((int)($_GET['id'] ?? 0));
+        if (isset($_GET['word'])) {
+            $bytes = Documents::draftAddendum((int)$d['id'],(int)($_GET['version'] ?? 0),true);
+            header('Content-Type: '.DocxTemplate::MIME);
+            header('Content-Disposition: attachment; filename="addendum-draft.docx"; filename*=UTF-8\'\''.rawurlencode('Проект ДС №'.$d['number'].'.docx'));
+            header('Cache-Control: no-store');
+            echo $bytes;
+            exit;
+        }
+        if (self::canPreviewDraft($d)) {
+            $actions = RentalUI::button('Вернуться к карточке','/rental/document?id='.$d['id']);
+            try {
+                $blocks = Documents::draftAddendum((int)$d['id'],(int)$d['version']);
+                $body = '';
+                foreach ($blocks as $block) {
+                    $body .= $block['heading']
+                        ? '<h3 class="registry-ui-modal-summary">'.View::e($block['text']).'</h3>'
+                        : '<p>'.View::e($block['text']).'</p>';
+                }
+                $actions .= '<a class="btn btn-secondary" href="/rental/addendum-preview?id='.$d['id'].'&amp;word=1&amp;version='.$d['version'].'">Скачать проект Word</a>';
+            } catch (RuntimeException $error) {
+                if ($error instanceof \PDOException) throw $error;
+                $body = '<p class="field-msg is-error" role="alert">'.View::e($error->getMessage()).'</p>';
+            }
+            return RentalUI::modal('Проект ДС №'.$d['number'].' к договору №'.$d['base_number'],$body,$actions,'contracts');
+        }
         $rows = [
         ];
         foreach (Controller::query("SELECT * FROM rental_files WHERE entity_type='document' AND entity_id=? ORDER BY created_at DESC", [
