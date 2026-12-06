@@ -110,7 +110,7 @@ final class Service {
         };
     }
 
-    public static function command(string $action, array $in, ?int &$freshCommittedEventId=null, ?ContractReviewFiles $materials=null, ?InventoryPhoto $inventoryPhoto=null): array {
+    public static function command(string $action, array $in, ?int &$freshCommittedEventId=null, ?ContractReviewFiles $materials=null, ?InventoryPhoto $inventoryPhoto=null, ?AddendumReviewWord $reviewWord=null): array {
         $freshCommittedEventId=null;
         if ($action === TermEndCorrection::ACTION) TermEndCorrection::requireOperator();
         if ($action === ArchivedRentCorrection::ACTION) ArchivedRentCorrection::requireOperator();
@@ -139,6 +139,9 @@ final class Service {
         if ($inventoryPhoto && ($action!==PremisesInventory::SAVE || ($in['item_id']??'')!=='' || DB::pdo()->inTransaction())) {
             throw new RuntimeException('Фото можно приложить при создании позиции описи.',409);
         }
+        if ($reviewWord && (!in_array($action,AddendumReviewWord::ACTIONS,true) || DB::pdo()->inTransaction())) {
+            throw new RuntimeException('Редакцию Word можно приложить при сохранении проекта ДС.',409);
+        }
         $key = (string)($in['command_key'] ?? '');
         if (!preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $key))throw new RuntimeException('Отсутствует идентификатор команды.');
         $epoch=(string)DB::pdo()->query('SELECT epoch FROM rental_runtime_context WHERE id=1')->fetchColumn();
@@ -149,12 +152,13 @@ final class Service {
         ];
         if ($materials) $fingerprintParts[]=$materials->fingerprint();
         if ($inventoryPhoto) $fingerprintParts['inventory_photo']=$inventoryPhoto->fingerprint();
+        if ($reviewWord) $fingerprintParts['addendum_review_word']=$reviewWord->fingerprint();
         // Preserve legacy retries until the first explicit baseline restore creates a new era.
         if (DB::pdo()->query("SELECT 1 FROM rental_facts WHERE namespace='zero_point_runtime' AND source_key='active'")->fetchColumn()) $fingerprintParts[]=$epoch;
         $fp = hash('sha256', Importer::json($fingerprintParts));
         $pendingEventId=null;
         $createdFiles=[];
-        $run=function(PDO $p)use($u, $key, $fp, $action, $in, $epoch, $materials, $inventoryPhoto, &$pendingEventId, &$createdFiles) {
+        $run=function(PDO $p)use($u, $key, $fp, $action, $in, $epoch, $materials, $inventoryPhoto, $reviewWord, &$pendingEventId, &$createdFiles) {
             $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
             if ((string)$p->query('SELECT epoch FROM rental_runtime_context WHERE id=1')->fetchColumn()!==$epoch)
                 throw new RuntimeException('Данные восстановлены. Откройте форму заново.',409);
@@ -172,7 +176,7 @@ final class Service {
             if ($action === 'contract.packet' && $eventContext !== null && $validatedPacket !== null) {
                 $eventContext['accountant_confirmation_summary'] = $validatedPacket['view']['accountant_confirmation_summary'];
             }
-            $r = self::execute($p, $u, $action, $in, materials:$materials,createdFiles:$createdFiles,inventoryPhoto:$inventoryPhoto);
+            $r = self::execute($p, $u, $action, $in, materials:$materials,createdFiles:$createdFiles,inventoryPhoto:$inventoryPhoto,reviewWord:$reviewWord);
             $p->prepare('INSERT INTO rental_commands(command_key,action,fingerprint,result_json) VALUES(?,?,?,?)')->execute([
                 $key,
                 $action,
@@ -299,7 +303,7 @@ final class Service {
         foreach ($terms as $term)$p->prepare("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,source_json) VALUES(?,?,?,?,?,'{}')")->execute($term);
     }
 
-    private static function execute(PDO $p, array $u, string $action, array $in, ?string $eventAction = null, ?ContractReviewFiles $materials=null,array &$createdFiles=[],?InventoryPhoto $inventoryPhoto=null): array {
+    private static function execute(PDO $p, array $u, string $action, array $in, ?string $eventAction = null, ?ContractReviewFiles $materials=null,array &$createdFiles=[],?InventoryPhoto $inventoryPhoto=null,?AddendumReviewWord $reviewWord=null): array {
         if ($action!==LegalHandoff::BLOCK && in_array($action,LegalHandoff::ACTIONS,true))
             return LegalHandoff::execute($p,$u,$action,$in,$materials);
         if (in_array($action,OnecRequest::ACTIONS,true)) return OnecRequest::execute($p,$u,$action,$in);
@@ -886,6 +890,6 @@ final class Service {
                 'message' => 'Статус контрагента сохранён.'
             ];
         }
-        return ExtraService::execute($p, $u, $action, $in);
+        return ExtraService::execute($p, $u, $action, $in,$reviewWord,$createdFiles);
     }
 }

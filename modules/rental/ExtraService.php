@@ -26,7 +26,7 @@ final class ExtraService {
         ]);
     }
 
-    public static function execute(PDO $p, array $u, string $action, array $in): array {
+    public static function execute(PDO $p, array $u, string $action, array $in, ?AddendumReviewWord $reviewWord=null,array &$createdFiles=[]): array {
         $id = (int)($in['id'] ?? 0);
         $message = 'Изменение сохранено.';
         if (str_starts_with($action, 'invoice.'))return FinanceService::execute($p, $u, $action, $in);
@@ -316,7 +316,7 @@ final class ExtraService {
             ];
         }
         if (str_starts_with($action, 'template.')) return TemplateService::execute($p,$u,$action,$in);
-        if (str_starts_with($action, 'document.'))return self::document($p, $u, $action, $in);
+        if (str_starts_with($action, 'document.'))return self::document($p, $u, $action, $in,$reviewWord,$createdFiles);
         if ($action === 'reconcile.finance' || $action === 'reconcile.legal') {
             $c = Service::get($p, 'contracts', $id);
             Service::version($c, $in);
@@ -366,7 +366,7 @@ final class ExtraService {
         throw new RuntimeException('Неизвестное действие.');
     }
 
-    private static function document(PDO $p, array $u, string $action, array $in): array {
+    private static function document(PDO $p, array $u, string $action, array $in, ?AddendumReviewWord $reviewWord=null,array &$createdFiles=[]): array {
         $id = (int)($in['id'] ?? 0);
         $d = $id?Service::get($p, 'rental_documents', $id):null;
         if ($d)Service::version($d, $in);
@@ -557,6 +557,10 @@ final class ExtraService {
                 return ['id'=>$id,'message'=>$review ?: 'Условия договора обновлены вручную.'];
             }
             if ($status === 'legal')Addenda::reserve($p, $c, $id);
+            if ($reviewWord) {
+                $version=(int)Service::get($p,'rental_documents',$id)['version'];
+                $reviewWord->save($p,$id,$version,$createdFiles);
+            }
             Service::event($p, $u, $action, 'Сохранено ДС №'
             . $number
             . ' к договору '

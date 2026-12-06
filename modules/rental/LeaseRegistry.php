@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{Auth,DB,People,View};
+use PDO;
 
 final class LeaseRegistry
 {
@@ -36,6 +37,53 @@ final class LeaseRegistry
         return $days===0?'Аренда заканчивается сегодня':($days>0
             ?ObjectFacts::days($days).' до окончания аренды'
             :'Аренда закончилась '.ObjectFacts::days(-$days).' назад');
+    }
+
+    public static function expiryProgress(PDO $db,string $today): array
+    {
+        $read=$db->prepare("SELECT c.id,c.end_date,notice.fact_json notice_json,successor.status successor_status,
+            (SELECT d.status FROM rental_documents d WHERE d.contract_id=c.id AND d.applied=0
+                AND (d.status='sent' OR (d.status='signed' AND d.end_date>c.end_date))
+                AND ".WorkspaceReset::visibleSql('d')."
+                ORDER BY d.id DESC LIMIT 1) addendum_status,
+            EXISTS(SELECT 1 FROM rental_documents d WHERE d.contract_id=c.id AND d.kind='renewal' AND d.applied=0
+                AND d.status<>'cancelled' AND d.end_date>c.end_date AND ".WorkspaceReset::visibleSql('d')."
+                AND (d.status IN ('sent','signed')
+                    OR EXISTS(SELECT 1 FROM reservations r WHERE r.document_id=d.id AND r.status='active'))) planned,
+            EXISTS(SELECT 1 FROM rental_documents d WHERE d.contract_id=c.id AND d.kind='renewal' AND d.applied=1
+                AND d.end_date=c.end_date AND d.source_json->>'$.change_baseline.end_date'<c.end_date) renewed
+            FROM contracts c
+            LEFT JOIN rental_facts notice ON notice.namespace=? AND notice.operative=1
+                AND notice.source_key=CONCAT(c.id,':',c.end_date)
+            LEFT JOIN rental_facts continuation ON continuation.namespace=? AND continuation.operative=1
+                AND continuation.source_key=CONCAT(c.id,':',c.end_date)
+            LEFT JOIN contracts successor ON continuation.fact_json->>'$.kind'='contract'
+                AND successor.id=CAST(continuation.fact_json->>'$.id' AS UNSIGNED)
+                AND ".WorkspaceReset::visibleSql('successor')."
+            WHERE c.status='active' AND c.end_date IS NOT NULL");
+        $read->execute([ExpiryNotice::NS,ExpiryContinuation::NS]);
+        $progress=[];
+        foreach ($read->fetchAll() as $row) {
+            $severity=self::expiry($row['end_date'],$today);
+            $notice=Importer::decodeExact($row['notice_json'] ?? '{}');
+            $notified=isset($notice['sent']) && in_array($notice['state'],['sent','replied'],true);
+            $successorSent=in_array($row['successor_status'],['sent','signed','active'],true);
+            $ending=$severity!=='' && !$row['planned'] && !$successorSent;
+            [$color,$label]=match (true) {
+                in_array($row['successor_status'],['signed','active'],true) => ['gray','Новый договор оформлен'],
+                $row['successor_status']==='sent' => ['green','Новый договор направлен на подпись'],
+                $row['addendum_status']==='signed' => ['blue','ДС подписано, ожидает вступления в силу'],
+                $row['addendum_status']==='sent' => ['green','ДС направлено на подпись'],
+                $notified => ['blue','Уведомление об окончании направлено'],
+                $ending => [$severity,$row['end_date']<$today?'Срок аренды закончился':'Приближается окончание срока'],
+                $row['renewed'] && $severity==='' => ['gray','Продление оформлено'],
+                default => ['',''],
+            };
+            $progress[(int)$row['id']]=[
+                'color'=>$color,'label'=>$label,'ending'=>$ending,'reminder'=>$ending && !$notified ? $severity : '',
+            ];
+        }
+        return $progress;
     }
 
     public static function commentHtml(array $view): string
@@ -86,11 +134,12 @@ final class LeaseRegistry
             ?$_GET['type']:'all';
         $flag=(string)($_GET['flag'] ?? 'all');
         if (!in_array($flag,$active?['all','ending','review']:['all','ended','closed'],true)) $flag='all';
-        $tasks=Indicators::tasks(null,null,[$page]);
         $items=[];
         $states=$active?"('active','reconciling')":"('ended','closed')";
         $contracts=Controller::query('SELECT c.*,p.name party_name,p.inn party_inn FROM contracts c JOIN parties p ON p.id=c.party_id WHERE c.status IN '.$states.' ORDER BY c.id DESC');
         $today=date('Y-m-d');
+        $progress=$active?self::expiryProgress(DB::pdo(),$today):[];
+        $tasks=Indicators::tasks($today,null,[$page],expiryProgress:$progress);
         $addenda=$active?LeaseCalculationAddenda::byContract(DB::pdo(),$contracts,$today):[];
         $packages=$active?RecentContractPackages::byContract(DB::pdo(),$today):[];
         foreach ($contracts as $contract) {
@@ -109,10 +158,12 @@ final class LeaseRegistry
                 } catch (\RuntimeException $error) {if($error instanceof \PDOException)throw $error;}
                 if (OccupiedBilling::noPhysicalReturn(DB::pdo(),$contract)) $reviews['act']=$reviews['return_not_applicable']=true;
             }
-            $planned=Controller::query("SELECT COUNT(*) n FROM rental_documents d WHERE d.contract_id=? AND d.kind='renewal' AND d.applied=0 AND d.status<>'cancelled' AND d.end_date>? AND (d.status IN ('sent','signed') OR EXISTS(SELECT 1 FROM reservations r WHERE r.document_id=d.id AND r.status='active'))",[$contract['id'],$contract['end_date']])[0]['n'];
-            $ending=$contract['status']==='active' && !$planned && self::expiry($contract['end_date'],$today)!=='';
+            $cycle=$progress[$contract['id']] ?? [];
+            $ending=$cycle['ending'] ?? false;
             $view=self::projection($contract,$user['role'],$tasks,$closed,$ending,$reviews);
+            $view['expiry_stage']=$cycle['label'] ?? '';
             $view['package']=$packages[$contract['id']]??null;
+            $view['color']=$active?(($cycle['color'] ?? '') ?: ($view['package']?'green':$view['severity'])):'gray';
             $groups=[];
             foreach (Controller::query('SELECT o.type,o.name FROM contract_objects co JOIN rental_objects o ON o.id=co.object_id WHERE co.contract_id=? ORDER BY o.id',[$contract['id']]) as $object) {
                 $groups[$object['type'] ?: 'Объекты'][]=$object['name'];
@@ -127,7 +178,8 @@ final class LeaseRegistry
             $responsible=implode('; ',array_map(fn($role)=>People::workflowName($role),$view['responsible']));
             $addendum=implode(', ',$addenda[$contract['id']] ?? []);
             if (!WorkRegistry::matches($query,[$contract['number'],$addendum,$contract['document_date'],$contract['party_name'],$contract['party_inn'],
-                RegistryState::date($contract['start_date']),RegistryState::date($view['end']),strip_tags($objects),$view['stage'],$view['comment'],$view['expiry_comment'],$contract['amount'],$responsible])) continue;
+                RegistryState::date($contract['start_date']),RegistryState::date($view['end']),strip_tags($objects),$view['stage'],
+                $view['expiry_stage'],$view['comment'],$view['expiry_comment'],$contract['amount'],$responsible])) continue;
             $items[]=compact('contract','view','objects','responsible','addendum');
         }
         $tabs=self::tabs($items,$active);
@@ -136,10 +188,11 @@ final class LeaseRegistry
             ['contract'=>$contract,'view'=>$view,'objects'=>$objects,'responsible'=>$responsible,'addendum'=>$addendum]=$item;
             if (!self::selected($item,$flag)) continue;
             if ($contract['amount']!==null) {$sum=bcadd($sum,$contract['amount'],2);$known++;}
-            $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['package']?'green':$view['severity']).'" data-rental-url="/rental/contract?id='.(int)$contract['id'].'" tabindex="0"',
+            $stage=$view['closed']?'<strong class="registry-ui-success">'.View::e($view['stage']).'</strong>':View::e($view['stage']);
+            if ($view['expiry_stage']!=='') $stage.='<div class="registry-ui-secondary">'.View::e($view['expiry_stage']).'</div>';
+            $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['color']).'" data-rental-url="/rental/contract?id='.(int)$contract['id'].'" tabindex="0"',
                 View::e($contract['number']),...($active?[View::e($addendum ?: '—')]:[]),View::e($contract['party_name']),RegistryState::date($contract['start_date']),RegistryState::date($view['end']),$objects,
-                $view['closed']?'<strong class="registry-ui-success">'.View::e($view['stage']).'</strong>':View::e($view['stage']),
-                self::commentHtml($view),Controller::money($contract['amount']),View::e($responsible ?: '—')];
+                $stage,self::commentHtml($view),Controller::money($contract['amount']),View::e($responsible ?: '—')];
         }
         $actions=$active && in_array($user['role'],['manager','admin'],true) && Auth::can('rental.write')
             && \App\PagePolicy::level('rental.contracts',$user)>=2?RentalUI::button('Создать договор','/rental/new-contract',true):'';
@@ -186,7 +239,9 @@ final class LeaseRegistry
             $colors=$active && $flag==='all'?[2=>'green',3=>'blue']:['red','yellow','green','blue'];
             $counts=[0,0,0,0];
             foreach ($visible as $item) {
-                $index=array_search(!empty($item['view']['package'])?'green':$item['view']['severity'],$colors,true);
+                $view=$item['view'];
+                $color=$active && isset($view['color'])?$view['color']:(!empty($view['package'])?'green':$view['severity']);
+                $index=array_search($color,$colors,true);
                 if ($index!==false) $counts[$index]++;
             }
             $tabs[$flag]=[$label,count($visible),$counts];

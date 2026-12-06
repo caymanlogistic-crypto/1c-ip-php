@@ -162,7 +162,7 @@ final class AddendumController {
             .' data-rental-period-start="'.View::e($start).'" data-rental-period-end="'.View::e($end).'"'
             .(!$fixed?' data-rental-availability-url="/rental/availability?mode=contract&amp;contract_id='.$cid.'"':'')
             .($indexed?' data-rental-indexation-url="/rental/addendum-indexation?contract_id='.$cid.'" data-indexation-ready="'.($quote?'true':'false').'"':'')
-            .' method="post" action="/rental/action">'
+            .' method="post" action="/rental/action"'.($manual?'':' enctype="multipart/form-data"').'>'
             .'<input type="hidden" name="_csrf" value="'.View::e(Http::csrf()).'">'
             .'<input type="hidden" name="command_key" value="'.bin2hex(random_bytes(16)).'">'
             .'<input type="hidden" name="action" value="'.($manual?ManualAddendum::SAVE:($d?'document.edit':'document.create')).'">'
@@ -204,6 +204,7 @@ final class AddendumController {
             .'<span class="registry-ui-modal-help">Общий срок применяется ко всем объектам. Если у объекта свои даты, укажите их отдельно.'
             .($manual?'':' Новые условия вступают в силу после подписания.').'</span>'
             .($fixed?'':PartTerms::render(DB::pdo(),$d?'document':'contract',(int)($d['id'] ?? $cid),$start,$end))
+            .($manual?'':AddendumReviewWord::fields($d))
             .($manual?'<label class="registry-ui-checkbox"><input type="checkbox" name="manual_confirmed" value="1" required>'
                 .'<span>Я сверила даты, объекты и ставки. Если есть выставленные счета, запись останется на ручной сверке.</span></label>':'').'</form>';
         $actions = (!$d || $d['status'] === 'draft'?'<button class="btn btn-secondary" type="submit" form="'
@@ -293,6 +294,7 @@ final class AddendumController {
             'В месяц с НДС'
         ], $rows)
         . ($manual?'':'<span class="registry-ui-modal-help">ДС содержит полный новый состав условий. Обеспечение и первый арендный счёт выставляются только по добавленным помещениям и уходят вместе с ДС.</span>')
+        . AddendumReviewWord::presentation($d)
         . '<div class="demo-row">'
         . RentalUI::button(self::canPreviewDraft($d) ? 'Посмотреть проект' : 'Файлы допсоглашения', '/rental/addendum-preview?id='
         . $id)
@@ -420,7 +422,8 @@ final class AddendumController {
         . '" value="1" required><span>'
         . $label
         . '</span></label>';
-        if ($action === 'document.legal')$extra = AuxController::uploadForm($d, 'lawyer-file', 'Актуальный Word или PDF', 'document')
+        if ($action === 'document.legal')$extra = AddendumReviewWord::presentation($d)
+        . AuxController::uploadForm($d, 'lawyer-file', 'Актуальный Word или PDF', 'document')
         . self::generateForm($d);
         $fid = 'rental-ds-action';
         $body = '<form id="'
@@ -488,7 +491,8 @@ final class AddendumController {
                 if ($error instanceof \PDOException) throw $error;
                 $body = '<p class="field-msg is-error" role="alert">'.View::e($error->getMessage()).'</p>';
             }
-            return RentalUI::modal('Проект ДС №'.$d['number'].' к договору №'.$d['base_number'],$body,$actions,'contracts');
+            return RentalUI::modal('Проект ДС №'.$d['number'].' к договору №'.$d['base_number'],
+                AddendumReviewWord::presentation($d).$body,$actions,'contracts');
         }
         $rows = [
         ];

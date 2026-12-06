@@ -47,7 +47,7 @@ final class Indicators {
         $reference = SourceCalendar::registered() ?? throw new \RuntimeException('CALENDAR_REFERENCE_UNAVAILABLE');
         return $reference->workdays($from, $to);
     }
-    public static function tasks(?string $today = null, ?string $time = null, ?array $allowedPages = null, ?ObjectReadModel $objects = null):array {
+    public static function tasks(?string $today = null, ?string $time = null, ?array $allowedPages = null, ?ObjectReadModel $objects = null, ?array $expiryProgress = null):array {
         if (!\App\Auth::can('rental.read'))return [
         ];
         $allowedPages = self::scope($allowedPages);
@@ -135,17 +135,10 @@ final class Indicators {
                 }
             }
             if ($status === 'active') {
-                $q = DB::pdo()->prepare("SELECT COUNT(*) FROM rental_documents d WHERE d.contract_id=? AND d.kind='renewal' AND d.applied=0 AND d.status<>'cancelled' AND d.end_date>? AND (d.status IN ('sent','signed') OR EXISTS(SELECT 1 FROM reservations r WHERE r.document_id=d.id AND r.status='active'))");
-                $q->execute([
-                    $id,
-                    $c['end_date']
-                ]);
-                if (!$q->fetchColumn() && $c['end_date']) {
-                    $severity = LeaseRegistry::expiry($c['end_date'],$today);
-                    if ($severity)$add('contract', $id, 'manager', $severity, 'contracts-active', 'Окончание '
-                    . $c['end_date']
-                    . ': выберите пролонгацию или завершение', $id);
-                }
+                $expiryProgress ??= LeaseRegistry::expiryProgress(DB::pdo(),$today);
+                $severity=$expiryProgress[$id]['reminder'] ?? '';
+                if ($severity!=='') $add('contract', $id, 'manager', $severity, 'contracts-active', 'Окончание '
+                    . $c['end_date'] . ': выберите пролонгацию или завершение', $id);
                 if ($managed && !$c['signed']) {
                     $add('contract', $id, 'manager', 'yellow', 'contracts-active', 'Получить подписи обеих сторон', $id);
                     $add('contract', $id, 'director', 'blue', 'contracts-active', 'Ожидается подписанный экземпляр', $id);

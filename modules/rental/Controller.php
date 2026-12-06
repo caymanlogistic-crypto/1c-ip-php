@@ -1212,7 +1212,9 @@ final class Controller {
             $materials=$legalUpload || in_array($action,ContractReviewFiles::ACTIONS,true)
                 ? ContractReviewFiles::fromRequest($_FILES,$_POST,$legalUpload) : null;
             $inventoryPhoto=$action===PremisesInventory::SAVE ? InventoryPhoto::fromUpload($_FILES['inventory_photo']??null) : null;
-            $result = Service::command($action, $in, $freshCommittedEventId,$materials,$inventoryPhoto);
+            $reviewWord=in_array($action,AddendumReviewWord::ACTIONS,true)
+                ? AddendumReviewWord::fromUpload($_FILES['addendum_review_word'] ?? null) : null;
+            $result = Service::command($action, $in, $freshCommittedEventId,$materials,$inventoryPhoto,$reviewWord);
             if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch']);
             if (in_array($action,RentalServices::ACTIONS,true) && !empty($result['service_id'])) $target='/rental/service?id='.$result['service_id'];
             if ($action===PremisesInventory::MOVE) $target='/rental/object-inventory?id='.(int)$result['id'];
