@@ -1,0 +1,112 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__).'/app/bootstrap.php';
+
+use App\DB;
+use Modules\Integrations\Config;
+use Modules\Rental\{Importer, Service, VariableExpenses};
+
+$db = DB::pdo();
+if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
+    || getenv('APP_STAND') || getenv('IPPHP_ALLOW_EXTERNAL')) {
+    throw new RuntimeException('Run on an isolated variable-expenses fixture database.');
+}
+
+function verify(bool $condition,string $message): void
+{
+    if (!$condition) throw new RuntimeException($message);
+}
+
+function rejected(callable $run,int $code): void
+{
+    try {
+        $run();
+    } catch (RuntimeException $error) {
+        if ($error->getCode()===$code) return;
+        throw $error;
+    }
+    throw new RuntimeException('Expected refusal '.$code);
+}
+
+$month = VariableExpenses::MONTH;
+$db->beginTransaction();
+try {
+    $actor = $db->prepare('INSERT INTO users(username,name,password_hash,role) VALUES(?,?,?,?)');
+    $actor->execute(['variable-test-accountant','Бухгалтер для проверки','unused','accountant']);
+    $accountant = (int)$db->lastInsertId();
+    $actor->execute(['variable-test-manager','Менеджер для проверки','unused','manager']);
+    $manager = (int)$db->lastInsertId();
+    $db->exec("INSERT INTO parties(id,name,source_json) VALUES(999991,'Проверочный арендатор','{}')");
+    $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,source_json)
+        VALUES(999991,'TEST-VE',999991,'2026-11-16','2027-01-31','active','{}')");
+    $offices = [
+        ['3Н/5','77:07:0013001:4645','100505600033','90271853','320abec3-0c04-489a-b780-8162e4cba93a'],
+        ['15Н/5','77:07:0013001:4657','100505600155','90271866','de8bb5b1-010b-4ee2-bdaf-ddd840a0382b'],
+        ['06Н/6','77:07:0013001:4619','100505600164','90271990','128f0a9b-ccde-4cab-a7b8-d33e4dfcea0f'],
+    ];
+    $cadastre = $db->prepare("INSERT INTO cadastre(id,number,area,source_json) VALUES(?,?,100,'{}')");
+    $object = $db->prepare("INSERT INTO rental_objects(id,name,type,area,cadastre_id,source_json) VALUES(?,?,'Офис',100,?,'{}')");
+    $relation = $db->prepare('INSERT INTO contract_objects(contract_id,object_id) VALUES(999991,?)');
+    $document = $db->prepare('INSERT INTO external_documents(id,provider,source_id,document_date,title,amount,raw_sha256,raw_path,batch_id)
+        VALUES(?,?,?,?,?,?,?,?,?)');
+    $details = $db->prepare("INSERT INTO external_document_details(document_id,account_display,search_text) VALUES(?,?,'')");
+    $attachment = $db->prepare("INSERT INTO external_files(id,document_id,source_id,filename,mime,sha256,byte_size,private_path,provenance)
+        VALUES(?,?,?,'receipt.pdf','application/pdf',?,5,?,'native')");
+    $raw = Importer::json(['fields'=>['record'=>['value'=>['period'=>$month.'-01',
+        'charge'=>'1000.20','charge_correct'=>'-10.00','total'=>'900.00']]]]);
+    $blob = Config::store()->put('raw',$raw);
+    $pdf = "%PDF-";
+    $pdfPath = Config::store()->put('native',$pdf);
+    foreach ($offices as $index=>[$name,$number,$pik,$water,$waterId]) {
+        $id = 999991+$index;
+        $cadastre->execute([$id,$number]);
+        $object->execute([$id,$name,$id]);
+        if ($index<2) $relation->execute([$id]);
+        foreach ([
+            ['pik',$pik,'2026-11-01',sprintf('00000000-0000-0000-1000-%012d',$id),'900.00'],
+            ['mosvodokanal',$water,'2026-12-03',$waterId,'23.45'],
+        ] as [$provider,$account,$date,$uid,$amount]) {
+            $document->execute([$uid,$provider,$uid,$date,'Проверочная квитанция',$amount,hash('sha256',$raw),$blob,$uid]);
+            $details->execute([$uid,$account]);
+            $attachment->execute([$uid,$uid,$uid,hash('sha256',$pdf),$pdfPath]);
+        }
+    }
+
+    $registry = VariableExpenses::registry($db,$month);
+    verify($registry['summary']['expected']===46 && $registry['summary']['received']===6,'Receipt coverage');
+    verify($registry['summary']['vacant_total']==='1023.65','Vacant costs should use current charges, excluding balances and adjustments');
+    verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
+    $group = $registry['groups'][999991];
+    verify(count($group['rooms'])===2 && $group['ready'],'One invoice group for both premises on the same contract');
+    $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1535,47',
+        'command_key'=>bin2hex(random_bytes(16))];
+    $_SESSION=['user_id'=>$manager,'auth_version'=>1];
+    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,$input),403);
+    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    $result = Service::command(VariableExpenses::REVIEW,$input);
+    verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
+    $record = ['version'=>1,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
+        'invoice_date'=>$month.'-30','edo'=>'sent']+$input;
+    rejected(static fn()=>Service::command(VariableExpenses::RECORD,$record),422);
+    $record['edo'] = 'no_exchange';
+    Service::command(VariableExpenses::RECORD,$record);
+    $summary = VariableExpenses::registry($db,$month)['summary'];
+    verify($summary['approved_total']==='1535.47' && $summary['onec']===1 && $summary['sent']===0
+        && $summary['without_edo']===1,'The invoice amount and separate EDO state are preserved');
+    rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
+    Service::command(VariableExpenses::RECORD,['version'=>2,'command_key'=>bin2hex(random_bytes(16)),
+        'edo'=>'sent','edo_reference'=>'проверка-отправки-1']+$record);
+    verify(VariableExpenses::registry($db,$month)['summary']['sent']===1,'EDO submission needs an explicit record');
+    $db->exec("DELETE FROM contract_objects WHERE contract_id=999991");
+    $updated = VariableExpenses::registry($db,$month);
+    verify($updated['summary']['approved']===0 && $updated['summary']['sent']===1,'A refresh preserves prior external records');
+    verify(!$updated['groups'][999991]['ready'],'Changed occupancy cannot be reissued from the old basis');
+    echo "Receipt coverage, monthly occupancy, monetary basis, permissions and command replay OK\n";
+} catch (Throwable $failure) {
+    fwrite(STDERR,$failure->getMessage().PHP_EOL);
+    $failed = true;
+} finally {
+    $db->rollBack();
+}
+if (!empty($failed)) exit(1);
