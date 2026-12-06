@@ -1,8 +1,8 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
-use App\DB;
-use Modules\Rental\{Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms};
+use App\{DB,Http,PagePolicy};
+use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms};
 set_exception_handler(static function(Throwable $e):void{fwrite(STDERR,$e->getMessage().' @ '.$e->getFile().':'.$e->getLine().PHP_EOL);exit(1);});
 $db=DB::pdo();$receipt=json_decode(file_get_contents(APP_ROOT.'/.local/copy-verification.json'),true,512,JSON_THROW_ON_ERROR);
 if($db->query('SELECT DATABASE()')->fetchColumn()!==$receipt['database']||!str_starts_with($receipt['database'],'ipphp_task_')||realpath($receipt['app_root'])!==APP_ROOT||!$receipt['isolated_test_data'])throw new RuntimeException('Isolated verified data required');
@@ -11,7 +11,7 @@ function actor(string $role):void{$q=DB::pdo()->prepare('SELECT u.id,u.auth_vers
 function reject(callable $f,string $part):void{try{$f();}catch(RuntimeException $e){ok(str_contains($e->getMessage(),$part),'Unexpected rejection: '.$e->getMessage());return;}throw new RuntimeException('Expected rejection '.$part);}
 function command(string $action,array $input):array{return Service::command($action,$input+['command_key'=>bin2hex(random_bytes(16))]);}
 function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],string $partyType='company',array $planFormats=[],
-    bool $confirmSecurity=true,?string $documentDate=null):int{
+    bool $confirmSecurity=true,?string $documentDate=null,bool $draft=false):int{
     $db=DB::pdo();actor('manager');
     $pid=(int)$db->query('SELECT MAX(id)+1 FROM parties')->fetchColumn();
     $oid=(int)$db->query('SELECT MAX(id)+1 FROM rental_objects')->fetchColumn();
@@ -46,9 +46,14 @@ function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],stri
         $sum=bcadd($sum,$rate,2);
     }
     $r=command('contract.create',['party_id'=>$pid,'start_date'=>'2026-12-01','end_date'=>'2027-11-30','amount'=>$sum,
-        'objects'=>array_keys($objects),'term_amount'=>$objects,'intent'=>'submit']
+        'objects'=>array_keys($objects),'term_amount'=>$objects,'intent'=>$draft?'draft':'submit']
         +($documentDate===null?[]:['document_date'=>$documentDate]));
-    $id=(int)$r['id'];actor('lawyer');confirmChecks(Service::get($db,'contracts',$id),$confirmSecurity);return $id;
+    $id=(int)$r['id'];
+    if (!$draft) {
+        actor('lawyer');
+        confirmChecks(Service::get($db,'contracts',$id),$confirmSecurity);
+    }
+    return $id;
 }
 function confirmChecks(array $record,bool $confirmSecurity=true): void {
     foreach ([LegalHandoff::PARTY,LegalHandoff::TERMS] as $check) {
@@ -265,6 +270,59 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
     }
 }
 
+function assertDraftDownload(PDO $db): void
+{
+    $id=fixture('Машиноместо',partyType:'entrepreneur',documentDate:'2026-11-18',draft:true);
+    ok(Controller::completionTarget('contract.create',['intent'=>'draft'],['id'=>$id])===null,
+        'New draft save keeps the created card open instead of completing in the registry');
+    $contract=Service::get($db,'contracts',$id);
+    $object=(int)ContractDraft::input($contract)['objects'][0];
+    $db->prepare("UPDATE rental_objects SET floor='2' WHERE id=?")->execute([$object]);
+    $db->prepare('UPDATE parties SET postal_same_as_legal=1 WHERE id=?')->execute([$contract['party_id']]);
+    $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
+        VALUES(?,'Учебный банк','40702810000000000001','044525001','30101810000000000001',1,'{}')")
+        ->execute([$contract['party_id']]);
+    $affectedTables=['contract_terms','contract_objects','invoices','rental_files','rental_facts','rental_approvals','rental_delivery_intents'];
+    $tableCounts=static fn(): array => array_map(static fn(string $table): int =>
+        (int)$db->query('SELECT COUNT(*) FROM '.$table)->fetchColumn(),$affectedTables);
+    $before=$tableCounts();
+    ok(ContractDraft::deletable($db,$contract),'Synthetic saved draft is deletable before the download');
+
+    $path=WordPack::DRAFT_ROUTE;
+    $routes=(static fn()=>require APP_ROOT.'/modules/rental/module.php')()['routes'];
+    PagePolicy::guard($path,'POST');
+    $post=$_POST;
+    $_POST=['id'=>$id,'version'=>$contract['version'],'_csrf'=>Http::csrf()];
+    ob_start();
+    try {
+        $routes[$path]();
+        $bytes=ob_get_contents();
+    } finally {
+        ob_end_clean();
+        $_POST=$post;
+    }
+    $archive=tempnam(sys_get_temp_dir(),'test-draft-word-');
+    try {
+        file_put_contents($archive,$bytes);
+        $zip=new ZipArchive();
+        ok($zip->open($archive)===true,'Saved draft route returns a valid ZIP');
+        try {
+            ok($zip->numFiles===2&&str_starts_with($zip->getNameIndex(0),'Проект · Договор аренды'),
+                'Parking draft includes a marked lease and a separate act');
+            ok(str_starts_with($zip->getNameIndex(1),'Проект · Акт приёма-передачи'),
+                'The act is a project and stays a separate document');
+        } finally {
+            $zip->close();
+        }
+    } finally {
+        unlink($archive);
+    }
+
+    ok($tableCounts()===$before,'Draft download writes no terms, occupancy, files, evidence, invoices, approvals or delivery intents');
+    ok(Service::get($db,'contracts',$id)===$contract&&ContractDraft::deletable($db,$contract),
+        'Draft is untouched and deletable after the download');
+}
+
 $created=[];$db->beginTransaction();
 try{
     if (in_array('--owner-template-only',$argv,true)) {
@@ -277,6 +335,7 @@ try{
         echo "PASS: confirmed 0/1/2, exact first-invoice amounts, office/parking deadlines, regenerated Word, stale direct DOCX/ZIP/PDF and current handoff\n";
         return;
     }
+    assertDraftDownload($db);
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
         &&WordGenerationData::floorWords('2')==='втором'&&WordGenerationData::floorWords('')==='','Floor numerals include the levels below ground');
     foreach(['Офис','Машиноместо'] as $type){
@@ -495,5 +554,5 @@ try{
     ok(TemplateAssets::file($db,$oldId,$oldAsset['id'])['sha256']===$oldAsset['sha256'],
         'Previously approved file is retained for independent legacy evidence');
 
-    echo "PASS: Word packages, object rates, IP signers, role/version guards, idempotency, exact money, plan integrity, compatible sources and legacy mixed review\n";
+    echo "PASS: draft download route without writes, Word packages, object rates, IP signers, role/version guards, idempotency, exact money, plan integrity, compatible sources and legacy mixed review\n";
 }finally{if($db->inTransaction())$db->rollBack();foreach(array_unique($created) as $path)if(is_file($path))unlink($path);}

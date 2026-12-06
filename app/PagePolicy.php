@@ -220,7 +220,8 @@ final class PagePolicy {
         elseif($path === '/roles' || $path === '/permissions')$key = 'core.permissions';
         elseif(in_array($path, [
             '/rental/new-contract',
-            '/rental/edit-contract'
+            '/rental/edit-contract',
+            \Modules\Rental\WordPack::DRAFT_ROUTE
         ], true))$key = 'rental.contracts';
         elseif(preg_match('~^/rental/(contracts|contracts-active|contracts-completed|approvals|templates|invoices|invoice-list|payments|reconciliation|parties|organization|cadastre|objects|operations|errors|journal|summary)$~D', $path, $m))$key = 'rental.'
         . ($m[1] === 'payments'?'invoices':$m[1]);
