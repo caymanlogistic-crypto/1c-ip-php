@@ -21,9 +21,11 @@ final class VariableExpensesPage
     {
         if (!$summary['expected']) return 'Расчёт за этот месяц ещё не настроен.';
         return '<div>'.self::receiptCount($summary).'</div>'
-            .'<div>Сдавались <strong>'.$summary['rented'].'</strong> · пустовали <strong>'.$summary['vacant'].'</strong></div>'
+            .'<div>'.self::TABS['rented'].' <strong>'.$summary['rented'].'</strong> · '
+                .self::TABS['vacant'].' <strong>'.$summary['vacant'].'</strong></div>'
             .($summary['check'] ? '<div>Нужно проверить занятость <strong>'.$summary['check'].'</strong></div>' : '')
-            .($summary['pending'] ? '<div>Нужно сверить расходы по договорам <strong>'.$summary['pending'].'</strong></div>' : '')
+            .($summary['needs_sources'] ? '<div>Нужно уточнить данные по договорам <strong>'.$summary['needs_sources'].'</strong></div>' : '')
+            .($summary['needs_amount'] ? '<div>Квитанции и даты сверены, нужно подтвердить суммы по договорам <strong>'.$summary['needs_amount'].'</strong></div>' : '')
             .($summary['approved'] ? '<div>Подтверждено счетов <strong>'.$summary['approved'].'</strong></div>' : '')
             .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · отправлено в ЭДО <strong>'.$summary['sent'].'</strong></div>' : '');
     }
@@ -56,8 +58,9 @@ final class VariableExpensesPage
             .'<span>'.self::receiptCount($summary).'</span>'
             .'<span>Подтверждено к перевыставлению <strong>'.$summary['approved'].'</strong> счетов на <strong>'
                 .Controller::money($summary['approved_total']).'</strong></span>'
-            .'<span>Ещё сверить договоров <strong>'.$summary['pending'].'</strong></span>'
-            .'<span>Не перевыставляем по пустующим офисам <strong>'.Controller::money($summary['vacant_total']).'</strong></span>'
+            .($summary['needs_sources'] ? '<span>Договоров с неполными данными <strong>'.$summary['needs_sources'].'</strong></span>' : '')
+            .($summary['needs_amount'] ? '<span>Договоров к подтверждению суммы <strong>'.$summary['needs_amount'].'</strong></span>' : '')
+            .'<span>Некомпенсируемые расходы <strong>'.Controller::money($summary['vacant_total']).'</strong></span>'
             .($summary['not_billed'] ? '<span>По решению бухгалтера счёт не нужен по договорам <strong>'.$summary['not_billed'].'</strong></span>' : '')
             .'</div></div>';
         $rows = [];
@@ -166,8 +169,9 @@ final class VariableExpensesPage
                 : 'Счёт по договору не требуется. Отмечено бухгалтером.';
         }
         if ($saved) return '<span class="registry-ui-error">Данные изменились. Подтвердите сумму ещё раз.</span>';
-        if ($room['contract']['status']==='reconciling') return 'Проверьте даты аренды и сумму по договору на финальной сверке.';
-        return count($room['days'])<30 ? 'Проверьте сумму за дни аренды.' : 'Проверьте, какие начисления можно включить в счёт.';
+        if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
+        return count($room['days'])<30 ? 'Даты найдены. Нужно определить сумму за неполный месяц.'
+            : 'Квитанции и даты сверены. Нужно подтвердить сумму счёта.';
     }
 
     private static function dateText(string $date): string
@@ -204,8 +208,8 @@ final class VariableExpensesPage
             $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
                 : 'Для расчёта нужны квитанции по всем помещениям этого договора.','По этому договору сумма пока не подтверждается.','warning');
         } else {
-            $body .= '<p>Сверьте с договором, какие услуги, площадь и дни аренды входят в счёт. В таблице показаны начисления поставщиков за весь месяц. '
-                .'Проверьте перерасчёт отдельно. Укажите итог для счёта с учётом НДС, если он применяется.</p>';
+            $body .= RentalUI::pairs([['Начисления поставщиков за весь ноябрь',Controller::money($group['supplier_total'])]])
+                .'<p>Квитанции и дни аренды сверены. Укажите сумму счёта по договору с учётом состава услуг, перерасчётов и НДС.</p>';
         }
 
         $actions = '';

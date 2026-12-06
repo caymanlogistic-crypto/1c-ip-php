@@ -46,7 +46,7 @@ final class VariableExpenses
 
     public static function registry(PDO $db,string $month): array
     {
-        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'pending'=>0,'not_billed'=>0,
+        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'not_billed'=>0,
             'approved_total'=>'0.00','vacant_total'=>'0.00','onec'=>0,'sent'=>0,'without_edo'=>0];
         $rooms = $groups = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups');
@@ -95,7 +95,10 @@ final class VariableExpenses
         $facts = $saved->fetchAll(PDO::FETCH_KEY_PAIR);
         foreach ($groups as $id=>&$group) {
             $group += ['conflicts'=>[]];
-            $group['ready'] = !$group['conflicts'] && !in_array(null,array_column($group['rooms'],'total'),true);
+            $totals = array_column($group['rooms'],'total');
+            $group['ready'] = !$group['conflicts'] && !in_array(null,$totals,true);
+            $group['supplier_total'] = $group['ready'] ? array_reduce($totals,static fn(string $sum,string $amount): string =>
+                bcadd($sum,$amount,2),'0.00') : null;
             $group['basis'] = hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
             $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
             unset($facts[$month.':'.$id]);
@@ -108,7 +111,7 @@ final class VariableExpenses
             if (!isset($fact['invoice_number'],$fact['contract'],$fact['rooms'])) continue;
             $id = (int)substr($key,strlen($month)+1);
             $groups[$id] = ['contract'=>$fact['contract'],'rooms'=>$fact['rooms'],'conflicts'=>[],
-                'ready'=>false,'basis'=>'','saved'=>$fact];
+                'ready'=>false,'supplier_total'=>null,'basis'=>'','saved'=>$fact];
             self::countGroup($summary,$groups[$id]);
         }
         return compact('summary','rooms','groups');
@@ -123,7 +126,7 @@ final class VariableExpenses
             if (($saved['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
         }
         if (($saved['basis'] ?? null)!==$group['basis']) {
-            if (empty($saved['invoice_number'])) $summary['pending']++;
+            if (empty($saved['invoice_number'])) $summary[$group['ready'] ? 'needs_amount' : 'needs_sources']++;
         } elseif (bccomp($saved['amount'],'0',2)>0) {
             $summary['approved']++;
             $summary['approved_total'] = bcadd($summary['approved_total'],$saved['amount'],2);

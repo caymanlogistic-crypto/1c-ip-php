@@ -84,6 +84,14 @@ try {
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];
     verify(count($group['rooms'])===2 && $group['ready'],'One invoice group for both premises on the same contract');
+    verify($group['supplier_total']==='2047.30' && $registry['summary']['needs_amount']===1
+        && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
+    $pdfMime = $db->prepare('UPDATE external_files SET mime=? WHERE id=?');
+    $pdfMime->execute(['application/octet-stream',$offices[0][4]]);
+    $missing = VariableExpenses::registry($db,$month);
+    verify($missing['groups'][999991]['supplier_total']===null && $missing['summary']['needs_sources']===1
+        && $missing['summary']['needs_amount']===0,'Incomplete sources are kept out of the invoice amount counter');
+    $pdfMime->execute(['application/pdf',$offices[0][4]]);
     $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1535,47',
         'command_key'=>bin2hex(random_bytes(16))];
     $_SESSION=['user_id'=>$manager,'auth_version'=>1];
@@ -105,7 +113,7 @@ try {
     Service::command(VariableExpenses::RECORD,$record);
     $summary = VariableExpenses::registry($db,$month)['summary'];
     verify($summary['approved_total']==='1535.47' && $summary['onec']===1 && $summary['sent']===0
-        && $summary['without_edo']===1,'The invoice amount and separate EDO state are preserved');
+        && $summary['without_edo']===1 && $summary['needs_amount']===0,'The invoice amount and separate EDO state are preserved');
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
     Service::command(VariableExpenses::RECORD,['version'=>2,'command_key'=>bin2hex(random_bytes(16)),
         'edo'=>'sent','edo_reference'=>'проверка-отправки-1']+$record);
