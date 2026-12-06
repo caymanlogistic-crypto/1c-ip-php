@@ -523,7 +523,8 @@ final class WordPack
             }
             $names=[];
             foreach ($files as $index=>$file) {
-                $original=basename(str_replace('\\','/',$file['filename']));
+                // ZIP treats both slash forms as paths. Preserve their visual meaning in a flat filename.
+                $original=str_replace(['/','\\'],'∕',$file['filename']);
                 $name=$original;
                 $suffix=$index+1;
                 while (isset($names[$name])) $name=($suffix++).' · '.$original;

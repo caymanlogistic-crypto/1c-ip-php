@@ -28,13 +28,15 @@ final class Documents {
             'office',
             'parking',
             'mixed',
-            'addendum'
+            'addendum',
+            ParkingIndexationWord::KIND
         ], true))throw new RuntimeException('Неизвестный шаблон Word.');
         $source = __DIR__
         . '/templates/'
         . $type
         . '.docx';
-        DocxTemplate::build($approvedSource ?? $source,$values,$type,$target,phrases:$phrases);
+        $required=$type===ParkingIndexationWord::KIND?ParkingIndexationWord::FIELDS:null;
+        DocxTemplate::build($approvedSource ?? $source,$values,$type,$target,$required,phrases:$phrases);
     }
     public static function renderPdf(string $html):string {
         if (!class_exists(\Dompdf\Dompdf::class))throw new RuntimeException('PDF renderer недоступен.');
@@ -419,6 +421,9 @@ final class Documents {
         WordSecurityTerms::remember($p,$c,$hash,$security);
         Audit::record('document.generate',$entity,$id,null,[
             'file'=>$fid,'template'=>$template['id'],'templateVersion'=>$template['version'],'sha256'=>$hash,
+            ...($templateType===ParkingIndexationWord::KIND?[
+                'templateKind'=>$templateType,'templateSha256'=>$template['asset']['sha256'],
+            ]:[]),
         ]);
         return ['id'=>$fid,'path'=>$path,'sha256'=>$hash,'values'=>$values];
     }
@@ -456,9 +461,8 @@ final class Documents {
         $party = $q->fetch();
         $org = $p->query('SELECT * FROM organization WHERE id=1')->fetch();
         $templateType=$entity==='document' ? 'addendum' : TemplateAssets::contractKind($p,$c);
-        $template=TemplateAssets::active($p,$templateType);
         if ($entity === 'document') {
-            $q = $p->prepare('SELECT o.name,o.area,o.floor,t.start_date,t.end_date,t.amount FROM document_terms t JOIN rental_objects o ON o.id=t.object_id WHERE t.document_id=? ORDER BY o.id');
+            $q = $p->prepare('SELECT o.name,o.type,o.area,o.floor,t.start_date,t.end_date,t.amount FROM document_terms t JOIN rental_objects o ON o.id=t.object_id WHERE t.document_id=? ORDER BY o.id');
             $q->execute([
                 $id
             ]);
@@ -492,6 +496,11 @@ final class Documents {
                 throw new RuntimeException(!empty($term['billing_part'])?'Укажите подтверждённую цену каждой части перед формированием Word.':'Укажите подтверждённую цену каждого помещения перед формированием Word.');
             }
         }
+        if ($entity==='document' && $party && $org
+            && ($parking=ParkingIndexationWord::prepare($p,$record,$c,$terms,$party,$org))) {
+            return [$c,ParkingIndexationWord::KIND,$parking['template'],$parking['values'],null,[]];
+        }
+        $template=TemplateAssets::active($p,$templateType);
         $lines = [
         ];
         foreach ($terms as $t)$lines[] = (!empty($t['billing_part'])?PartTerms::label($t):$t['name'])
