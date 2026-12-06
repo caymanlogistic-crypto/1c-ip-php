@@ -41,7 +41,15 @@ final class PremisesInventoryCard
             .Controller::input('condition','Состояние',$item['condition']??'')
             .Controller::input('unit_value','Стоимость за единицу, ₽',$item['unit_value']??'')
             .Controller::input('valued_on','Дата оценки',$item['valued_on']??date('Y-m-d'),'date');
-        $body=Controller::form(PremisesInventory::SAVE,$id,$version,$fields,'Сохранить позицию');
+        if ($item===null) {
+            $fields.='<label class="file-dropzone registry-ui-review-upload" data-file-dropzone>'
+                .'<span class="dz-title">Фото позиции</span>'
+                .'<span class="btn btn-secondary">Выбрать фото</span>'
+                .'<span class="dz-note">PNG или JPEG, до 5 МБ.</span>'
+                .'<span class="registry-ui-modal-text" data-file-dropzone-selection aria-live="polite"></span>'
+                .'<input type="file" name="inventory_photo" accept=".png,.jpg,.jpeg" aria-label="Фото позиции"></label>';
+        }
+        $body=Controller::form(PremisesInventory::SAVE,$id,$version,$fields,'Сохранить позицию',multipart:$item===null);
         if ($item) {
             $body.=PremisesInventory::table([$item]);
             $body.='<form class="registry-ui-modal-grid" method="post" action="/rental/upload" enctype="multipart/form-data">'

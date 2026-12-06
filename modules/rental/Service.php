@@ -110,7 +110,7 @@ final class Service {
         };
     }
 
-    public static function command(string $action, array $in, ?int &$freshCommittedEventId=null, ?ContractReviewFiles $materials=null): array {
+    public static function command(string $action, array $in, ?int &$freshCommittedEventId=null, ?ContractReviewFiles $materials=null, ?InventoryPhoto $inventoryPhoto=null): array {
         $freshCommittedEventId=null;
         if ($action === TermEndCorrection::ACTION) TermEndCorrection::requireOperator();
         if ($action === ArchivedRentCorrection::ACTION) ArchivedRentCorrection::requireOperator();
@@ -136,6 +136,9 @@ final class Service {
             if (!in_array($action,[...ContractReviewFiles::ACTIONS,LegalHandoff::UPLOAD],true) || DB::pdo()->inTransaction())
                 throw new RuntimeException('Материалы можно загрузить при сохранении проекта договора.',409);
         }
+        if ($inventoryPhoto && ($action!==PremisesInventory::SAVE || ($in['item_id']??'')!=='' || DB::pdo()->inTransaction())) {
+            throw new RuntimeException('Фото можно приложить при создании позиции описи.',409);
+        }
         $key = (string)($in['command_key'] ?? '');
         if (!preg_match('/^[a-zA-Z0-9-]{16,100}$/D', $key))throw new RuntimeException('Отсутствует идентификатор команды.');
         $epoch=(string)DB::pdo()->query('SELECT epoch FROM rental_runtime_context WHERE id=1')->fetchColumn();
@@ -145,12 +148,13 @@ final class Service {
             $in
         ];
         if ($materials) $fingerprintParts[]=$materials->fingerprint();
+        if ($inventoryPhoto) $fingerprintParts['inventory_photo']=$inventoryPhoto->fingerprint();
         // Preserve legacy retries until the first explicit baseline restore creates a new era.
         if (DB::pdo()->query("SELECT 1 FROM rental_facts WHERE namespace='zero_point_runtime' AND source_key='active'")->fetchColumn()) $fingerprintParts[]=$epoch;
         $fp = hash('sha256', Importer::json($fingerprintParts));
         $pendingEventId=null;
         $createdFiles=[];
-        $run=function(PDO $p)use($u, $key, $fp, $action, $in, $epoch, $materials, &$pendingEventId, &$createdFiles) {
+        $run=function(PDO $p)use($u, $key, $fp, $action, $in, $epoch, $materials, $inventoryPhoto, &$pendingEventId, &$createdFiles) {
             $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
             if ((string)$p->query('SELECT epoch FROM rental_runtime_context WHERE id=1')->fetchColumn()!==$epoch)
                 throw new RuntimeException('Данные восстановлены. Откройте форму заново.',409);
@@ -168,7 +172,7 @@ final class Service {
             if ($action === 'contract.packet' && $eventContext !== null && $validatedPacket !== null) {
                 $eventContext['accountant_confirmation_summary'] = $validatedPacket['view']['accountant_confirmation_summary'];
             }
-            $r = self::execute($p, $u, $action, $in, materials:$materials,createdFiles:$createdFiles);
+            $r = self::execute($p, $u, $action, $in, materials:$materials,createdFiles:$createdFiles,inventoryPhoto:$inventoryPhoto);
             $p->prepare('INSERT INTO rental_commands(command_key,action,fingerprint,result_json) VALUES(?,?,?,?)')->execute([
                 $key,
                 $action,
@@ -295,7 +299,7 @@ final class Service {
         foreach ($terms as $term)$p->prepare("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,source_json) VALUES(?,?,?,?,?,'{}')")->execute($term);
     }
 
-    private static function execute(PDO $p, array $u, string $action, array $in, ?string $eventAction = null, ?ContractReviewFiles $materials=null,array &$createdFiles=[]): array {
+    private static function execute(PDO $p, array $u, string $action, array $in, ?string $eventAction = null, ?ContractReviewFiles $materials=null,array &$createdFiles=[],?InventoryPhoto $inventoryPhoto=null): array {
         if ($action!==LegalHandoff::BLOCK && in_array($action,LegalHandoff::ACTIONS,true))
             return LegalHandoff::execute($p,$u,$action,$in,$materials);
         if (in_array($action,OnecRequest::ACTIONS,true)) return OnecRequest::execute($p,$u,$action,$in);
@@ -329,7 +333,7 @@ final class Service {
             if($id>0 && str_starts_with($action,$prefix) && WorkspaceReset::hidden(self::get($p,$table,$id)))throw new RuntimeException('Запись убрана из текущей работы.',404);
         }
         if (in_array($action,[PremisesInventory::SAVE,PremisesInventory::MOVE],true)) {
-            return PremisesInventory::execute($p,$action,$in);
+            return PremisesInventory::execute($p,$action,$in,$inventoryPhoto,$createdFiles);
         }
         if ($action === 'contract.create' || $action === 'contract.edit') {
             self::roles([

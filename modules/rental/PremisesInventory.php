@@ -62,7 +62,7 @@ final class PremisesInventory
             ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json)')->execute([self::NS,$key,Importer::json($item)]);
     }
 
-    public static function execute(PDO $db,string $action,array $input): array
+    public static function execute(PDO $db,string $action,array $input,?InventoryPhoto $photo=null,array &$createdFiles=[]): array
     {
         Service::roles(['manager']);
         $id=(int)($input['id']??0);
@@ -95,6 +95,7 @@ final class PremisesInventory
             ]);
         }
         if ($key==='') $key=bin2hex(random_bytes(16));
+        if ($photo) $item['photos'][]=$photo->store($db,$id,(int)$object['version'],$createdFiles);
         $item['version']=($before['version']??0)+1;
         self::write($db,$key,$item);
         Audit::record($action,'object',$id,$before,['item_id'=>$key]+$item);

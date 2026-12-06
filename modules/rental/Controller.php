@@ -224,8 +224,8 @@ final class Controller {
         . '</a>';
     }
 
-    public static function form(string $action, int $id, int $version, string $body, string $button): string {
-        return '<form method="post" action="/rental/action"><input type="hidden" name="_csrf" value="'
+    public static function form(string $action, int $id, int $version, string $body, string $button, bool $multipart=false): string {
+        return '<form method="post" action="/rental/action"'.($multipart?' enctype="multipart/form-data"':'').'><input type="hidden" name="_csrf" value="'
         . self::e(Http::csrf())
         . '"><input type="hidden" name="command_key" value="'
         . bin2hex(random_bytes(16))
@@ -1206,7 +1206,8 @@ final class Controller {
             $legalUpload=$action===LegalHandoff::UPLOAD;
             $materials=$legalUpload || in_array($action,ContractReviewFiles::ACTIONS,true)
                 ? ContractReviewFiles::fromRequest($_FILES,$_POST,$legalUpload) : null;
-            $result = Service::command($action, $in, $freshCommittedEventId,$materials);
+            $inventoryPhoto=$action===PremisesInventory::SAVE ? InventoryPhoto::fromUpload($_FILES['inventory_photo']??null) : null;
+            $result = Service::command($action, $in, $freshCommittedEventId,$materials,$inventoryPhoto);
             if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch']);
             if (in_array($action,RentalServices::ACTIONS,true) && !empty($result['service_id'])) $target='/rental/service?id='.$result['service_id'];
             if ($action===PremisesInventory::MOVE) $target='/rental/object-inventory?id='.(int)$result['id'];
