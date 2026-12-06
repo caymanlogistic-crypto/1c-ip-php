@@ -16,6 +16,7 @@ final class WordAppendixPlan
     private const OFFICE_REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
     private const CONTENT='http://schemas.openxmlformats.org/package/2006/content-types';
     private const REL_PATH='word/_rels/document.xml.rels';
+    private const MAX_INLINE_PDF_PAGES=32;
 
     public static function load(PDO $db,array $terms,array &$missing): array
     {
@@ -41,11 +42,8 @@ final class WordAppendixPlan
             if (!in_array($mime,['image/png','image/jpeg'],true) || $mime!==$plan['mime']) {
                 throw new RuntimeException('План объекта «'.$term['name'].'» должен быть в PDF, PNG или JPEG.',422);
             }
-            [$width,$height]=$image;
-            $scale=min(9525,5400000/$width,6500000/$height);
             $plans[$id]=['sha256'=>$plan['sha256'],'bytes'=>$bytes,'mime'=>$mime,'name'=>$term['name'],
-                'extension'=>$mime==='image/png'?'png':'jpg',
-                'width'=>max(1,(int)($width*$scale)),'height'=>max(1,(int)($height*$scale))];
+                'extension'=>$mime==='image/png'?'png':'jpg',...self::dimensions($image)];
         }
         return $plans;
     }
@@ -62,15 +60,9 @@ final class WordAppendixPlan
         }
         $used=[];
         foreach ($doc->getElementsByTagNameNS(self::DRAWING,'docPr') as $node) $used[$node->getAttribute('id')]=true;
-        $n=1;$assets=[];$hasPdf=false;
-        foreach ($plans as $plan) {
-            if ($plan['mime']==='application/pdf') {
-                $hasPdf=true;
-                continue;
-            }
-            $hash=$plan['sha256'];
-            if (isset($assets[$hash])) continue;
-            $assets[$hash]=true;
+        $n=1;
+        [$images,$hasSeparatePdf]=self::images($plans);
+        foreach ($images as $plan) {
             $ext=$plan['mime']==='image/png'?'png':'jpeg';
             $media='media/office-plan-'.bin2hex(random_bytes(8)).'.'.$ext;
             $rid='rIdOfficePlan'.bin2hex(random_bytes(8));
@@ -85,7 +77,7 @@ final class WordAppendixPlan
             while (isset($used[$n])) $n++;
             $slot->parentNode->insertBefore(self::paragraph($doc,$plan,$rid,$n++),$slot);
         }
-        if ($hasPdf) {
+        if ($hasSeparatePdf) {
             $w=$slot->namespaceURI;
             $paragraph=$doc->createElementNS($w,'w:p');
             $run=$paragraph->appendChild($doc->createElementNS($w,'w:r'));
@@ -96,6 +88,81 @@ final class WordAppendixPlan
         if (!$zip->addFromString(self::REL_PATH,$relationships->saveXML()) ||
             !$zip->addFromString('[Content_Types].xml',$types->saveXML())) {
             throw new RuntimeException('Не удалось сохранить связи с планом.');
+        }
+    }
+
+    private static function dimensions(array $image): array
+    {
+        [$width,$height]=$image;
+        $scale=min(9525,5400000/$width,6500000/$height);
+        return ['width'=>max(1,(int)($width*$scale)),'height'=>max(1,(int)($height*$scale))];
+    }
+
+    private static function images(array $plans): array
+    {
+        $images=[];
+        $seen=[];
+        $hasSeparatePdf=false;
+        foreach ($plans as $plan) {
+            $hash=$plan['sha256'];
+            if (isset($seen[$hash])) continue;
+            $seen[$hash]=true;
+
+            if ($plan['mime']!=='application/pdf') {
+                $images[]=$plan;
+                continue;
+            }
+            $pages=self::pdfImages($plan['bytes']);
+            if (!$pages) $hasSeparatePdf=true;
+            array_push($images,...$pages);
+        }
+        return [$images,$hasSeparatePdf];
+    }
+
+    private static function pdfImages(string $bytes): array
+    {
+        $windows=PHP_OS_FAMILY==='Windows';
+        $poppler=$windows?'pdftoppm.exe':'/usr/bin/pdftoppm';
+        if (!function_exists('proc_open') || (!$windows && !is_executable($poppler))) return [];
+
+        $directory=sys_get_temp_dir().'/rental-plan-'.bin2hex(random_bytes(12));
+        if (!@mkdir($directory,0700)) return [];
+        try {
+            $source=$directory.'/original.pdf';
+            if (file_put_contents($source,$bytes)!==strlen($bytes)) return [];
+            $command=[$poppler,'-q','-l',(string)(self::MAX_INLINE_PDF_PAGES+1),'-scale-to','1600',
+                '-jpeg','-jpegopt','quality=88,optimize=y',$source,$directory.'/page'];
+            $null=$windows?'NUL':'/dev/null';
+            $process=@proc_open($command,[0=>['file',$null,'r'],1=>['file',$null,'w'],2=>['file',$null,'w']],
+                $pipes,$directory,null,['bypass_shell'=>true]);
+            if (!is_resource($process)) return [];
+
+            $deadline=microtime(true)+6;
+            $status=proc_get_status($process);
+            while ($status['running'] && microtime(true)<$deadline) {
+                usleep(20000);
+                $status=proc_get_status($process);
+            }
+            if ($status['running']) proc_terminate($process,9);
+            $closed=proc_close($process);
+            $exit=$status['exitcode']<0?$closed:$status['exitcode'];
+            if ($status['running'] || $exit!==0) return [];
+
+            $files=glob($directory.'/page-*.jpg') ?: [];
+            // Keep the original in ZIP when an entire PDF cannot be embedded.
+            if (count($files)>self::MAX_INLINE_PDF_PAGES) return [];
+            natsort($files);
+            $pages=[];
+            foreach ($files as $path) {
+                $picture=file_get_contents($path);
+                $image=$picture===false?false:@getimagesizefromstring($picture);
+                if (!$image || $image['mime']!=='image/jpeg') return [];
+                $pages[]=['bytes'=>$picture,'mime'=>'image/jpeg',...self::dimensions($image)];
+            }
+            return $pages;
+        } finally {
+            foreach (glob($directory.'/*') ?: [] as $path) unlink($path);
+            rmdir($directory);
         }
     }
 
