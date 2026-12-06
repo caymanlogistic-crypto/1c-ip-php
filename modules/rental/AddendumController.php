@@ -296,8 +296,8 @@ final class AddendumController {
         . '<div class="demo-row">'
         . RentalUI::button(self::canPreviewDraft($d) ? 'Посмотреть проект' : 'Файлы допсоглашения', '/rental/addendum-preview?id='
         . $id)
-        . RentalUI::button('Счета', '/rental/invoice-list?contract_id='
-        . $c['id'])
+        . (\App\PagePolicy::level('rental.invoice-list',Auth::user())>=1
+            ? '<a class="btn btn-secondary" href="/rental/invoice-list?contract_id='.(int)$c['id'].'">Счета</a>' : '')
         . RentalUI::button('История', '/rental/history?contract_id='
         . $c['id'])
         . RentalUI::button('Основной договор', '/rental/contract?id='
