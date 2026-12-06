@@ -1,0 +1,32 @@
+.registry-ui-edge-trigger.btn {
+  position: fixed;
+  z-index: 20;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  min-width: 0;
+  padding-inline: 8px;
+  flex-direction: column;
+  gap: 5px;
+  padding-block: 9px;
+}
+
+.registry-ui-edge-trigger .sub-count[hidden] { display: none; }
+
+.registry-ui-modal.registry-ui-modal--drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(460px, 100vw);
+  min-width: 0;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+}
+
+.registry-ui-modal--drawer[open] { display: flex; flex-direction: column; }
+.registry-ui-modal--drawer .modal-head { flex: 0 0 auto; }
+.registry-ui-modal--drawer .modal-body { overscroll-behavior: contain; }
+.registry-ui-modal--drawer .modal-body.registry-ui-modal-grid { align-content: start; }
+.registry-ui-modal--drawer .modal-foot { flex-wrap: wrap; }
