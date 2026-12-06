@@ -65,12 +65,13 @@ final class VariableExpensesPage
             .'</div></div>';
         $rows = [];
         $receiptAccess = self::receiptAccess();
-        foreach ($registry['rooms'] as $name=>$room) {
-            if ($flag!=='all' && $room['occupancy']!==$flag) continue;
+        $rooms = array_filter($registry['rooms'],static fn(array $room): bool => $flag==='all' || $room['occupancy']===$flag);
+        $allocations = array_merge(...array_values(array_map(static fn(array $room): array => $room['allocations'] ?? [$room],$rooms)));
+        foreach ($allocations as $room) {
             $contract = $room['contract'];
             $group = $contract ? $registry['groups'][(int)$contract['id']] : null;
             $rows[] = [
-                '<strong>'.View::e($name).'</strong>'.($room['area']===null ? '' :
+                '<strong>'.View::e($room['name']).'</strong>'.($room['area']===null ? '' :
                     '<div class="registry-ui-reason">'.DirectoryUi::area((string)$room['area']).' м²</div>'),
                 $contract ? View::e($contract['tenant']).'<div class="registry-ui-reason">Договор № '.View::e($contract['number']).'</div>' : '—',
                 self::rentedDays($room['days']),

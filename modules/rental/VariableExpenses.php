@@ -16,6 +16,7 @@ final class VariableExpenses
     public const RECORD = 'invoice.variable-expenses-record';
     public const ACTIONS = [self::REVIEW,self::RECORD];
     private const NS = 'rental_variable_expenses_part_one';
+    private const TTK_OFFICE = '77:07:0013001:4808';
     // СогласованиеFINAL.xlsx, «Коэффициент переменных расходов», строки 89–111.
     // Последний столбец связывает ноябрь с квитанцией, в PDF которой проверен расчётный период.
     private const OFFICES = [
@@ -68,24 +69,45 @@ final class VariableExpenses
                 'mosvodokanal'=>self::receipt('mosvodokanal',$receipts['mosvodokanal'][$water] ?? [],$waterDocument),
             ];
             $periods = $object ? ($leases[$object['id']] ?? []) : [];
+            if ($cadastre===self::TTK_OFFICE && $object) {
+                $periods = self::ttkNovemberPeriods($db,(int)$object['id'],$periods);
+            }
             $room = self::room($name,$object,$sources,$periods,$first,$last);
+            $allocations = self::splitRoom($room,$object,$periods,$first,$last);
+            if ($allocations) {
+                $room['occupancy'] = 'rented';
+                $room['reason'] = '';
+                $room['days'] = array_merge(...array_column($allocations,'days'));
+                sort($room['days']);
+                $room['allocations'] = $allocations;
+            }
             $rooms[$name] = $room;
             $summary['expected'] += count($sources);
             $summary['received'] += count(array_filter($sources,static fn(array $source): bool => $source['received']));
             $summary[$room['occupancy']]++;
-            $compensation = null;
-            if ($room['occupancy']!=='check' && $room['total']!==null) {
-                $dayShare = bcdiv(bcmul($room['total'],(string)count($room['days']),2),(string)$monthDays,3);
-                $compensation = bcadd($dayShare,'0.005',2);
-                $summary['noncompensated_total'] = bcadd(
-                    $summary['noncompensated_total'],bcsub($room['total'],$compensation,2),2
-                );
-            }
-            if ($room['contract']) {
-                $id = (int)$room['contract']['id'];
-                $groups[$id]['contract'] = $room['contract'];
-                $groups[$id]['rooms'][$name] = $room;
+            $compensated = '0.00';
+            $rentedDays = 0;
+            foreach ($allocations ?: [$room] as $allocation) {
+                if (!$allocation['contract']) continue;
+                $id = (int)$allocation['contract']['id'];
+                $rentedDays += count($allocation['days']);
+                $compensation = null;
+                if ($allocation['total']!==null) {
+                    // Round the cumulative amount so adjacent contracts do not add or lose a kopeck.
+                    $share = bcdiv(bcmul($allocation['total'],(string)$rentedDays,2),(string)$monthDays,3);
+                    $rounded = bcadd($share,'0.005',2);
+                    $compensation = bcsub($rounded,$compensated,2);
+                    $compensated = $rounded;
+                }
+                if ($allocations) $allocation['allocated_total'] = $compensation;
+                $groups[$id]['contract'] = $allocation['contract'];
+                $groups[$id]['rooms'][$name] = $allocation;
                 $compensations[$id][] = $compensation;
+            }
+            if ($room['occupancy']!=='check' && $room['total']!==null) {
+                $summary['noncompensated_total'] = bcadd(
+                    $summary['noncompensated_total'],bcsub($room['total'],$compensated,2),2
+                );
             }
         }
 
@@ -215,6 +237,46 @@ final class VariableExpenses
         $leases = [];
         foreach ($query->fetchAll() as $row) $leases[$row['object_id']][] = $row;
         return $leases;
+    }
+
+    private static function ttkNovemberPeriods(PDO $db,int $objectId,array $periods): array
+    {
+        // Confirmed by the owner from the accountant's letter of 04.12.2026.
+        // These dates apply to variable expenses for this office in November only.
+        $physical = ContractOccupancy::contractPredicate('co');
+        $read = $db->prepare("SELECT c.id,c.number,c.party_id,c.status,c.signed,c.version,p.name tenant
+            FROM contract_objects co JOIN contracts c ON c.id=co.contract_id JOIN parties p ON p.id=c.party_id
+            WHERE co.object_id=? AND $physical AND c.status IN ('active','reconciling','closed','ended')
+                AND ((c.number='140' AND p.inn='9725050020') OR (c.number='162' AND p.inn='9728162187'))
+            ORDER BY c.number");
+        $read->execute([$objectId]);
+        $matched = $read->fetchAll();
+        if (array_column($matched,'number')!==['140','162']) {
+            foreach ($matched as $contract) $periods[] = $contract+['starts'=>null];
+            $periods[] = ['id'=>0,'starts'=>null];
+            return $periods;
+        }
+        $matchedIds = array_column($matched,'id');
+        $periods = array_values(array_filter($periods,static fn(array $period): bool => !in_array($period['id'],$matchedIds,true)));
+        $periods[] = $matched[0]+['starts'=>'2026-11-01','ends'=>'2026-11-04'];
+        $periods[] = $matched[1]+['starts'=>'2026-11-05','ends'=>'2026-11-30'];
+        return $periods;
+    }
+
+    private static function splitRoom(array $room,?array $object,array $periods,string $first,string $last): array
+    {
+        if (!$object || count($room['contract_ids'])<2 || in_array(null,array_column($periods,'starts'),true)) return [];
+        $byContract = [];
+        foreach ($periods as $period) $byContract[$period['id']][] = $period;
+        $allocations = $occupiedDays = [];
+        foreach ($byContract as $contractPeriods) {
+            $allocation = self::room($room['name'],$object,$room['sources'],$contractPeriods,$first,$last);
+            if (!$allocation['contract'] || array_intersect($occupiedDays,$allocation['days'])) return [];
+            $occupiedDays = array_merge($occupiedDays,$allocation['days']);
+            $allocations[] = $allocation;
+        }
+        usort($allocations,static fn(array $a,array $b): int => $a['days'][0]<=>$b['days'][0]);
+        return $allocations;
     }
 
     private static function room(string $name,?array $object,array $sources,array $periods,string $first,string $last): array
