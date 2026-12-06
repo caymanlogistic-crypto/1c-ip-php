@@ -60,7 +60,7 @@ final class VariableExpensesPage
                 .Controller::money($summary['approved_total']).'</strong></span>'
             .($summary['needs_sources'] ? '<span>Договоров с неполными данными <strong>'.$summary['needs_sources'].'</strong></span>' : '')
             .($summary['needs_amount'] ? '<span>Договоров к подтверждению суммы <strong>'.$summary['needs_amount'].'</strong></span>' : '')
-            .'<span>Некомпенсируемые расходы <strong>'.Controller::money($summary['vacant_total']).'</strong></span>'
+            .'<span>Расходы за дни без аренды <strong>'.Controller::money($summary['noncompensated_total']).'</strong></span>'
             .($summary['not_billed'] ? '<span>По решению бухгалтера счёт не нужен по договорам <strong>'.$summary['not_billed'].'</strong></span>' : '')
             .'</div></div>';
         $rows = [];
@@ -170,7 +170,7 @@ final class VariableExpensesPage
         }
         if ($saved) return '<span class="registry-ui-error">Данные изменились. Подтвердите сумму ещё раз.</span>';
         if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
-        return count($room['days'])<30 ? 'Даты найдены. Нужно определить сумму за неполный месяц.'
+        return count($room['days'])<30 ? 'Доля за дни аренды рассчитана. Подтвердите сумму счёта.'
             : 'Квитанции и даты сверены. Нужно подтвердить сумму счёта.';
     }
 
@@ -208,8 +208,11 @@ final class VariableExpensesPage
             $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
                 : 'Для расчёта нужны квитанции по всем помещениям этого договора.','По этому договору сумма пока не подтверждается.','warning');
         } else {
-            $body .= RentalUI::pairs([['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])]])
-                .'<p>Перерасчёты поставщиков в сумму компенсации не входят. Укажите итог счёта за период аренды с учётом применимого НДС.</p>';
+            $body .= RentalUI::pairs([
+                ['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])],
+                ['К компенсации за дни аренды',Controller::money($group['compensation_total'])],
+            ]).'<p>По каждому офису ERP делит начисления за ноябрь на 30 и умножает на число дней аренды. '
+                .'Перерасчёты поставщиков в расчёт не входят. Укажите итог счёта с учётом применимого НДС.</p>';
         }
 
         $actions = '';

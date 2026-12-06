@@ -47,8 +47,8 @@ final class VariableExpenses
     public static function registry(PDO $db,string $month): array
     {
         $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'not_billed'=>0,
-            'approved_total'=>'0.00','vacant_total'=>'0.00','onec'=>0,'sent'=>0,'without_edo'=>0];
-        $rooms = $groups = [];
+            'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'without_edo'=>0];
+        $rooms = $groups = $compensations = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups');
 
         $objects = $db->query("SELECT o.id,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
@@ -57,6 +57,7 @@ final class VariableExpenses
         foreach ($objects as $object) $objectsByCadastre[$object['number']][] = $object;
         $first = $month.'-01';
         $last = (new DateTimeImmutable($first))->format('Y-m-t');
+        $monthDays = (int)substr($last,-2);
         $leases = self::leases($db,array_column($objects,'id'),$first,$last);
         $receipts = self::receipts($db);
         foreach (self::OFFICES as [$name,$cadastre,$pik,$water,$waterDocument]) {
@@ -72,13 +73,19 @@ final class VariableExpenses
             $summary['expected'] += count($sources);
             $summary['received'] += count(array_filter($sources,static fn(array $source): bool => $source['received']));
             $summary[$room['occupancy']]++;
-            if ($room['occupancy']==='vacant' && $room['total']!==null) {
-                $summary['vacant_total'] = bcadd($summary['vacant_total'],$room['total'],2);
+            $compensation = null;
+            if ($room['occupancy']!=='check' && $room['total']!==null) {
+                $dayShare = bcdiv(bcmul($room['total'],(string)count($room['days']),2),(string)$monthDays,3);
+                $compensation = bcadd($dayShare,'0.005',2);
+                $summary['noncompensated_total'] = bcadd(
+                    $summary['noncompensated_total'],bcsub($room['total'],$compensation,2),2
+                );
             }
             if ($room['contract']) {
                 $id = (int)$room['contract']['id'];
                 $groups[$id]['contract'] = $room['contract'];
                 $groups[$id]['rooms'][$name] = $room;
+                $compensations[$id][] = $compensation;
             }
         }
 
@@ -99,7 +106,16 @@ final class VariableExpenses
             $group['ready'] = !$group['conflicts'] && !in_array(null,$totals,true);
             $group['supplier_total'] = $group['ready'] ? array_reduce($totals,static fn(string $sum,string $amount): string =>
                 bcadd($sum,$amount,2),'0.00') : null;
-            $group['basis'] = hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
+            $group['compensation_total'] = $group['ready'] ? array_reduce($compensations[$id],
+                static fn(string $sum,string $amount): string => bcadd($sum,$amount,2),'0.00') : null;
+            $basis = [$month,$group['rooms'],$group['conflicts']];
+            foreach ($group['rooms'] as $room) {
+                if (count($room['days'])===$monthDays) continue;
+                // Ask for fresh approval of partial-month amounts decided before proration.
+                $basis[] = 'calendar-day-proration';
+                break;
+            }
+            $group['basis'] = hash('sha256',Importer::canonicalJson($basis));
             $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
             unset($facts[$month.':'.$id]);
             self::countGroup($summary,$group);

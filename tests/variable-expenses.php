@@ -86,16 +86,34 @@ try {
         verify($pik['amount']==='1000.20' && $pik['adjustment']===$adjustment,'Separate PIK current charges and corrections for '.$office);
     }
     verify(!isset($registry['rooms']['М1.99']),'Parking is excluded even when it is on the same contract');
-    verify($registry['summary']['vacant_total']==='1023.65','Vacant costs should use current charges, excluding balances and adjustments');
+    verify($registry['summary']['noncompensated_total']==='2047.29',
+        'Uncompensated costs include vacant days of both partially occupied offices');
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];
     verify(count($group['rooms'])===2 && $group['ready'],'One invoice group for both premises on the same contract');
     verify($group['supplier_total']==='2047.30' && $registry['summary']['needs_amount']===1
         && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
+    verify($group['compensation_total']==='1023.66','Round each partial office to kopecks, then sum by contract');
+    $priorBasis = static fn(array $group): string =>
+        hash('sha256',Importer::canonicalJson([$month,$group['rooms'],$group['conflicts']]));
+    verify($group['basis']!==$priorBasis($group),'Old partial-month approval requires another confirmation');
+
+    $db->exec("UPDATE contracts SET start_date='2026-11-01',return_confirmed='2026-11-15' WHERE id=999991");
+    $movedOut = VariableExpenses::registry($db,$month);
+    verify($movedOut['rooms']['3Н/5']['days']===range(1,15) && $movedOut['groups'][999991]['compensation_total']==='1023.66',
+        'Charge through the confirmed return date when the tenant moves out mid-month');
+    $db->exec("UPDATE contracts SET return_confirmed=NULL WHERE id=999991");
+    $fullMonth = VariableExpenses::registry($db,$month);
+    $fullGroup = $fullMonth['groups'][999991];
+    verify($fullGroup['compensation_total']==='2047.30' && $fullMonth['summary']['noncompensated_total']==='1023.65',
+        'Full-month rent carries the complete current charges and only the vacant office remains uncompensated');
+    verify($fullGroup['basis']===$priorBasis($fullGroup),'Existing full-month approvals keep their basis');
+    $db->exec("UPDATE contracts SET start_date='2026-11-16' WHERE id=999991");
     $pdfMime = $db->prepare('UPDATE external_files SET mime=? WHERE id=?');
     $pdfMime->execute(['application/octet-stream',$offices[0][4]]);
     $missing = VariableExpenses::registry($db,$month);
-    verify($missing['groups'][999991]['supplier_total']===null && $missing['summary']['needs_sources']===1
+    verify($missing['groups'][999991]['supplier_total']===null && $missing['groups'][999991]['compensation_total']===null
+        && $missing['summary']['needs_sources']===1
         && $missing['summary']['needs_amount']===0,'Incomplete sources are kept out of the invoice amount counter');
     $pdfMime->execute(['application/pdf',$offices[0][4]]);
     $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1535,47',
