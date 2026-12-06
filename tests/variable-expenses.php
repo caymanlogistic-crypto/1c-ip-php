@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\{Config, OnecMapping, Support};
-use Modules\Rental\{Importer, InvoiceDocument, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpenses, VariableExpensesPage};
+use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -183,12 +183,18 @@ try {
     rejected(static fn()=>$transport->prepare($plan),409);
     $db->exec("UPDATE contracts SET document_date='2026-11-16' WHERE id=999991");
     $print=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'ТЕСТ-ВЕ-2');
-    $html=InvoiceDocument::html($db,$print);
+    $html=VariableExpensePrint::html($db,$print);
     verify(str_contains($html,'в течение пяти рабочих дней с даты получения счёта')
         && str_contains($html,'Холодное водоснабжение') && str_contains($html,'Отопление') && str_contains($html,'7,50'),
         'PDF uses the native lines, aggregate VAT and payment terms relative to receipt');
+    $preview=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'');
+    $previewHtml=VariableExpensePrint::html($db,$preview);
+    verify(str_contains($previewHtml,'№ ___ от 06 декабря 2026 г.') && str_contains($previewHtml,'Предпросмотр.')
+        && !str_contains($previewHtml,'ТЕСТ-ВЕ-2') && !str_contains($html,'Предпросмотр.')
+        && substr($previewHtml,strpos($previewHtml,'<table class="parties">'))===substr($html,strpos($html,'<table class="parties">')),
+        'Preview and issued PDF use the same parties, service lines, totals and terms');
     $roundedPrint=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$roundingPlan,$roundedBody,'ТЕСТ-ВЕ-2');
-    $roundingHtml=InvoiceDocument::html($db,$roundedPrint);
+    $roundingHtml=VariableExpensePrint::html($db,$roundedPrint);
     verify(str_contains($roundingHtml,'0,678') && str_contains($roundingHtml,'0,545')
         && str_contains($roundingHtml,'662,06') && str_contains($roundingHtml,'839,08'),
         'The PDF displays the same rounded quantities and charges sent to 1C');
@@ -334,10 +340,15 @@ try {
     verify(Auth::landing()==='/rental/document-schedule','Restricted accountant lands on the document schedule');
     PagePolicy::guard(Auth::landing(),'GET');
     $renderContract = new ReflectionMethod(VariableExpensesPage::class,'contract');
-    $newInvoice = $renderContract->invoke(null,$month,'all',$fullGroup,[],[],true);
+    $previewGroup = ['invoice_total'=>$fullGroup['compensation_total']]+$fullGroup;
+    $newInvoice = $renderContract->invoke(null,$month,'all',$previewGroup,[],[],true);
     verify(str_contains($newInvoice,'Выпустить для контрагента')
         && !str_contains($newInvoice,'name="invoice_number"') && !str_contains($newInvoice,'name="invoice_date"')
         && !str_contains($newInvoice,'name="edo"'),'A new invoice can be issued without asking for an invoice number or EDO status');
+    verify(str_contains($newInvoice,'Предпросмотр счёта') && str_contains($newInvoice,'invoice_preview=1')
+        && !str_contains($renderContract->invoke(null,$month,'all',$fullGroup,[],[],true),'invoice_preview=1')
+        && !str_contains($renderContract->invoke(null,$month,'all',$previewGroup,[],[],false),'invoice_preview=1'),
+        'A preview link requires current line pricing and access to the configured contract');
     $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',
         'command_key'=>bin2hex(random_bytes(16))]+$input),409);

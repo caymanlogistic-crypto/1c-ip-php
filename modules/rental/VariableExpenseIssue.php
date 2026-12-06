@@ -49,6 +49,13 @@ final class VariableExpenseIssue
         return array_filter($ready,static fn(array $group): bool=>in_array((int)$group['contract']['party_id'],$parties,true));
     }
 
+    public static function roomDays(array $group,array $shares): array
+    {
+        $rooms=array_filter($group['rooms'],static fn(array $room): bool=>
+            bccomp(bcadd($shares[$room['name']]['pik']['amount'],$shares[$room['name']]['mosvodokanal']['amount'],2),'0',2)>0);
+        return array_map(static fn(array $room): array=>$room['days'],$rooms);
+    }
+
     public static function reserve(PDO $db,array $actor,string $action,array $input): array
     {
         $settings=YakovlevSandbox::expenseSettings();
@@ -171,10 +178,7 @@ final class VariableExpenseIssue
                         || isset($group['saved']['invoice_number'])) {
                         throw new RuntimeException('Сумму или основание изменили после запуска. Сверьте договор.',409);
                     }
-                    $shares=$registry['accountShares'][$id] ?? [];
-                    $chargedRooms=array_filter($group['rooms'],static fn(array $room): bool=>
-                        bccomp(bcadd($shares[$room['name']]['pik']['amount'],$shares[$room['name']]['mosvodokanal']['amount'],2),'0',2)>0);
-                    $job['room_days']=array_map(static fn(array $room): array=>$room['days'],$chargedRooms);
+                    $job['room_days']=self::roomDays($group,$registry['accountShares'][$id]);
                     $job=$transport->prepare($job);
                     $save($job);
                 }

@@ -78,8 +78,14 @@ class VariableExpenseInvoice
         } catch (\InvalidArgumentException $error) {
             throw new RuntimeException('Строки услуг с НДС не дают подтверждённую сумму счёта. Проверьте объёмы и тарифы.',409,$error);
         }
-        InvoiceDocument::html($this->db,self::printData($plan,$body,'Проверка'));
+        VariableExpensePrint::html($this->db,self::printData($plan,$body,''));
         return $plan;
+    }
+
+    public function preview(array $job): string
+    {
+        $plan=$this->prepare($job);
+        return Documents::renderPdf(VariableExpensePrint::html($this->db,self::printData($plan,$this->body($plan),'')));
     }
 
     private static function paidSample(array $invoice,array $payment,string $contract,string $buyer,string $bankAccount): array
@@ -289,7 +295,7 @@ class VariableExpenseInvoice
                 if ($exchange['status']==='not_connected') return $job+['edo'=>'no_exchange'];
                 if ($exchange['status']!=='confirmed') throw new RuntimeException('Диадок не подтвердил ящик получателя.',409);
                 $print=self::printData($job,$this->body($job),$job['invoice']['number']);
-                $pdf=Documents::renderPdf(InvoiceDocument::html($this->db,$print));
+                $pdf=Documents::renderPdf(VariableExpensePrint::html($this->db,$print));
                 $job['exchange']=$exchange;
                 $job['pdf']=Config::store()->put('expense-invoice-pdf',$pdf);
                 $job['filename']=InvoiceDocument::filename($print);
