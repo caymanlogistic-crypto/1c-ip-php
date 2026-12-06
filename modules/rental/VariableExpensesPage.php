@@ -208,7 +208,7 @@ final class VariableExpensesPage
     private static function previewLink(string $month,string $flag,int $id): string
     {
         $url=View::e(self::route($month,$flag).'&contract='.$id.'&invoice_preview=1');
-        return '<a class="btn btn-secondary" href="'.$url.'" target="_blank" rel="noopener">Предпросмотр счёта</a>';
+        return '<a class="btn btn-secondary btn--no-underline" href="'.$url.'" target="_blank" rel="noopener">Предпросмотр счёта</a>';
     }
 
     private static function receiptCount(array $summary): string
