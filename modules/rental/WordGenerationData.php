@@ -34,13 +34,62 @@ final class WordGenerationData
             ||$auxiliary&&$entity==='contract'&&$record['status']==='active'))throw new RuntimeException('Формирование не назначено юристу.',409);
         $contract=$entity==='contract'?$record:Service::get($db,'contracts',(int)$record['contract_id']);
         if ($entity==='document'&&!hash_equals($record['base_hash'],Evidence::documentBase($db,(int)$contract['id'])))throw new RuntimeException('Исходные условия договора изменились.',409);
+        $terms=$entity==='contract'?BillableTerms::forContract($db,$id):BillableTerms::forDocument($db,$id);
+        return self::fromRecord($db,$entity,$record,$contract,$terms,$auxiliary);
+    }
+
+    public static function loadDraft(PDO $db,int $id,int $version): array
+    {
+        Auth::requirePermission('rental.read');
+        Auth::requirePermission('rental.write');
+        Service::roles(['manager']);
+        PagePolicy::requireCommand('contract.edit');
+        $contract=Access::contract($id,2);
+        Service::version($contract,['version'=>$version]);
+        $draft=ContractDraft::input($contract);
+        if ($contract['status']!=='draft' || $draft===null) {
+            throw new RuntimeException('Комплект проекта доступен для сохранённого черновика.',409);
+        }
+        if (empty($contract['party_id'])) {
+            throw new RuntimeException('Выберите контрагента и сохраните черновик.',422);
+        }
+        if (!$contract['document_date'] || !$contract['start_date'] || !$contract['end_date']) {
+            throw new RuntimeException('Заполните дату договора, начало и окончание аренды и сохраните черновик.',422);
+        }
+        if ($contract['start_date']>$contract['end_date']) {
+            throw new RuntimeException('Окончание аренды указано раньше начала.',422);
+        }
+        foreach (array_keys((array)($draft['part_terms'] ?? [])) as $slot) {
+            if (trim((string)($draft['term_amount'][$slot] ?? ''))!=='') {
+                throw new RuntimeException('Для аренды части нужен соответствующий утверждённый шаблон.',422);
+            }
+        }
+        $objects=ContractDraft::objects($db,$draft);
+        if (!$objects) throw new RuntimeException('Добавьте и сохраните объекты аренды.',422);
+        ContractDraft::assertObjectTypes(array_column($objects,'type'));
+        $terms=[];
+        foreach ($objects as $object) {
+            $terms[]=[
+                'target_kind'=>'physical-object',
+                'object_id'=>(int)$object['id'],
+                'name'=>$object['name'],
+                'type'=>$object['type'],
+                'area'=>$object['area'],
+                'floor'=>$object['floor'],
+                'amount'=>Service::money($object['amount'] ?? ''),
+            ];
+        }
+        return self::fromRecord($db,'contract',$contract,$contract,$terms);
+    }
+
+    private static function fromRecord(PDO $db,string $entity,array $record,array $contract,array $terms,bool $auxiliary=false): array
+    {
         $q=$db->prepare('SELECT * FROM parties WHERE id=?');$q->execute([$contract['party_id']]);$party=$q->fetch()?:throw new RuntimeException('Контрагент не найден.');
         $partyDetails=DirectoryDetails::read($db,'parties',(int)$party['id']);
         $partyType=$partyDetails['party_type'] ?? '';
         $org=$db->query('SELECT * FROM organization WHERE id=1')->fetch();
         if ($org['vat']===null)throw new RuntimeException('Укажите НДС нашей организации в реквизитах перед формированием Word.',422);
         if ($record['amount']===null||bccomp($record['amount'],'0',2)<=0)throw new RuntimeException('Нужна подтверждённая сумма договора.',422);
-        $terms=$entity==='contract'?BillableTerms::forContract($db,$id):BillableTerms::forDocument($db,$id);
         if (!$terms)throw new RuntimeException('Нужен подтверждённый состав помещений.',422);
         if (array_filter($terms,static fn($t)=>$t['target_kind']!=='physical-object'))throw new RuntimeException('Эти исходники предназначены для физических помещений и машино-мест. Для иного предмета нужен соответствующий шаблон.',422);
         $q=$db->prepare('SELECT * FROM party_bank_accounts WHERE party_id=? AND operational=1 ORDER BY id LIMIT 1');$q->execute([$party['id']]);$bank=$q->fetch()?:[];

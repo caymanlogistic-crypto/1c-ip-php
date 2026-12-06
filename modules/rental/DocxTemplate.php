@@ -259,6 +259,27 @@ final class DocxTemplate
         $slot->parentNode->insertBefore($table,$slot);
     }
 
+    public static function markDraft(string $path): void
+    {
+        $zip=new ZipArchive();
+        if ($zip->open($path)!==true) throw new RuntimeException('Не удалось открыть проект Word.');
+        try {
+            $name='word/document.xml';
+            $document=self::xml($zip->getFromName($name));
+            $body=$document->getElementsByTagNameNS(self::W,'body')->item(0);
+            if (!$body) throw new RuntimeException('Не найдена основная часть проекта Word.');
+            $paragraph=$document->createElementNS(self::W,'w:p');
+            $run=$paragraph->appendChild($document->createElementNS(self::W,'w:r'));
+            $properties=$run->appendChild($document->createElementNS(self::W,'w:rPr'));
+            $properties->appendChild($document->createElementNS(self::W,'w:b'));
+            $run->appendChild($document->createElementNS(self::W,'w:t','Проект для согласования'));
+            $body->insertBefore($paragraph,$body->firstChild);
+            if (!$zip->addFromString($name,$document->saveXML())) throw new RuntimeException('Не удалось пометить проект Word.');
+        } finally {
+            if (!$zip->close()) throw new RuntimeException('Не удалось сохранить проект Word.');
+        }
+    }
+
     public static function build(string $source,array $values,string $kind,string $target,?array $requiredFields=null,array $plans=[],array $leaseTerms=[],array $phrases=[]): void
     {
         self::validate($source);

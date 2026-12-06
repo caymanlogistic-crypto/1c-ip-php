@@ -164,7 +164,15 @@ final class ContractForm {
         . $hidden
         . $fields
         . '</form>';
-        $actions = $returned ? '' : '<button class="btn btn-secondary" type="submit" form="'
+        $actions='';
+        if ($c && $c['status']==='draft' && $draft!==null) {
+            $body.='<form id="draft-word-pack" method="post" action="'.WordPack::DRAFT_ROUTE.'" data-form-error-notification>'
+                .'<input type="hidden" name="_csrf" value="'.View::e(Http::csrf()).'">'
+                .'<input type="hidden" name="id" value="'.$id.'">'
+                .'<input type="hidden" name="version" value="'.(int)$c['version'].'"></form>';
+            $actions.='<button class="btn btn-secondary" type="submit" form="draft-word-pack">Скачать сохранённый комплект</button>';
+        }
+        $actions .= $returned ? '' : '<button class="btn btn-secondary" type="submit" form="'
         . $fid
         . '" name="intent"'.$section('draft').' value="draft" formnovalidate>Сохранить в черновиках</button>';
         $actions .= '<button class="btn btn-primary" type="submit" form="'
