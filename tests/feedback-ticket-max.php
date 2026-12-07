@@ -107,9 +107,9 @@ if (FeedbackTicketMaxDelivery::repliesAvailable($db)) {
         checkTicketMax($ticket === $id && FeedbackTicketMaxDelivery::claimed($db,$ticket,$work,$revision,true)
             && !FeedbackTicketMaxDelivery::claimed($db,$ticket,$work,($revision+1)%3,true), 'Claims bind one exact revision');
         $notice = ServerFeedbackTicketMax::workText($db,$ticket,$revision);
-        $title = $revision === 0 ? 'Новый тикет 1С-ИП №' : 'Ответ на тикет 1С-ИП №';
+        $title = $revision === 0 ? 'Получен тикет №' : 'Ответ на тикет №';
         $name = $revision === 1 ? $admin['name'] : $manager['name'];
-        checkTicketMax($notice === $title.$id."\nУчётная запись: ".$name.
+        checkTicketMax($notice === $title.$id.' от «'.$name.'»'.
             "\nhttps://ui.89.208.213.14.sslip.io/administration/tickets?ticket=".$id,
             'Notice exposes the event, account and link without message contents');
         $seen[] = $revision;
