@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Integrations;
 
-use App\{FeedbackTicketPage, SafeErrors};
+use App\{FeedbackTicketPage, FeedbackTicketWorkflow, SafeErrors};
 use Modules\Rental\WorkflowEvents;
 use PDO;
 use RuntimeException;
@@ -13,10 +13,13 @@ final class ServerFeedbackTicketMax
 {
     private const MARKER = 'feedback-ticket-max.json';
     private const ORIGIN = 'https://ui.89.208.213.14.sslip.io';
-    private const GROUP = 'ТЕСТОВАЯ';
+    private const TEST_GROUP = 'ТЕСТОВАЯ';
+    private const WORK_GROUP = 'БОЕВАЯ';
     private const BINDING_FIELDS = ['group_id'=>true, 'chat_id'=>true, 'vault_sha256'=>true, 'revision'=>true];
 
     private int $ticket = 0;
+    private int $revision = 0;
+    private string $notice = '';
     private bool $armed = false;
     private bool $sent = false;
 
@@ -36,9 +39,10 @@ final class ServerFeedbackTicketMax
             throw new RuntimeException('TICKET_MAX_MARKER_INVALID');
         }
         $marker = Support::decode(file_get_contents($path));
-        if (($marker['schema'] ?? null) !== 1 || ($marker['scope'] ?? null) !== 'feedback-tickets'
+        $group = match ($marker['schema'] ?? null) {1=>self::TEST_GROUP, 2=>self::WORK_GROUP, default=>null};
+        if ($group === null || ($marker['scope'] ?? null) !== 'feedback-tickets'
             || ($marker['project_id'] ?? null) !== WorkflowEvents::PROJECT
-            || ($marker['group_name'] ?? null) !== self::GROUP
+            || ($marker['group_name'] ?? null) !== $group
             || !is_string($marker['activation'] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $marker['activation'])
             || !is_string($marker['group_id'] ?? null) || !ContractWorkflowRelay::isUuid($marker['group_id'])
             || !is_string($marker['chat_id'] ?? null) || !is_int($marker['revision'] ?? null) || $marker['revision'] < 1
@@ -50,29 +54,47 @@ final class ServerFeedbackTicketMax
         return $marker;
     }
 
-    private static function assertSite(PDO $db): void
+    private static function assertSite(PDO $db, bool $work): void
     {
         if (!self::runtime() || $db->query('SELECT DATABASE()')->fetchColumn() !== 'ipphp_ui'
-            || !FeedbackTicketMaxDelivery::available($db)) {
+            || !FeedbackTicketMaxDelivery::available($db)
+            || ($work && !FeedbackTicketMaxDelivery::repliesAvailable($db))) {
             throw new RuntimeException('TICKET_MAX_SCOPE_NOT_READY');
         }
     }
 
-    public static function prepare(PDO $db): array
+    private static function destination(PDO $db, bool $work): array
     {
-        self::assertSite($db);
-        if (self::marker() !== null) throw new RuntimeException('TICKET_MAX_ALREADY_CONFIGURED');
-        $profile = ServerWorkflowMax::settings();
-        if ($profile === null || $profile['group_name'] !== self::GROUP) {
+        $base = ServerWorkflowMax::settings();
+        if ($base === null || $base['group_name'] !== self::TEST_GROUP) {
             throw new RuntimeException('TICKET_MAX_TEST_PROFILE_REQUIRED');
         }
-        ServerWorkflowMax::assertProfile($db, $profile);
-        (new ServerWorkflowMax($db))->caFile();
-        return ['schema'=>1,'scope'=>'feedback-tickets','project_id'=>WorkflowEvents::PROJECT,
-            'group_name'=>self::GROUP,'activation'=>bin2hex(random_bytes(16))] + array_intersect_key($profile, self::BINDING_FIELDS);
+        if (!$work) {
+            ServerWorkflowMax::assertProfile($db, $base);
+            return $base;
+        }
+
+        $profile = MaxWorkingDestination::admission($db, $base);
+        if (!$profile || !$profile['group_enabled'] || $profile['group_name'] !== self::WORK_GROUP) {
+            throw new RuntimeException('TICKET_MAX_WORK_PROFILE_REQUIRED');
+        }
+        return $profile;
     }
 
-    public static function enqueue(PDO $db, int $ticket): void
+    public static function prepare(PDO $db, bool $work = false): array
+    {
+        self::assertSite($db, $work);
+        $current = self::marker();
+        if ($current !== null && (!$work || $current['schema'] === 2)) {
+            throw new RuntimeException('TICKET_MAX_ALREADY_CONFIGURED');
+        }
+        $profile = self::destination($db, $work);
+        (new ServerWorkflowMax($db))->caFile();
+        return ['schema'=>$work ? 2 : 1,'scope'=>'feedback-tickets','project_id'=>WorkflowEvents::PROJECT,
+            'group_name'=>$profile['group_name'],'activation'=>bin2hex(random_bytes(16))] + array_intersect_key($profile, self::BINDING_FIELDS);
+    }
+
+    public static function enqueue(PDO $db, int $ticket, int $revision = 0): void
     {
         try {
             $marker = self::marker();
@@ -80,10 +102,11 @@ final class ServerFeedbackTicketMax
             SafeErrors::record($error);
             return;
         }
-        if ($marker !== null && $db->query('SELECT DATABASE()')->fetchColumn() === 'ipphp_ui'
-            && FeedbackTicketMaxDelivery::available($db)) {
-            FeedbackTicketMaxDelivery::enqueue($db, $ticket, $marker['activation']);
-        }
+        if ($marker === null || $db->query('SELECT DATABASE()')->fetchColumn() !== 'ipphp_ui') return;
+        $work = $marker['schema'] === 2;
+        if ((!$work && $revision > 0) || !FeedbackTicketMaxDelivery::available($db)
+            || ($work && !FeedbackTicketMaxDelivery::repliesAvailable($db))) return;
+        FeedbackTicketMaxDelivery::enqueue($db, $ticket, $marker['activation'], $revision);
     }
 
     public static function run(PDO $db): array
@@ -92,7 +115,7 @@ final class ServerFeedbackTicketMax
         if ($marker === null) return ['status'=>'disabled'];
         $sender = new self($db, $marker);
         $sender->assertBinding();
-        return FeedbackTicketMaxDelivery::run($db, $marker['activation'], $sender->send(...));
+        return FeedbackTicketMaxDelivery::run($db, $marker['activation'], $sender->send(...), $marker['schema'] === 2);
     }
 
     public static function text(int $ticket): string
@@ -100,13 +123,37 @@ final class ServerFeedbackTicketMax
         return 'Новый тикет 1С-ИП №'.$ticket."\n".self::ORIGIN.FeedbackTicketPage::url(['ticket'=>$ticket]);
     }
 
-    private function send(int $ticket): array
+    public static function workText(PDO $db, int $ticket, int $revision): string
+    {
+        if ($revision === 0) {
+            $query = $db->prepare('SELECT author_name AS account FROM feedback_tickets WHERE id=?');
+            $query->execute([$ticket]);
+        } else {
+            $query = $db->prepare("SELECT actor_name AS account,operation,message
+                FROM feedback_ticket_events WHERE ticket_id=? AND revision=?");
+            $query->execute([$ticket,$revision]);
+        }
+        $event = $query->fetch();
+        if (!$event || ($revision !== 0 && !FeedbackTicketWorkflow::notifiesReply($event['operation'], $event['message']))) {
+            throw new RuntimeException('TICKET_MAX_NOTICE_NOT_FOUND');
+        }
+        $account = mb_substr(trim(preg_replace('/\s+/u', ' ', $event['account'])), 0, 100);
+        $title = $revision === 0 ? 'Новый тикет 1С-ИП №' : 'Ответ на тикет 1С-ИП №';
+        return $title.$ticket."\nУчётная запись: ".$account."\n".self::ORIGIN.FeedbackTicketPage::url(['ticket'=>$ticket]);
+    }
+
+    private function send(int $ticket, int $revision): array
     {
         $this->assertBinding();
         $this->ticket = $ticket;
+        $this->revision = $revision;
+        $work = $this->marker['schema'] === 2;
+        $this->notice = $work ? self::workText($this->db, $ticket, $revision) : self::text($ticket);
         $chat = $this->marker['chat_id'];
+        $secret = Config::secrets('max');
+        if ($work) $secret = MaxWorkingDestination::recipientSecret($secret, $chat, $this->marker, [$chat]);
         return (new MessageTransport(null, null, null, $this))->execute(
-            'max', 'send', [], Config::secrets('max'), $chat, $this->payload(), '', [$chat]
+            'max', 'send', [], $secret, $chat, $this->payload(), '', [$chat]
         );
     }
 
@@ -117,10 +164,9 @@ final class ServerFeedbackTicketMax
             || $groups !== [$target] || $this->ticket < 1 || $body !== $this->payload() || $this->sent) {
             throw new RuntimeException('TICKET_MAX_REQUEST_REJECTED');
         }
-        $query = $this->db->prepare("SELECT 1 FROM feedback_ticket_max_deliveries
-            WHERE ticket_id=? AND activation=? AND status='sending'");
-        $query->execute([$this->ticket,$this->marker['activation']]);
-        if (!$query->fetchColumn()) throw new RuntimeException('TICKET_MAX_COMMITTED_CLAIM_REQUIRED');
+        if (!FeedbackTicketMaxDelivery::claimed(
+            $this->db, $this->ticket, $this->marker['activation'], $this->revision, $this->marker['schema'] === 2
+        )) throw new RuntimeException('TICKET_MAX_COMMITTED_CLAIM_REQUIRED');
     }
 
     public function beforeRequest(string $method, string $path, ?string $body): void
@@ -145,21 +191,29 @@ final class ServerFeedbackTicketMax
     private function assertPath(string $method, string $url, ?string $body): void
     {
         $chat = $this->marker['chat_id'];
-        ServerObjectMax::assertPath((int)$this->sent, $method, $url, $body, $chat, self::text($this->ticket));
+        ServerObjectMax::assertPath((int)$this->sent, $method, $url, $body, $chat, $this->notice);
         $this->assertOperation('max', 'send', $chat, (string)$body, [$chat]);
     }
 
     private function assertBinding(): void
     {
-        self::assertSite($this->db);
+        $work = $this->marker['schema'] === 2;
+        self::assertSite($this->db, $work);
         if ($this->db->inTransaction() || self::marker() !== $this->marker) {
             throw new RuntimeException('TICKET_MAX_SCOPE_CHANGED');
         }
-        ServerWorkflowMax::assertProfile($this->db, $this->marker);
+        if (!$work) {
+            ServerWorkflowMax::assertProfile($this->db, $this->marker);
+            return;
+        }
+        $profile = self::destination($this->db, true);
+        foreach (array_keys(self::BINDING_FIELDS) as $field) {
+            if ($profile[$field] !== $this->marker[$field]) throw new RuntimeException('TICKET_MAX_SCOPE_CHANGED');
+        }
     }
 
     private function payload(): string
     {
-        return MessageTransport::maxPayload(self::text($this->ticket));
+        return MessageTransport::maxPayload($this->notice);
     }
 }

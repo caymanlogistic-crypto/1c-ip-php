@@ -19,15 +19,36 @@ final class FeedbackTicketMaxDelivery
         )->fetchColumn();
     }
 
-    public static function enqueue(PDO $db, int $ticket, string $activation): void
+    public static function repliesAvailable(PDO $db): bool
+    {
+        return (bool)$db->query(
+            "SELECT 1 FROM schema_migrations WHERE name='055_feedback_ticket_max_replies.sql'"
+        )->fetchColumn();
+    }
+
+    public static function enqueue(PDO $db, int $ticket, string $activation, int $revision = 0): void
     {
         if (!$db->inTransaction()) throw new RuntimeException('TICKET_MAX_ENQUEUE_REQUIRES_TRANSACTION');
-        $db->prepare('INSERT INTO feedback_ticket_max_deliveries(ticket_id,activation) VALUES (?,?)')
-            ->execute([$ticket,$activation]);
+        if ($revision === 0) {
+            $db->prepare('INSERT INTO feedback_ticket_max_deliveries(ticket_id,activation) VALUES (?,?)')
+                ->execute([$ticket,$activation]);
+            return;
+        }
+        $db->prepare('INSERT INTO feedback_ticket_max_deliveries(ticket_id,activation,ticket_revision) VALUES (?,?,?)')
+            ->execute([$ticket,$activation,$revision]);
+    }
+
+    public static function claimed(PDO $db, int $ticket, string $activation, int $revision, bool $work): bool
+    {
+        $revisionFilter = $work ? ' AND ticket_revision=?' : '';
+        $query = $db->prepare("SELECT 1 FROM feedback_ticket_max_deliveries
+            WHERE ticket_id=? AND activation=? AND status='sending'".$revisionFilter);
+        $query->execute($work ? [$ticket,$activation,$revision] : [$ticket,$activation]);
+        return (bool)$query->fetchColumn();
     }
 
     /** Dispatch at most one committed ticket under the same lock as other MAX senders. */
-    public static function run(PDO $db, string $activation, callable $deliver): array
+    public static function run(PDO $db, string $activation, callable $deliver, bool $work = false): array
     {
         if ($db->inTransaction()) throw new RuntimeException('TICKET_MAX_AFTER_COMMIT_ONLY');
         if ((int)$db->query("SELECT GET_LOCK('".self::LOCK."',0)")->fetchColumn() !== 1) {
@@ -37,31 +58,37 @@ final class FeedbackTicketMaxDelivery
             // A previous process lost its receipt. Preserve that attempt for reconciliation.
             $db->prepare("UPDATE feedback_ticket_max_deliveries SET status='uncertain',result_code='TICKET_MAX_INTERRUPTED'
                 WHERE activation=? AND status='sending'")->execute([$activation]);
-            $query = $db->prepare("SELECT ticket_id,attempts FROM feedback_ticket_max_deliveries
+            $revisionColumn = $work ? 'ticket_revision' : '0 AS ticket_revision';
+            $revisionFilter = $work ? ' AND ticket_revision=?' : '';
+            $order = $work ? ',ticket_revision' : '';
+            $query = $db->prepare("SELECT ticket_id,attempts,$revisionColumn FROM feedback_ticket_max_deliveries
                 WHERE activation=? AND status='queued' AND available_at<=CURRENT_TIMESTAMP(6)
-                ORDER BY available_at,ticket_id LIMIT 1");
+                ORDER BY available_at,ticket_id".$order." LIMIT 1");
             $query->execute([$activation]);
             $row = $query->fetch();
             if (!$row) return ['status'=>'idle'];
 
             $ticket = (int)$row['ticket_id'];
+            $revision = (int)$row['ticket_revision'];
             $attempt = (int)$row['attempts'] + 1;
+            $identity = $work ? [$ticket,$activation,$revision] : [$ticket,$activation];
             $claim = $db->prepare("UPDATE feedback_ticket_max_deliveries SET status='sending',attempts=?
-                WHERE ticket_id=? AND activation=? AND status='queued'");
-            $claim->execute([$attempt,$ticket,$activation]);
+                WHERE ticket_id=? AND activation=? AND status='queued'".$revisionFilter);
+            $claim->execute([$attempt,...$identity]);
             if ($claim->rowCount() !== 1) return ['status'=>'busy'];
 
             try {
-                $result = $deliver($ticket);
+                $result = $deliver($ticket,$revision);
             } catch (Throwable) {
                 $result = ['status'=>'uncertain','code'=>'TICKET_MAX_DISPATCH_EXCEPTION'];
             }
             $receipt = self::receipt($result, $attempt);
             $db->prepare("UPDATE feedback_ticket_max_deliveries
                 SET status=?,remote_id=?,result_code=?,available_at=DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL ? SECOND)
-                WHERE ticket_id=? AND activation=? AND status='sending'")
-                ->execute([$receipt['status'],$receipt['remote_id'],$receipt['code'],$receipt['delay'],$ticket,$activation]);
-            return ['status'=>$receipt['status'],'ticket'=>$ticket,'attempt'=>$attempt,'code'=>$receipt['code']];
+                WHERE ticket_id=? AND activation=? AND status='sending'".$revisionFilter)
+                ->execute([$receipt['status'],$receipt['remote_id'],$receipt['code'],$receipt['delay'],...$identity]);
+            return ['status'=>$receipt['status'],'ticket'=>$ticket,'attempt'=>$attempt,'code'=>$receipt['code']]
+                + ($work ? ['revision'=>$revision] : []);
         } finally {
             $db->query("SELECT RELEASE_LOCK('".self::LOCK."')")->fetchColumn();
         }

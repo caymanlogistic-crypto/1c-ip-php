@@ -7,10 +7,12 @@ use App\DB;
 use Modules\Integrations\ServerFeedbackTicketMax;
 
 try {
-    if (PHP_SAPI !== 'cli' || !in_array(array_slice($argv, 1), [[], ['--prepare']], true)) {
-        throw new RuntimeException('Использование: php bin/send-feedback-ticket-max.php [--prepare]');
+    if (PHP_SAPI !== 'cli' || !in_array(array_slice($argv, 1), [[], ['--prepare'], ['--prepare-work']], true)) {
+        throw new RuntimeException('Использование: php bin/send-feedback-ticket-max.php [--prepare|--prepare-work]');
     }
-    $result = isset($argv[1]) ? ServerFeedbackTicketMax::prepare(DB::pdo()) : ServerFeedbackTicketMax::run(DB::pdo());
+    $result = isset($argv[1])
+        ? ServerFeedbackTicketMax::prepare(DB::pdo(), $argv[1] === '--prepare-work')
+        : ServerFeedbackTicketMax::run(DB::pdo());
     if (isset($argv[1]) || isset($result['ticket'])) {
         echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), PHP_EOL;
     }
