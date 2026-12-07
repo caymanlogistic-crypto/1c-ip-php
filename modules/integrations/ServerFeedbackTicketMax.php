@@ -138,8 +138,8 @@ final class ServerFeedbackTicketMax
             throw new RuntimeException('TICKET_MAX_NOTICE_NOT_FOUND');
         }
         $account = mb_substr(trim(preg_replace('/\s+/u', ' ', $event['account'])), 0, 100);
-        $title = $revision === 0 ? 'Новый тикет 1С-ИП №' : 'Ответ на тикет 1С-ИП №';
-        return $title.$ticket."\nУчётная запись: ".$account."\n".self::ORIGIN.FeedbackTicketPage::url(['ticket'=>$ticket]);
+        $title = $revision === 0 ? 'Получен тикет №' : 'Ответ на тикет №';
+        return $title.$ticket.' от «'.$account.'»'."\n".self::ORIGIN.FeedbackTicketPage::url(['ticket'=>$ticket]);
     }
 
     private function send(int $ticket, int $revision): array
