@@ -8,7 +8,7 @@ set_exception_handler(static function(Throwable $error): never {
     exit(1);
 });
 
-use App\{DB, FeedbackTickets};
+use App\{DB, FeedbackTickets, FeedbackTicketWorkflow};
 use Modules\Integrations\{FeedbackTicketMaxDelivery, ServerFeedbackTicketMax};
 
 function checkTicketMax(bool $condition, string $test): void
@@ -81,3 +81,50 @@ checkTicketMax($find($interrupted)['result_code'] === 'TICKET_MAX_INTERRUPTED'
     && $find($outside)['status'] === 'queued' && $sent === [$accepted], 'Interrupted and other-activation receipts are preserved');
 
 echo "PASS: local sends disabled, committed-only singleton delivery, rate-limit retry, unknown outcome and activation isolation.\n";
+
+if (FeedbackTicketMaxDelivery::repliesAvailable($db)) {
+    $work = bin2hex(random_bytes(16));
+    $manager = $user + ['role_id'=>'manager'];
+    $admin = $db->query("SELECT id,name,'admin' AS role_id FROM users WHERE username='feedback-admin@example.test'")->fetch();
+    checkTicketMax(is_array($admin), 'Synthetic admin exists for reply notifications');
+    [$id] = $create('new work ticket', $work);
+    $ask = ['operation'=>'ask','message'=>'Конфиденциальный текст вопроса','revision'=>0,'key'=>bin2hex(random_bytes(16))];
+    $reply = ['operation'=>'reply','message'=>'Конфиденциальный ответ пользователя','revision'=>1,'key'=>bin2hex(random_bytes(16))];
+    foreach ([[$admin,$ask],[$manager,$reply]] as [$actor,$command]) {
+        DB::transaction(static function() use ($db,$id,$work,$actor,$command): void {
+            FeedbackTickets::change($id,$actor,$command);
+            checkTicketMax(FeedbackTicketWorkflow::notifiesReply($command['operation'],$command['message']),
+                'Questions and replies are eligible for a notice');
+            FeedbackTicketMaxDelivery::enqueue($db,$id,$work,$command['revision'] + 1);
+        });
+    }
+    FeedbackTickets::change($id,$manager,$reply);
+    checkTicketMax(!FeedbackTicketWorkflow::notifiesReply('take','') && !FeedbackTicketWorkflow::notifiesReply('close',''),
+        'Silent workflow changes do not qualify for a reply notice');
+
+    $seen = [];
+    $deliver = static function(int $ticket, int $revision) use ($db,$work,$id,$admin,$manager,&$seen): array {
+        checkTicketMax($ticket === $id && FeedbackTicketMaxDelivery::claimed($db,$ticket,$work,$revision,true)
+            && !FeedbackTicketMaxDelivery::claimed($db,$ticket,$work,($revision+1)%3,true), 'Claims bind one exact revision');
+        $notice = ServerFeedbackTicketMax::workText($db,$ticket,$revision);
+        $title = $revision === 0 ? 'Новый тикет 1С-ИП №' : 'Ответ на тикет 1С-ИП №';
+        $name = $revision === 1 ? $admin['name'] : $manager['name'];
+        checkTicketMax($notice === $title.$id."\nУчётная запись: ".$name.
+            "\nhttps://ui.89.208.213.14.sslip.io/administration/tickets?ticket=".$id,
+            'Notice exposes the event, account and link without message contents');
+        $seen[] = $revision;
+        return ['status'=>'accepted','code'=>'MAX_ACCEPTED','remote_id'=>'work-receipt-'.$revision];
+    };
+    foreach ([0,1,2] as $revision) {
+        $result = FeedbackTicketMaxDelivery::run($db,$work,$deliver,true);
+        checkTicketMax($result['status'] === 'accepted' && $result['revision'] === $revision,
+            'Every event is delivered once in queue order');
+    }
+    checkTicketMax($seen === [0,1,2] && FeedbackTicketMaxDelivery::run($db,$work,$deliver,true) === ['status'=>'idle'],
+        'A replayed answer adds no second notice');
+    $receipts = $db->prepare('SELECT remote_id FROM feedback_ticket_max_deliveries WHERE ticket_id=? ORDER BY ticket_revision');
+    $receipts->execute([$id]);
+    checkTicketMax($receipts->fetchAll(PDO::FETCH_COLUMN) === ['work-receipt-0','work-receipt-1','work-receipt-2'],
+        'Creation and each response keep separate delivery receipts');
+    echo "PASS: work notices identify the account, preserve private text and acknowledge each ticket event once.\n";
+}

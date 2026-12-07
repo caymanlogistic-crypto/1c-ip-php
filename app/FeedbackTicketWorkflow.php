@@ -40,6 +40,11 @@ final class FeedbackTicketWorkflow
             'label'=>'Вернуть в работу', 'event'=>'Возвращено в работу'],
     ];
 
+    public static function notifiesReply(string $operation, string $message): bool
+    {
+        return $message !== '' && in_array($operation, ['ask','reply','deliver','return','close'], true);
+    }
+
     public static function actions(string $status, bool $admin): array
     {
         $actions = [];

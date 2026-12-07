@@ -200,7 +200,7 @@ final class FeedbackTickets
             throw new RuntimeException('Введите комментарий.', 422);
         }
 
-        DB::transaction(static function() use ($id, $user, $code, $action, $revision, $key, $message): void {
+        DB::transaction(static function(PDO $db) use ($id, $user, $code, $action, $revision, $key, $message): void {
             $ticket = self::find($id, $action['admin'] ? null : (int)$user['id'], true);
             $previous = self::query(
                 'SELECT actor_id,operation,message FROM feedback_ticket_events WHERE ticket_id=? AND request_key=?',
@@ -222,6 +222,9 @@ final class FeedbackTickets
             );
             self::query('UPDATE feedback_tickets SET status=?,revision=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?',
                 [$action['to'],$revision+1,$id]);
+            if (FeedbackTicketWorkflow::notifiesReply($code, $message)) {
+                ServerFeedbackTicketMax::enqueue($db, $id, $revision+1);
+            }
         });
     }
 
