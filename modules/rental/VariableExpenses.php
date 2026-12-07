@@ -54,6 +54,9 @@ final class VariableExpenses
         if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
         $billing = YakovlevSandbox::expenseSettings()['billing'] ?? [];
         $previewBilling = YakovlevSandbox::expensePreviewSettings()['billing'] ?? [];
+        $calculator=new VariableExpenseInvoiceLines($db);
+        $catalog=[];
+        foreach ($previewBilling as $entry) $catalog+=VariableExpenseInvoiceLines::templates($entry);
 
         $objects = $db->query("SELECT o.id,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
             WHERE c.number IN (".implode(',',array_map($db->quote(...),array_column(self::OFFICES,1))).') ORDER BY o.id')->fetchAll();
@@ -182,23 +185,11 @@ final class VariableExpenses
                 $group['amount_with_adjustments'] = $group['compensation_total'];
             }
             $group['basis'] = hash('sha256',Importer::canonicalJson($basis));
-            if ($group['ready'] && ($previewBilling[$id]['basis'] ?? null)===$group['basis']) {
-                try {
-                    $group['preview_total'] = OnecMapping::expenseInvoiceTotal((array)($previewBilling[$id]['lines'] ?? []));
-                } catch (\InvalidArgumentException) {
-                    $group['preview_calculation_failed'] = true;
-                }
-            }
-            if ($group['ready'] && isset($billing[$id])) {
-                if (($billing[$id]['basis'] ?? null)!==$group['basis']) {
-                    $group['invoice_profile_stale'] = true;
-                } else {
-                    try {
-                        $group['invoice_total'] = OnecMapping::expenseInvoiceTotal((array)($billing[$id]['lines'] ?? []));
-                    } catch (\InvalidArgumentException) {
-                        $group['invoice_calculation_failed'] = true;
-                    }
-                }
+            if ($group['ready']) {
+                if (isset($previewBilling[$id])) self::invoiceProfile($group,$previewBilling[$id],$catalog,$calculator,
+                    $accountShares[$id] ?? [],$adjustments[$id] ?? [],'preview');
+                if (isset($billing[$id])) self::invoiceProfile($group,$billing[$id],$catalog,$calculator,
+                    $accountShares[$id] ?? [],$adjustments[$id] ?? [],'invoice');
             }
             unset($facts[$month.':'.$id]);
             self::countGroup($summary,$group);
@@ -220,6 +211,28 @@ final class VariableExpenses
             if (($job['edo'] ?? '')==='no_exchange') $summary['without_edo']++;
         }
         return compact('summary','rooms','groups','accountShares');
+    }
+
+    private static function invoiceProfile(array &$group,array $billing,array $catalog,VariableExpenseInvoiceLines $calculator,
+        array $shares,array $adjustments,string $kind): void
+    {
+        $calculate=(bool)VariableExpenseInvoiceLines::templates($billing);
+        if (!$calculate && ($billing['basis'] ?? null)!==$group['basis']) {
+            if ($kind==='invoice') $group['invoice_profile_stale']=true;
+            return;
+        }
+        try {
+            if ($calculate && !VariableExpenseIssue::roomDays($group,$shares)) {
+                $group[$kind.'_total']='0.00';
+                return;
+            }
+            $lines=$calculate ? $calculator->calculate($group,$shares,$adjustments,$billing,$catalog) : $billing['lines'] ?? [];
+            $group[$kind.'_total']=OnecMapping::expenseInvoiceTotal($lines);
+            if ($calculate) $group[$kind.'_lines']=$lines;
+        } catch (\InvalidArgumentException|RuntimeException $error) {
+            if ($error instanceof \PDOException) throw $error;
+            $group[$kind.'_calculation_failed']=true;
+        }
     }
 
     private static function prorated(string $amount,int $days,int $monthDays): string
