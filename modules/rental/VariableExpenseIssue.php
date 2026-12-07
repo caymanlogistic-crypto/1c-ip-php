@@ -186,6 +186,7 @@ final class VariableExpenseIssue
                         throw new RuntimeException('Сумму или основание изменили после запуска. Сверьте договор.',409);
                     }
                     $job['room_days']=self::roomDays($group,$registry['accountShares'][$id]);
+                    if (isset($group['invoice_lines'])) $job['calculated_lines']=$group['invoice_lines'];
                     $prepared=$progress->measure('Проверка реквизитов и строк в 1С',fn()=>$transport->prepare($job));
                     $job=array_replace($prepared,['progress'=>$job['progress']]);
                     $save($job);

@@ -27,7 +27,13 @@ class VariableExpenseInvoice
     public function prepare(array $job): array
     {
         $billing=$this->settings['billing'][$job['contract']] ?? [];
-        if (($billing['basis'] ?? null)!==$job['basis'] || empty($billing['lines'])) {
+        if (VariableExpenseInvoiceLines::templates($billing)) {
+            $billing['lines']=$job['calculated_lines'] ?? [];
+        } elseif (($billing['basis'] ?? null)!==$job['basis']) {
+            $billing['lines']=[];
+        }
+        unset($job['calculated_lines']);
+        if (empty($billing['lines'])) {
             throw new RuntimeException('Для договора ещё не сверены услуги и платёжные реквизиты по актуальному расчёту.',409);
         }
         if (OnecMapping::expenseInvoiceTotal($billing['lines'])!==$job['amount']) {

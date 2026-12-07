@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\{Config, OnecMapping, Support, YakovlevOnecHttpError, YakovlevSandbox};
-use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
+use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseInvoiceLines, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -336,6 +336,26 @@ try {
         && $fullMonth['summary']['needs_amount']===0 && VariableExpenses::confirmedAmount($fullGroup)==='2072.30'
         && array_keys(VariableExpenseIssue::selection($fullMonth['groups'],[],'mass'))===[999991],
         'Full-month amounts include the positive correction and enter the ready list without a saved approval');
+    $pdfLines="Виды услуг\nОтопление\n  0,5446 Гкал 3374,46 1837,65 0,00 0,00 290,22\nВсего к оплате за Услуги";
+    $calculator=new VariableExpenseInvoiceLines($db);
+    $layout=VariableExpenseInvoiceLines::fromLayout('pik',$pdfLines,'1837.65','290.22');
+    rejected(static fn()=>VariableExpenseInvoiceLines::fromLayout('pik',$pdfLines,'1840.65','290.22'),409);
+    $parsed=new ReflectionProperty($calculator,'parsed');
+    $parsed->setValue($calculator,['current-receipt'=>$layout]);
+    $room=$fullGroup['rooms']['3Н/5'];
+    $room['sources']['pik']=['provider'=>'pik','pdf'=>'current-receipt','amount'=>'1837.65'];
+    $room['sources']['mosvodokanal']['amount']='0.00';
+    $liveGroup=array_replace($fullGroup,['rooms'=>['3Н/5'=>$room],'basis'=>'current lease calculation']);
+    $setup=['basis'=>'previous lease calculation','lines'=>[['item'=>$itemB,'item_name'=>'Отопление','unit'=>'Гкал',
+        'print_label'=>'Переменная часть арендной платы (отопление)','quantity'=>'1.000','tariff'=>'1.00']]];
+    $liveShares=['3Н/5'=>['pik'=>['amount'=>'2127.87'],'mosvodokanal'=>['amount'=>'0.00']]];
+    $liveAdjustments=['3Н/5'=>['pik'=>'290.22']];
+    $profile=new ReflectionMethod(VariableExpenses::class,'invoiceProfile');
+    foreach (['preview','invoice'] as $kind) {
+        $profile->invokeArgs(null,[&$liveGroup,$setup,[],$calculator,$liveShares,$liveAdjustments,$kind]);
+        verify($liveGroup[$kind.'_total']==='2235.77' && $liveGroup[$kind.'_lines'][0]['quantity']==='0.545'
+            && $liveGroup[$kind.'_lines'][0]['tariff']==='3906.97','A new receipt supplies both PDF and 1C lines even if the old profile has a stale amount');
+    }
     $staleProfile = [999991=>['invoice_profile_stale'=>true]+$fullGroup];
     verify(VariableExpenseIssue::selection($staleProfile,[],'mass')===[],
         'An automatic amount cannot launch a job with the old 1C lines');
@@ -421,16 +441,17 @@ try {
         && !str_contains($link,'data-rental-open'),'The ready row opens the PDF directly and keeps the selected filter');
     verify(str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],[],true,true),'invoice_preview=1'),
         'The row still opens a preview when issuance is available from the separate dialog');
+    verify($rowAction->invoke(null,$month,'all',$fullGroup,[],[],true,false)===''
+        && $rowAction->invoke(null,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false)==='',
+        'Do not show Calculation for an automatic result the accountant cannot change');
     foreach ([
-        [$fullGroup,[],[],true,false],
         [['preview_total'=>'2175.92']+$group,[],[],true,false],
-        [$previewReady,[],['trial_contract'=>999992],true,false],
         [$previewReady,['state'=>'complete'],[],true,false],
         [$previewReady,[],[],false,false],
     ] as $arguments) {
         $link = $rowAction->invoke(null,$month,'all',...$arguments);
         verify(str_contains($link,'Расчёт') && !str_contains($link,'invoice_preview=1'),
-            'Keep calculation access when preview is unavailable or the calculation contains a pending action');
+            'Keep calculation access for partial months, prior releases and roles with read access');
     }
     $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',

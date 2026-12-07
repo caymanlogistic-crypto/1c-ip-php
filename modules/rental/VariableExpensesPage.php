@@ -203,9 +203,11 @@ final class VariableExpensesPage
                 '<button class="btn btn-danger" type="submit">Снять подтверждение</button>');
         }
         if ($canManage && (self::usesPreviewProfile($group,$previewSettings) || $canIssue) && self::canPreview($group,$job)
-            && VariableExpenses::confirmedAmount($group)!==null) {
+            && (!$group['requires_review'] || VariableExpenses::confirmedAmount($group)!==null)) {
             return self::previewLink($month,$flag,$id);
         }
+        if ($canManage && $group['ready'] && !$group['requires_review'] && !isset($group['saved']['invoice_number'])
+            && (!$job || $job['state']==='rolled_back')) return '';
         return self::detailsLink($month,$flag,$id);
     }
 
@@ -313,14 +315,16 @@ final class VariableExpensesPage
         if (!$group['ready']) return '<span class="registry-ui-error">'
             .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
         if (!empty($group['invoice_calculation_failed'])) {
-            return '<span class="registry-ui-error">Проверьте объёмы и тарифы в строках счёта.</span>';
+            return '<span class="registry-ui-error">'.(isset($group['preview_total']) ? 'Предпросмотр готов. ' : '')
+                .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
         }
         $amount = VariableExpenses::confirmedAmount($group);
         if ($amount==='0.00') return 'Счёт по договору не требуется.';
         if ($amount!==null) {
             $label = $group['requires_review'] ? 'Сумма подтверждена.' : 'Сумма рассчитана автоматически.';
             return '<strong class="registry-ui-success">'.$label.'</strong>'
-                .(!empty($group['invoice_profile_stale']) ? '<div>Для выпуска нужно обновить строки счёта 1С.</div>' : '');
+                .(!empty($group['invoice_profile_stale']) || !empty($group['preview_calculation_failed'])
+                    ? '<div>Счёт пока недоступен. Требуется сверка строк для 1С.</div>' : '');
         }
         if (isset($saved['amount'])) return '<span class="registry-ui-error">Данные расчёта изменились. Подтвердите сумму ещё раз.</span>';
         if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
@@ -371,10 +375,10 @@ final class VariableExpensesPage
             }
             $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
             if (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
-                $body .= RentalUI::alert('Проверьте объёмы и тарифы в строках счёта.','','warning');
+                $body .= RentalUI::alert('Счёт пока недоступен. Системе не удалось сверить строки квитанции.','','warning');
             }
             if (!empty($group['invoice_profile_stale'])) {
-                $body .= RentalUI::alert('Для выпуска нужно обновить строки счёта 1С по новому расчёту.','','warning');
+                $body .= RentalUI::alert('Счёт пока недоступен. Требуется сверка строк для 1С.','','warning');
             }
         }
 
@@ -435,6 +439,7 @@ final class VariableExpensesPage
         $pdf=$transport->preview(['key'=>Support::uuid(),'contract'=>$id,'number'=>$contract['number'],
             'party'=>(int)$contract['party_id'],'basis'=>$group['basis'],
             'amount'=>$previewOnly ? $group['preview_total'] : $group['invoice_total'],
+            'calculated_lines'=>$previewOnly ? ($group['preview_lines'] ?? null) : ($group['invoice_lines'] ?? null),
             'room_days'=>VariableExpenseIssue::roomDays($group,$shares)]);
         header('Content-Type: application/pdf');
         header('Content-Disposition: inline; filename="invoice-preview.pdf"');
