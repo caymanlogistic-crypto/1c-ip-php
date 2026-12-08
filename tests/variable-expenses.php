@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\{Config, OnecMapping, Support, YakovlevOnecHttpError, YakovlevSandbox};
-use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, Service, VariableExpenseInvoice, VariableExpenseInvoiceLines, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
+use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, PaymentDayCalendar, Service, SourceCalendar, VariableExpenseInvoice, VariableExpenseInvoiceLines, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -222,6 +222,22 @@ try {
     $readback=Importer::decodeExact(OnecMapping::json($body))+['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
     $assertInvoice=new ReflectionMethod(VariableExpenseInvoice::class,'assertInvoice');
     $assertInvoice->invoke($transport,$readback,$body,$plan);
+    verify(!array_key_exists('СтруктурнаяЕдиница_Key',$body),'An older prepared job keeps its original invoice payload');
+    SourceCalendar::localTest()->recordReference($db);
+    $due=PaymentDayCalendar::after('2026-12-08',5,'working');
+    verify(($due['date'] ?? null)==='2026-12-15','Count five working days from the day after the invoice');
+    verify(PaymentDayCalendar::after('2026-10-30',5,'working')['date']==='2026-11-09',
+        'The due date skips public holidays as well as weekends');
+    $paymentPlan=$plan+['payment_account'=>Support::uuid(),'payment_due_date'=>$due['date']];
+    $paymentPlan['data']['date']='2026-12-08';
+    $paymentBody=$bodyMethod->invoke($transport,$paymentPlan);
+    verify($paymentBody['СтруктурнаяЕдиница_Key']===$paymentPlan['payment_account']
+        && $paymentBody['ЗаголовокСчета_Key']===$plan['header'],'The bank account and print header are distinct references');
+    $paymentReadback=Importer::decodeExact(OnecMapping::json($paymentBody))
+        +['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
+    $assertInvoice->invoke($transport,$paymentReadback,$paymentBody,$paymentPlan);
+    $paymentReadback['СтруктурнаяЕдиница_Key']=Support::uuid();
+    rejected(static fn()=>$assertInvoice->invoke($transport,$paymentReadback,$paymentBody,$paymentPlan),409);
     $readback['Товары'][0]['СуммаНДС']='2.51';
     rejected(static fn()=>$assertInvoice->invoke($transport,$readback,$body,$plan),409);
     $wrongTotal=$plan;
@@ -236,9 +252,13 @@ try {
     $db->exec("UPDATE contracts SET document_date='2026-11-16' WHERE id=999991");
     $print=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'ТЕСТ-ВЕ-2');
     $html=VariableExpensePrint::html($db,$print);
-    verify(str_contains($html,'в течение пяти рабочих дней с даты получения счёта')
+    verify(str_contains($html,'в течение пяти рабочих дней после даты счёта')
         && str_contains($html,'Холодное водоснабжение') && str_contains($html,'Отопление') && str_contains($html,'7,50'),
-        'PDF uses the native lines, aggregate VAT and payment terms relative to receipt');
+        'PDF uses the native lines, aggregate VAT and payment terms relative to the invoice date');
+    $paymentPrint=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$paymentPlan,$paymentBody,'ТЕСТ-ВЕ-2');
+    $paymentHtml=VariableExpensePrint::html($db,$paymentPrint);
+    verify(str_contains($paymentHtml,'Оплатить до 15.12.2026.') && str_contains($paymentHtml,$plan['payee']['bankDetails']['account']),
+        'PDF prints the approved due date and the verified payment account');
     $preview=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'');
     $previewHtml=VariableExpensePrint::html($db,$preview);
     verify(str_contains($previewHtml,'№ ___ от 06 декабря 2026 г.') && str_contains($previewHtml,'Предпросмотр.')
