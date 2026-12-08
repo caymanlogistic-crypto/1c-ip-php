@@ -9,7 +9,7 @@ use RuntimeException;
 
 class VariableExpenseInvoice
 {
-    private const PAYMENT_TERMS='Оплатить в течение пяти рабочих дней с даты получения счёта.';
+    private const PAYMENT_TERMS='Оплатить в течение пяти рабочих дней после даты счёта.';
     private ?YakovlevTestProgress $progress=null;
 
     public function __construct(private PDO $db,private array $settings,private int $actor,private bool $previewOnly=false) {}
@@ -103,9 +103,12 @@ class VariableExpenseInvoice
             'currency'=>self::reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>false,
             'comment'=>'Переменные расходы 2026-11 · ERP '.$job['key'],'total'=>$job['amount'],'lines'=>$lines,
         ];
+        $payment=$this->primaryPaymentProfile($billing);
+        $deadline=PaymentDayCalendar::after($data['date'],5,'working',operative:(bool)getenv('APP_STAND'));
         $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'units'=>$units,'print_basis'=>$basis,
+            'payment_account'=>$payment['bank_account'],'payment_due_date'=>$deadline['date'] ?? null,
             'payer'=>array_replace($party,['name'=>$buyerName]),
-            'payee'=>self::payee($client,$this->primaryPaymentProfile($billing),$organization,$currency['Ref_Key']),
+            'payee'=>self::payee($client,$payment,$organization,$currency['Ref_Key']),
             'description'=>$description];
         try {
             $body=$this->body($plan);
@@ -276,10 +279,14 @@ class VariableExpenseInvoice
     private function body(array $job): array
     {
         $currency=$job['data']['currency']['key'];
-        return OnecMapping::build('customer_invoice',$job['data'],$job['key'],
+        $body=OnecMapping::build('customer_invoice',$job['data'],$job['key'],
             OnecMapping::profile([$currency=>['rate'=>'1','multiplicity'=>'1']]))+[
                 'ЗаголовокСчета_Key'=>$job['header'],
             ];
+        if (isset($job['payment_account'])) {
+            $body['СтруктурнаяЕдиница_Key']=OnecMapping::guid($job['payment_account']);
+        }
+        return $body;
     }
 
     private function assertInvoice(array $row,array $body,array $job): void
@@ -287,6 +294,10 @@ class VariableExpenseInvoice
         foreach (['Ref_Key','Date','Организация_Key','Контрагент_Key','ДоговорКонтрагента_Key','ВалютаДокумента_Key',
             'Комментарий','ЗаголовокСчета_Key','СуммаВключаетНДС'] as $field) {
             if (($row[$field] ?? null)!==$body[$field]) throw new RuntimeException('1С вернула счёт с другими реквизитами.',409);
+        }
+        if (isset($body['СтруктурнаяЕдиница_Key'])
+            && ($row['СтруктурнаяЕдиница_Key'] ?? null)!==$body['СтруктурнаяЕдиница_Key']) {
+            throw new RuntimeException('1С не подтвердила основной банковский счёт ИП в документе.',409);
         }
         $lines=$row['Товары'] ?? [];
         if (count($lines)!==count($body['Товары']) || ($row['DeletionMark'] ?? null)!==false
@@ -348,11 +359,14 @@ class VariableExpenseInvoice
                 'unit'=>$job['units'][$index],'netPrice'=>$line['Цена']->decimal,'netAmount'=>$line['Сумма']->decimal,
                 'vatRate'=>'5','vatAmount'=>$line['СуммаНДС']->decimal];
         }
+        $terms=isset($job['payment_due_date'])
+            ? 'Оплатить до '.(new \DateTimeImmutable($job['payment_due_date']))->format('d.m.Y').'.'
+            : self::PAYMENT_TERMS;
         return ['contract_id'=>$job['contract'],'issued'=>$job['data']['date'],'number'=>$number,
             'amount'=>$job['amount'],'period'=>'Ноябрь 2026 г.','purpose'=>$job['description'],
             'source_json'=>Importer::json(['payerSnapshot'=>$job['payer'],'payeeSnapshot'=>$job['payee'],
                 'printDetails'=>['number'=>$number,'issued'=>$job['data']['date'],'lines'=>$lines,
-                    'basis'=>$job['print_basis'] ?? '','paymentTerms'=>self::PAYMENT_TERMS]])];
+                    'basis'=>$job['print_basis'] ?? '','paymentTerms'=>$terms]])];
     }
 
     public function draft(array $job,callable $save): array
