@@ -29,6 +29,29 @@ final class ApprovalRegistry
                 'actionNeeded'=>$party['mine'],'cancelled'=>false,'severity'=>$party['mine']?'yellow':'',
             ]];
         }
+        if (ExpiryNotice::canRead()) {
+            $notices=Controller::query("SELECT c.id,c.number,p.name,c.end_date,n.fact_json FROM rental_facts n
+                JOIN contracts c ON c.status='active' AND n.source_key=CONCAT(c.id,':',c.end_date)
+                JOIN parties p ON p.id=c.party_id
+                WHERE n.namespace=? AND n.operative=1 AND JSON_UNQUOTE(JSON_EXTRACT(n.fact_json,'$.state'))='draft'
+                AND ".ContractDraft::visibleSql()." ORDER BY c.id",[ExpiryNotice::NS]);
+            $readable=Access::readableContractIds(array_column($notices,'id'));
+            foreach ($notices as $record) {
+                if (!isset($readable[(int)$record['id']])) continue;
+                $notice=Importer::decodeExact($record['fact_json']);
+                $stage=ExpiryNotice::reviewStage($notice);
+                if (!isset(ExpiryNotice::REVIEW_STAGES[$stage])) continue;
+                $record['status']=$stage;
+                $record['new_start']=$notice['offer']['new_start'];
+                $record['new_end']=$notice['offer']['new_end'];
+                $record['amount']=$notice['offer']['new_amount'];
+                $owner=ExpiryNotice::reviewOwner($stage);
+                $entries[]=['kind'=>'notice','record'=>$record,'filter'=>'notice:'.$stage,'view'=>[
+                    'stage'=>ExpiryNotice::REVIEW_STAGES[$stage],'comment'=>$notice['review']['reason'] ?? '',
+                    'responsible'=>$owner,'actionNeeded'=>$owner===$role,'cancelled'=>false,'severity'=>$owner===$role?'yellow':'',
+                ]];
+            }
+        }
         foreach ($entries as $entry) $stages[$entry['filter']]=$entry['view']['stage'];
         $searched=[];
         foreach ($entries as $entry) {
@@ -36,6 +59,11 @@ final class ApprovalRegistry
             $record=$entry['record'];$view=$entry['view'];
             if ($entry['kind']==='party') {
                 if (WorkRegistry::matches($query,['Карточка клиента',$record['name'],$record['inn'],$view['stage'],$view['comment'],\App\People::workflowName($view['responsible'])]))
+                    $searched[]=$entry;
+                continue;
+            }
+            if ($entry['kind']==='notice') {
+                if (WorkRegistry::matches($query,['Уведомление',$record['number'],$record['name'],$view['stage'],$view['comment']]))
                     $searched[]=$entry;
                 continue;
             }
@@ -56,6 +84,15 @@ final class ApprovalRegistry
                 $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['severity']).'" data-rental-url="/rental/party?id='.(int)$record['id'].'" tabindex="0"',
                     'Карточка клиента',View::e($record['name']).($record['inn']?'<div class="doc-meta">ИНН '.View::e($record['inn']).'</div>':''),
                     '—','—','—',View::e($view['stage']),View::e($view['comment']),'—',View::e(\App\People::workflowName($view['responsible']))];
+                continue;
+            }
+            if ($kind==='notice') {
+                $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['severity']).'" data-rental-url="'
+                    .View::e(ExpiryNoticeCard::route((int)$record['id'],$record['end_date'])).'" tabindex="0"',
+                    'Уведомление · №'.View::e($record['number']),View::e($record['name']),
+                    RegistryState::date($record['new_start']),RegistryState::date($record['new_end']),'—',
+                    View::e($view['stage']),View::e($view['comment'] ?: '—'),Controller::money($record['amount']),
+                    View::e($view['responsible']?\App\People::workflowName($view['responsible']):'—')];
                 continue;
             }
             $contract=$entry['contract'];
