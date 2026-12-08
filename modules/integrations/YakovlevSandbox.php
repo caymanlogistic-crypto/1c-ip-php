@@ -238,7 +238,7 @@ final class YakovlevSandbox
 
     public static function configuredExpensePreview(array $settings,string $key,int $actor): self
     {
-        if (!$settings || $settings!==self::expensePreviewSettings()) {
+        if (!$settings || ($settings!==self::expensePreviewSettings() && $settings!==self::expenseSettings())) {
             throw new \RuntimeException('Подключение для предпросмотра счетов не настроено.',409);
         }
         $base=self::configuredProduction();

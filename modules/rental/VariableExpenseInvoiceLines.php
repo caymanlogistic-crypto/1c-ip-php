@@ -9,7 +9,15 @@ use RuntimeException;
 
 final class VariableExpenseInvoiceLines
 {
-    public const FIXED_TARIFF_REVIEW='Сумма корректировки при тарифе из квитанции требует сверки: 1С использует три знака в количестве.';
+    private const EXACT_NOVEMBER_CONTRACTS=[
+        1048=>['154-Ф',1030,'112Н/12'],
+        1049=>['140',1031,'166Н/16'],
+        970436=>['162',1010,'166Н/16'],
+        1033=>['125',1004,'409'],
+        1053=>['158',1004,'409'],
+        1040=>['141',1027,'406'],
+        1032=>['142',1025,'414'],
+    ];
     private const SERVICE_LABELS=[
         'maintenance'=>'Переменная часть арендной платы (содержание помещения)',
         'sewer'=>'Переменная часть арендной платы (водоотведение)',
@@ -50,10 +58,30 @@ final class VariableExpenseInvoiceLines
         return $templates;
     }
 
+    public static function roundingLimit(array $contract,array $rooms): string
+    {
+        $identity=self::EXACT_NOVEMBER_CONTRACTS[(int)($contract['id'] ?? 0)] ?? null;
+        if ($identity===null) return '2.00';
+        [$number,$party,$room]=$identity;
+        if ((string)$contract['number']!==$number || (int)$contract['party_id']!==$party || !isset($rooms[$room])) {
+            throw new RuntimeException('Сверьте договор и помещение, для которых нужны подтверждающие документы.',409);
+        }
+        return '0.00';
+    }
+
+    public static function assessRounding(string $expected,string $total,string $limit): array
+    {
+        $difference=bcsub($total,$expected,2);
+        return ['expected'=>$expected,'difference'=>$difference,'limit'=>$limit,
+            'allowed'=>bccomp(ltrim($difference,'-'),$limit,2)<=0];
+    }
+
     public function calculate(array $group,array $shares,array $adjustments,array $billing,array $catalog): array
     {
         $templates=self::templates($billing);
         $lines=[];
+        $expected='0.00';
+        $limit=self::roundingLimit($group['contract'] ?? [],$group['rooms']);
         foreach (VariableExpenseIssue::roomDays($group,$shares) as $room=>$days) {
             $sources=$group['rooms'][$room]['sources'];
             $positive=$adjustments[$room] ?? [];
@@ -64,6 +92,7 @@ final class VariableExpenseInvoiceLines
                 if (bccomp($adjustment,'0',2)>0) $line['note']='В том числе положительные корректировки '
                     .str_replace('.',',',$adjustment).' руб.';
                 $lines[]=$line;
+                $expected=bcadd($expected,OnecMapping::expenseGrossFromNet($sum),2);
                 continue;
             }
             $rows=[];
@@ -73,37 +102,30 @@ final class VariableExpenseInvoiceLines
                 $receipt=self::withCorrection($receipt,$positive[$provider] ?? '0.00');
                 foreach ($receipt as $row) {
                     $key=$row['service'].'|'.$row['rate'];
-                    $rows[$key] ??= ['service'=>$row['service'],'rate'=>$row['rate'],'quantity'=>'0','correction'=>'0.00'];
-                    $rows[$key]['quantity']=bcadd($rows[$key]['quantity'],$row['quantity'],8);
+                    $rows[$key] ??= ['service'=>$row['service'],'rate'=>$row['rate'],'amount'=>'0.00','correction'=>'0.00'];
+                    $rows[$key]['amount']=bcadd($rows[$key]['amount'],$row['amount'],2);
                     $rows[$key]['correction']=bcadd($rows[$key]['correction'],$row['correction'],2);
                 }
             }
             foreach ($rows as $row) {
-                $volume=bcdiv(bcmul($row['quantity'],(string)count($days),12),'30',8);
-                if (bccomp($volume,'0.0005',8)<0) {
-                    if ($row['correction']!=='0.00') throw new RuntimeException('Корректировка есть, но объём услуги округлился до нуля.',409);
-                    continue;
+                $net=self::money(bcdiv(bcmul($row['amount'],(string)count($days),6),'30',6));
+                $target=bcadd($net,$row['correction'],2);
+                if ($target==='0.00') continue;
+                if (bccomp($row['rate'],'0',2)<=0 || bccomp($target,'0',2)<0) {
+                    throw new RuntimeException('Сверьте тариф и начисление услуги в квитанции.',409);
                 }
+                $expected=bcadd($expected,OnecMapping::expenseGrossFromNet($target),2);
+                $volume=bcdiv($target,$row['rate'],8);
+                if (bccomp($volume,'0.0005',8)<0) continue;
                 $quantity=OnecMapping::expenseQuantity($volume);
                 $template=$templates[$row['service']] ?? $catalog[$row['service']] ?? null;
                 if (!$template) throw new RuntimeException('Для услуги из квитанции надо сверить наименование в 1С.',409);
-                $line=$template+['room'=>$room,'quantity'=>$quantity,'tariff'=>$row['rate']];
-                if ($row['correction']!=='0.00') {
-                    $target=bcadd(self::money(bcmul($volume,$row['rate'],12)),$row['correction'],2);
-                    if (bccomp($row['rate'],'0',2)<=0 || bccomp($target,'0',2)<=0) {
-                        throw new RuntimeException(self::FIXED_TARIFF_REVIEW,409);
-                    }
-                    $closest=bcdiv($target,$row['rate'],8);
-                    if (bccomp($closest,'0.0005',8)<0) throw new RuntimeException(self::FIXED_TARIFF_REVIEW,409);
-                    $line['quantity']=OnecMapping::expenseQuantity($closest);
-                    if (self::money(bcmul($line['quantity'],$row['rate'],10))!==$target) {
-                        throw new RuntimeException(self::FIXED_TARIFF_REVIEW,409);
-                    }
-                }
-                $lines[]=$line;
+                $lines[]=$template+['room'=>$room,'quantity'=>$quantity,'tariff'=>$row['rate']];
             }
         }
-        return $lines;
+        if (!$lines) throw new RuntimeException('Начисления слишком малы для количества с тремя знаками в 1С.',409);
+        $total=OnecMapping::expenseInvoiceTotal($lines);
+        return ['lines'=>$lines,'total'=>$total,'rounding'=>self::assessRounding($expected,$total,$limit)];
     }
 
     private function receipt(array $source): array

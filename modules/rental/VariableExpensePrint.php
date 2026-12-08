@@ -11,7 +11,7 @@ use RuntimeException;
 
 final class VariableExpensePrint
 {
-    public static function html(PDO $db,array $invoice): string
+    public static function html(PDO $db,array $invoice,?array $rounding=null): string
     {
         $data=InvoiceDocument::data($db,$invoice);
         if ($data['missing']) {
@@ -35,7 +35,14 @@ final class VariableExpensePrint
         </table>
         <h1>{$escape($title)}</h1>
         HTML;
-        if ($number==='') $body.='<p class="preview">Предпросмотр. Номер появится после создания счёта в 1С.</p>';
+        if ($number==='') {
+            $body.='<p class="preview"><strong>Предварительная сумма.</strong> Счёт ещё не создан в 1С.</p>';
+            if (($rounding['allowed'] ?? true)===false) {
+                $body.='<p class="preview">Сумма требует сверки. По квитанциям с НДС '
+                    .self::number($rounding['expected'],2).' руб. Разница '
+                    .self::number(ltrim($rounding['difference'],'-'),2).' руб.</p>';
+            }
+        }
         $body.='<table class="parties"><tr><td>Поставщик<br>(Исполнитель):</td><td>'.InvoiceDocument::details($seller)
             .'</td></tr><tr><td>Покупатель<br>(Заказчик):</td><td>'.InvoiceDocument::details($data['payer'])
             .'</td></tr><tr><td>Основание:</td><td>'.$escape($data['basis']).'</td></tr></table>'
@@ -54,7 +61,8 @@ final class VariableExpensePrint
             $body.='<tr><th>Сумма НДС '.self::number($rate).'%:</th><td>'.self::number($tax,2).'</td></tr>';
         }
         $gross=$data['gross'];
-        $body.='<tr><th>Всего к оплате:</th><td>'.self::number($gross,2).'</td></tr></table>'
+        $body.='<tr><th>'.($number==='' ? 'Предварительно к оплате' : 'Всего к оплате').':</th><td>'
+            .self::number($gross,2).'</td></tr></table>'
             .'<p>Всего наименований '.count($data['lines']).', на сумму '.self::number($gross,2).' руб.</p>'
             .'<p><strong>'.$escape(InvoiceDocument::words($gross)).'</strong></p>'
             .'<p class="terms">'.$escape($data['paymentTerms']).'</p>'

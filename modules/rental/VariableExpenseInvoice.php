@@ -116,10 +116,10 @@ class VariableExpenseInvoice
         return $plan;
     }
 
-    public function preview(array $job): string
+    public function preview(array $job,?array $rounding=null): string
     {
         $plan=$this->prepare($job);
-        return Documents::renderPdf(VariableExpensePrint::html($this->db,self::printData($plan,$this->body($plan),'')));
+        return Documents::renderPdf(VariableExpensePrint::html($this->db,self::printData($plan,$this->body($plan),''),$rounding));
     }
 
     private static function paidSample(array $invoice,array $payment,string $contract,string $buyer,string $bankAccount): array

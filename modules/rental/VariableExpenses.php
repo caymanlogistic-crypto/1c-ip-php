@@ -48,7 +48,7 @@ final class VariableExpenses
 
     public static function registry(PDO $db,string $month): array
     {
-        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'not_billed'=>0,
+        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'needs_pricing'=>0,'not_billed'=>0,
             'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'drafts'=>0,'without_edo'=>0];
         $rooms = $groups = $compensations = $accountShares = $adjustments = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
@@ -226,14 +226,35 @@ final class VariableExpenses
                 $group[$kind.'_total']='0.00';
                 return;
             }
-            $lines=$calculate ? $calculator->calculate($group,$shares,$adjustments,$billing,$catalog) : $billing['lines'] ?? [];
-            $group[$kind.'_total']=OnecMapping::expenseInvoiceTotal($lines);
-            if ($calculate) $group[$kind.'_lines']=$lines;
+            if (!$calculate) {
+                $group[$kind.'_total']=OnecMapping::expenseInvoiceTotal($billing['lines'] ?? []);
+                return;
+            }
+            $quote=$calculator->calculate($group,$shares,$adjustments,$billing,$catalog);
+            $group[$kind.'_total']=$quote['total'];
+            $group[$kind.'_lines']=$quote['lines'];
+            $group[$kind.'_rounding']=$quote['rounding'];
+            if (!$quote['rounding']['allowed']) $group[$kind.'_calculation_failed']=true;
         } catch (\InvalidArgumentException|RuntimeException $error) {
             if ($error instanceof \PDOException) throw $error;
             $group[$kind.'_calculation_failed']=true;
-            if ($error->getMessage()===VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW) $group['fixed_tariff_review']=true;
         }
+    }
+
+    public static function rounding(array $group): ?array
+    {
+        return $group['invoice_rounding'] ?? $group['preview_rounding'] ?? null;
+    }
+
+    private static function expectedAmount(array $group): ?string
+    {
+        return $group['invoice_total'] ?? $group['preview_total'] ?? $group['amount_with_adjustments'] ?? null;
+    }
+
+    public static function pricingUnavailable(array $group): bool
+    {
+        return !empty($group['invoice_calculation_failed'])
+            || (!isset($group['invoice_total']) && !empty($group['preview_calculation_failed']));
     }
 
     private static function prorated(string $amount,int $days,int $monthDays): string
@@ -266,7 +287,14 @@ final class VariableExpenses
         }
         $amount = self::confirmedAmount($group);
         if ($amount===null) {
-            if (empty($saved['invoice_number'])) $summary[$group['ready'] ? 'needs_amount' : 'needs_sources']++;
+            if (empty($saved['invoice_number'])) {
+                $counter=match (true) {
+                    !$group['ready']=>'needs_sources',
+                    self::pricingUnavailable($group)=>'needs_pricing',
+                    default=>'needs_amount',
+                };
+                $summary[$counter]++;
+            }
         } elseif (bccomp($amount,'0',2)>0) {
             $summary['approved']++;
             $summary['approved_total'] = bcadd($summary['approved_total'],$amount,2);
@@ -280,8 +308,8 @@ final class VariableExpenses
         $saved = $group['saved'];
         if (!isset($saved['amount']) || ($saved['basis'] ?? null)!==$group['basis']) return false;
         if (isset($saved['invoice_number']) || $saved['amount']==='0.00') return true;
-        $expected = $group['invoice_total'] ?? $group['amount_with_adjustments'] ?? null;
-        return empty($group['invoice_calculation_failed'])
+        $expected = self::expectedAmount($group);
+        return !self::pricingUnavailable($group)
             && ($expected===null || $saved['amount']===$expected);
     }
 
@@ -290,11 +318,12 @@ final class VariableExpenses
         $saved = $group['saved'];
         $current = self::currentConfirmation($group);
         if (isset($saved['invoice_number'])) return $current ? $saved['amount'] : null;
-        if (!$group['ready'] || !empty($group['invoice_calculation_failed'])) return null;
+        if (!$group['ready']) return null;
         if (($saved['amount'] ?? null)==='0.00'
             && ($current || (isset($group['previous_basis']) && $group['previous_basis']===($saved['basis'] ?? null)))) return '0.00';
+        if (self::pricingUnavailable($group)) return null;
         if (($group['requires_review'] ?? true)===false) {
-            return $group['invoice_total'] ?? $group['compensation_total'];
+            return self::expectedAmount($group) ?? $group['compensation_total'];
         }
         return $current ? $saved['amount'] : null;
     }
@@ -492,10 +521,10 @@ final class VariableExpenses
             }
             $amount = Service::money(str_replace(',','.',$amount));
             if ($amount!=='0.00') {
-                if (!empty($group['invoice_calculation_failed'])) {
+                if (self::pricingUnavailable($group)) {
                     throw new RuntimeException('Проверьте объёмы и тарифы в строках счёта.',409);
                 }
-                $expected = $group['invoice_total'] ?? $group['amount_with_adjustments'] ?? null;
+                $expected = self::expectedAmount($group);
                 if ($expected!==null && $amount!==$expected) {
                     throw new RuntimeException('Подтвердите рассчитанную сумму счёта — '.Controller::money($expected).'.',409);
                 }
