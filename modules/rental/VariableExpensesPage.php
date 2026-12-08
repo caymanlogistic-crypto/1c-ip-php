@@ -314,6 +314,9 @@ final class VariableExpensesPage
         }
         if (!$group['ready']) return '<span class="registry-ui-error">'
             .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
+        if (!empty($group['fixed_tariff_review'])) {
+            return '<span class="registry-ui-error">'.View::e(VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW).'</span>';
+        }
         if (!empty($group['invoice_calculation_failed'])) {
             return '<span class="registry-ui-error">'.(isset($group['preview_total']) ? 'Предпросмотр готов. ' : '')
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
@@ -374,7 +377,9 @@ final class VariableExpensesPage
                 $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($invoiceTotal)];
             }
             $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
-            if (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
+            if (!empty($group['fixed_tariff_review'])) {
+                $body .= '<p class="registry-ui-error">'.View::e(VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW).'</p>';
+            } elseif (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
                 $body .= RentalUI::alert('Счёт пока недоступен. Системе не удалось сверить строки квитанции.','','warning');
             }
             if (!empty($group['invoice_profile_stale'])) {
