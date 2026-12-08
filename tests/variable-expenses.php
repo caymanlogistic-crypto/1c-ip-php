@@ -34,6 +34,15 @@ try {
         'The posting error retains the provider reason and hides the password');
 }
 $postingClient->setReferenceInvoicePosted($invoiceId,true);
+$previewClient=new YakovlevSandbox([],'',1,exchange:static function(): never {
+    throw new LogicException('A write from the preview reached the transport');
+},closing:['invoice'=>$invoiceId],readOnly:true);
+try {
+    $previewClient->setReferenceInvoicePosted($invoiceId,true);
+    throw new LogicException('The preview allowed a write');
+} catch (RuntimeException $error) {
+    verify($error->getMessage()==='ONEC_PREVIEW_READ_ONLY','The 1C preview rejects writes before the transport');
+}
 
 $waterLayout = "                                  начисл.   расчеты     Всего     в том числе\n"
     ."Итого                            328.30       %s     %s\n";
@@ -261,9 +270,10 @@ try {
         'PDF prints the approved due date and the verified payment account');
     $preview=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'');
     $previewHtml=VariableExpensePrint::html($db,$preview);
-    verify(str_contains($previewHtml,'№ ___ от 06 декабря 2026 г.') && str_contains($previewHtml,'Предпросмотр.')
-        && !str_contains($previewHtml,'ТЕСТ-ВЕ-2') && !str_contains($html,'Предпросмотр.')
-        && substr($previewHtml,strpos($previewHtml,'<table class="parties">'))===substr($html,strpos($html,'<table class="parties">')),
+    $finalPreviewBody=str_replace('Предварительно к оплате','Всего к оплате',substr($previewHtml,strpos($previewHtml,'<table class="parties">')));
+    verify(str_contains($previewHtml,'№ ___ от 06 декабря 2026 г.') && str_contains($previewHtml,'Предварительная сумма.')
+        && !str_contains($previewHtml,'ТЕСТ-ВЕ-2') && !str_contains($html,'Предварительная сумма.')
+        && $finalPreviewBody===substr($html,strpos($html,'<table class="parties">')),
         'Preview and issued PDF use the same parties, service lines, totals and terms');
     $roundedPrint=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$roundingPlan,$roundedBody,'ТЕСТ-ВЕ-2');
     $roundingHtml=VariableExpensePrint::html($db,$roundedPrint);
@@ -400,14 +410,44 @@ try {
     $profile=new ReflectionMethod(VariableExpenses::class,'invoiceProfile');
     foreach (['preview','invoice'] as $kind) {
         $profile->invokeArgs(null,[&$liveGroup,$setup,[],$calculator,$liveShares,$liveAdjustments,$kind]);
-        verify(!empty($liveGroup[$kind.'_calculation_failed']) && !empty($liveGroup['fixed_tariff_review'])
-            && !isset($liveGroup[$kind.'_lines']),'A correction that needs more numeric precision never changes the supplier tariff');
+        verify($liveGroup[$kind.'_lines'][0]['tariff']==='3374.46' && $liveGroup[$kind.'_lines'][0]['quantity']==='0.631'
+            && $liveGroup[$kind.'_rounding']['allowed'] && $liveGroup[$kind.'_rounding']['difference']==='1.48'
+            && $liveGroup[$kind.'_total']===OnecMapping::expenseInvoiceTotal($liveGroup[$kind.'_lines']),
+            'The same mathematical rounding at fixed supplier tariff is available to preview and issue');
     }
+    $strictRoom='112Н/12';
+    $strict=array_replace($liveGroup,['contract'=>['id'=>1048,'number'=>'154-Ф','party_id'=>1030],
+        'rooms'=>[$strictRoom=>['name'=>$strictRoom]+$room]]);
+    $strictShares=[$strictRoom=>$liveShares['3Н/5']];
+    $strictAdjustments=[$strictRoom=>$liveAdjustments['3Н/5']];
+    $profile->invokeArgs(null,[&$strict,$setup,[],$calculator,$strictShares,$strictAdjustments,'invoice']);
+    verify(!$strict['invoice_rounding']['allowed'] && $strict['invoice_rounding']['limit']==='0.00'
+        && isset($strict['invoice_lines']) && VariableExpenseIssue::selection([1048=>$strict],[],'mass')===[],
+        'Exact-document contract remains on review and keeps calculable invoice lines for the PDF');
+    verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>1049,'number'=>'140','party_id'=>1031],['166Н/16'=>[]])==='0.00'
+        && VariableExpenseInvoiceLines::roundingLimit(['id'=>970436,'number'=>'162','party_id'=>1010],['166Н/16'=>[]])==='0.00'
+        && VariableExpenseInvoiceLines::roundingLimit(['id'=>1004,'number'=>'24','party_id'=>1004],['2.3'=>[]])==='2.00',
+        'Both TTK contracts are exact; a different contract on the same counterparty does not inherit the rule');
+    foreach ([[1033,'125',1004,'409'],[1053,'158',1004,'409'],[1040,'141',1027,'406'],[1032,'142',1025,'414']] as [$id,$number,$party,$office]) {
+        verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],[$office=>[]])==='0.00',
+            'The documented office contracts have an exact total requirement');
+    }
+    verify(VariableExpenseInvoiceLines::assessRounding('100.00','102.00','2.00')['allowed']
+        && !VariableExpenseInvoiceLines::assessRounding('100.00','102.01','2.00')['allowed']
+        && !VariableExpenseInvoiceLines::assessRounding('100.00','97.99','2.00')['allowed'],
+        'The limit is inclusive and applies to the absolute difference of the whole invoice');
+    $twoRooms=array_replace($liveGroup,['rooms'=>['3Н/5'=>$room,'15Н/5'=>['name'=>'15Н/5']+$room]]);
+    $twoShares=$liveShares+['15Н/5'=>$liveShares['3Н/5']];
+    $twoAdjustments=$liveAdjustments+['15Н/5'=>$liveAdjustments['3Н/5']];
+    $profile->invokeArgs(null,[&$twoRooms,$setup,[],$calculator,$twoShares,$twoAdjustments,'invoice']);
+    verify($twoRooms['invoice_rounding']['difference']==='2.96' && !$twoRooms['invoice_rounding']['allowed']
+        && VariableExpenseIssue::selection([999991=>$twoRooms],[],'mass')===[],
+        'Two individually admissible rounded lines cannot enter the issue queue when their combined difference exceeds the limit');
     $parsed->setValue($calculator,['current-receipt'=>[[
         'service'=>'heating','rate'=>'100.00','quantity'=>'1.500','correction'=>'25.00','amount'=>'150.00',
     ]]]);
     $fixed=$calculator->calculate($liveGroup,$liveShares,['3Н/5'=>['pik'=>'25.00']],$setup,[]);
-    verify($fixed[0]['quantity']==='1.750' && $fixed[0]['tariff']==='100.00',
+    verify($fixed['lines'][0]['quantity']==='1.750' && $fixed['lines'][0]['tariff']==='100.00' && $fixed['rounding']['allowed'],
         'A representable correction goes into billable quantity without changing the tariff');
     $staleProfile = [999991=>['invoice_profile_stale'=>true]+$fullGroup];
     verify(VariableExpenseIssue::selection($staleProfile,[],'mass')===[],
@@ -494,9 +534,9 @@ try {
         && !str_contains($link,'data-rental-open'),'The ready row opens the PDF directly and keeps the selected filter');
     verify(str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],[],true,true),'invoice_preview=1'),
         'The row still opens a preview when issuance is available from the separate dialog');
-    verify($rowAction->invoke(null,$month,'all',$fullGroup,[],[],true,false)===''
-        && $rowAction->invoke(null,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false)==='',
-        'Do not show Calculation for an automatic result the accountant cannot change');
+    verify(str_contains($rowAction->invoke(null,$month,'all',$fullGroup,[],[],true,false),'Расчёт')
+        && str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false),'Расчёт'),
+        'Unavailable preview opens the calculation and its reason even for an automatic amount');
     foreach ([
         [['preview_total'=>'2175.92']+$group,[],[],true,false],
         [$previewReady,['state'=>'complete'],[],true,false],

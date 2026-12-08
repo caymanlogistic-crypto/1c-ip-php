@@ -136,6 +136,11 @@ final class OnecMapping {
         return $total;
     }
 
+    public static function expenseGrossFromNet(string $amount): string {
+        $rate = self::profile()['vat_rates']['НДС5']['rate'];
+        return self::invoiceLineAmounts('1', self::decimal($amount, 2), $rate, false)[2];
+    }
+
     private static function invoiceLineAmounts(string $qty, string $price, string $rate, bool $includesVat): array {
         $product = bcmul($qty, $price, 30);
         if (bccomp($product, '999999999999.99', 30) > 0) throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
