@@ -352,7 +352,7 @@ function assertDraftDownload(PDO $db): void
         'Draft is untouched and deletable after the download');
 }
 
-function assertParkingIndexationWord(PDO $db): void
+function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
 {
     $db->exec('SAVEPOINT parking_indexation_word');
     $db->exec('UPDATE organization SET vat=22 WHERE id=1');
@@ -363,14 +363,15 @@ function assertParkingIndexationWord(PDO $db): void
     $query->execute([$contractId]);
     $object=(int)$query->fetchColumn();
     actor('manager');
-    $created=command('document.create',[
+    $input=[
         'contract_id'=>$contractId,'base_version'=>$base['version'],'number'=>'TEST-INDEXATION','kind'=>'renewal',
         'intent'=>'draft','object_scope'=>'same','indexation'=>'1','index_percent'=>'10',
         'document_date'=>'2026-12-06','effective_date'=>'2027-01-01','start_date'=>'2027-01-01',
         'end_date'=>$base['end_date'],'objects'=>[$object],
         'term_start'=>[$object=>'2027-01-01'],'term_end'=>[$object=>$base['end_date']],
         'term_amount'=>[$object=>'11550.00'],'amount'=>'11550.00',
-    ]);
+    ];
+    $created=command('document.create',$input);
     $id=(int)$created['id'];
     $draft=Service::get($db,'rental_documents',$id);
     $file=tempnam(sys_get_temp_dir(),'test-parking-indexation-');
@@ -398,10 +399,56 @@ function assertParkingIndexationWord(PDO $db): void
         $text=implode(' ',array_column(Documents::draftAddendum($id,(int)$draft['version']),'text'));
         ok(str_contains($text,'НДС по ставке 5% в размере 550,00 руб. (п. 8 ст. 164 НК РФ)'),
             'The original 5% rate keeps its statutory reference');
+        command('document.cancel',['id'=>$id,'version'=>$draft['version'],'reason'=>'Учебная проверка']);
+
+        $renewal=command('document.create',array_replace($input,[
+            'number'=>'TEST-RENEWAL','index_percent'=>'7','effective_date'=>'2027-11-20','start_date'=>'2027-11-20',
+            'end_date'=>'2028-10-31','term_start'=>[$object=>'2027-11-20'],
+            'term_end'=>[$object=>'2028-10-31'],'term_amount'=>[$object=>'11235.00'],'amount'=>'11235.00',
+        ]));
+        $renewalId=(int)$renewal['id'];
+        $project=Service::get($db,'rental_documents',$renewalId);
+        $text=preg_replace('/[\p{Z}\s]+/u',' ',implode(' ',array_column(Documents::draftAddendum($renewalId,(int)$project['version']),'text')));
+        ok(str_contains($text,'продлить Договор на срок с 01.12.2027 г. по 31.10.2028 г. включительно')
+            && str_contains($text,'с «20» ноября 2027 года увеличить размер арендной платы на 7 (семь) процентов'),
+            'The renewal template uses the extended term and the separate indexation date');
+        ok(str_contains($text,'не позднее 25 (двадцать пятого) числа месяца, предшествующего оплачиваемому месяцу аренды')
+            && str_contains($text,'НДС по ставке 5% в размере 535,00 руб.')
+            && str_contains($text,'действующий на основании Устава') && !str_contains($text,'Ромашка') && !str_contains($text,'{{'),
+            'The approved renewal wording uses real payment, signer and VAT values');
+        ok(Service::get($db,'rental_documents',$renewalId)===$project,'Renewal preview keeps the draft intact');
+        $db->exec('SAVEPOINT parking_party_type');
+        $partyId=(int)$base['party_id'];
+        $details=DirectoryDetails::read($db,'parties',$partyId);
+        DirectoryDetails::store($db,'parties',$partyId,['party_type'=>'']+$details);
+        reject(fn()=>Documents::draftAddendum($renewalId,(int)$project['version']),'Укажите тип арендатора');
+        DirectoryDetails::store($db,'parties',$partyId,['signer_basis'=>'']+$details);
+        reject(fn()=>Documents::draftAddendum($renewalId,(int)$project['version']),'Заполните подписанта');
+        $db->exec('ROLLBACK TO SAVEPOINT parking_party_type');
+        $db->exec('SAVEPOINT parking_invoice_exception');
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative)
             VALUES('rental_payment_terms',?,'{}',1)")->execute([$contractId.':exception']);
-        $text=implode(' ',array_column(Documents::draftAddendum($id,(int)$draft['version']),'text'));
+        $text=implode(' ',array_column(Documents::draftAddendum($renewalId,(int)$project['version']),'text'));
         ok(!str_contains($text,'без выставления счета'),'An unresolved invoice exception keeps the general addendum template');
+        $db->exec('ROLLBACK TO SAVEPOINT parking_invoice_exception');
+        command('document.submit',['id'=>$renewalId,'version'=>$project['version']]);
+        $review=Service::get($db,'rental_documents',$renewalId);
+        reject(fn()=>Documents::produce($db,'document',$renewalId,(int)$review['version']),'Недостаточно прав');
+        actor('lawyer');
+        $generated=Documents::produce($db,'document',$renewalId,(int)$review['version']);
+        $createdFiles[]=$generated['path'];
+        ok(str_contains(wordText($db,$generated),'продлить Договор на срок с 01.12.2027 г. по 31.10.2028 г. включительно'),
+            'The lawyer generates the same renewal template during review');
+        command('document.legal',['id'=>$renewalId,'version'=>$review['version']]);
+        actor('accountant');
+        $accounting=Service::get($db,'rental_documents',$renewalId);
+        command('document.return',['id'=>$renewalId,'version'=>$accounting['version'],'reason'=>'Учебная проверка срока оплаты']);
+        actor('lawyer');
+        $returned=Service::get($db,'rental_documents',$renewalId);
+        $replacement=Documents::produce($db,'document',$renewalId,(int)$returned['version']);
+        $createdFiles[]=$replacement['path'];
+        ok(wordText($db,$generated)===wordText($db,$replacement),'The returned agreement uses the same renewal template');
+        actor('manager');
     } finally {
         unlink($file);
         $db->exec('ROLLBACK TO SAVEPOINT parking_indexation_word');
@@ -421,7 +468,7 @@ try{
         return;
     }
     assertDraftDownload($db);
-    assertParkingIndexationWord($db);
+    assertParkingIndexationWord($db,$created);
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
         &&WordGenerationData::floorWords('2')==='втором'&&WordGenerationData::floorWords('')==='','Floor numerals include the levels below ground');
     foreach(['Офис','Машиноместо'] as $type){
