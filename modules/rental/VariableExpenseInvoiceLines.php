@@ -9,6 +9,7 @@ use RuntimeException;
 
 final class VariableExpenseInvoiceLines
 {
+    public const FIXED_TARIFF_REVIEW='Сумма корректировки при тарифе из квитанции требует сверки: 1С использует три знака в количестве.';
     private const SERVICE_LABELS=[
         'maintenance'=>'Переменная часть арендной платы (содержание помещения)',
         'sewer'=>'Переменная часть арендной платы (водоотведение)',
@@ -88,16 +89,16 @@ final class VariableExpenseInvoiceLines
                 if (!$template) throw new RuntimeException('Для услуги из квитанции надо сверить наименование в 1С.',409);
                 $line=$template+['room'=>$room,'quantity'=>$quantity,'tariff'=>$row['rate']];
                 if ($row['correction']!=='0.00') {
-                    $base=self::money(bcmul($quantity,$row['rate'],10));
-                    $target=bcadd($base,$row['correction'],2);
-                    $line['tariff']=self::money(bcdiv($target,$quantity,8));
-                    if (self::money(bcmul($quantity,$line['tariff'],10))!==$target) {
-                        throw new RuntimeException('Корректировка по услуге требует сверки с 1С до копейки.',409);
+                    $target=bcadd(self::money(bcmul($volume,$row['rate'],12)),$row['correction'],2);
+                    if (bccomp($row['rate'],'0',2)<=0 || bccomp($target,'0',2)<=0) {
+                        throw new RuntimeException(self::FIXED_TARIFF_REVIEW,409);
                     }
-                    $label=$row['service']==='heating' ? 'отопления ' : 'услуги ';
-                    $line['note']='В сумму включена корректировка '.$label.'+'.str_replace('.',',',$row['correction'])
-                        .' руб. Тариф до корректировки '.str_replace('.',',',$row['rate'])
-                        .($row['service']==='heating' ? ' руб./Гкал.' : ' руб.');
+                    $closest=bcdiv($target,$row['rate'],8);
+                    if (bccomp($closest,'0.0005',8)<0) throw new RuntimeException(self::FIXED_TARIFF_REVIEW,409);
+                    $line['quantity']=OnecMapping::expenseQuantity($closest);
+                    if (self::money(bcmul($line['quantity'],$row['rate'],10))!==$target) {
+                        throw new RuntimeException(self::FIXED_TARIFF_REVIEW,409);
+                    }
                 }
                 $lines[]=$line;
             }

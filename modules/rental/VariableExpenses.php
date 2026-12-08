@@ -232,6 +232,7 @@ final class VariableExpenses
         } catch (\InvalidArgumentException|RuntimeException $error) {
             if ($error instanceof \PDOException) throw $error;
             $group[$kind.'_calculation_failed']=true;
+            if ($error->getMessage()===VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW) $group['fixed_tariff_review']=true;
         }
     }
 

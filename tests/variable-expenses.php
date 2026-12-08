@@ -113,11 +113,38 @@ try {
     ];
     $invoiceLines=new ReflectionMethod(VariableExpenseInvoice::class,'invoiceLines');
     [$lines,$units]=$invoiceLines->invoke(null,$entries,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
-    verify(str_contains($lines[0]['description'],'16.11.2026 по 30.11.2026') && $units===['м³','Гкал'],
-        'Captures real billable dates and keeps separate inventory items');
+    verify(str_contains($lines[0]['description'],'16.11.2026 по 30.11.2026') && $units===['м³','Гкал']
+        && str_contains($lines[0]['description'],'договору аренды нежилых помещений № TEST-VE от 16.11.2026'),
+        'Captures the full contract and real billable dates and keeps separate inventory items');
+    $withNote=$entries;
+    $withNote[0]['note']='Корректировка начисления';
+    [$personLines]=$invoiceLines->invoke(null,$withNote,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16',null,true);
+    verify(array_unique(array_column($personLines,'description'))===['Возмещение расходов по жилищно-коммунальным и иным услугам за ноябрь 2026 г.'],
+        'Individual invoice lines carry one short description for 1C and its downstream documents');
+    [$organizationLines]=$invoiceLines->invoke(null,$withNote,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    verify($organizationLines===$lines,'Receipt corrections stay out of the invoice line description');
     $wrongItem=$entries;
     $wrongItem[0]['item_name']='Водоотведение';
     rejected(static fn()=>$invoiceLines->invoke(null,$wrongItem,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16'),409);
+    $db->exec('UPDATE organization_bank_accounts SET is_primary=0 WHERE organization_id=1');
+    $db->prepare("INSERT INTO organization_bank_accounts(id,organization_id,bank,account,bik,correspondent_account,is_primary,source_json)
+        VALUES('ticket-bank-primary',1,'Банк для проверки',?,?,?,1,'{}')")
+        ->execute([str_repeat('1',20),'044525593',str_repeat('2',20)]);
+    $mainKey=Support::uuid();
+    $previousKey=Support::uuid();
+    $sellerProfiles=[
+        'bank_account'=>$mainKey,'account_number'=>str_repeat('1',20),'bik'=>'044525593',
+    ];
+    $historicalBank=[
+        'bank_account'=>$previousKey,'account_number'=>str_repeat('3',20),'bik'=>'044525225','payee_address'=>'Адрес',
+    ];
+    $bankAdapter=new VariableExpenseInvoice($db,['billing'=>[1=>$sellerProfiles,2=>$historicalBank]],0);
+    $paymentProfile=new ReflectionMethod(VariableExpenseInvoice::class,'primaryPaymentProfile');
+    $preparedBank=$paymentProfile->invoke($bankAdapter,$historicalBank);
+    verify($preparedBank['bank_account']===$mainKey && $preparedBank['bik']==='044525593'
+        && $preparedBank['payee_address']==='Адрес','New invoices use the verified primary bank while preserving the address');
+    $wrongPrimary=new VariableExpenseInvoice($db,['billing'=>[1=>$historicalBank]],0);
+    rejected(static fn()=>$paymentProfile->invoke($wrongPrimary,$historicalBank),409);
     $rentContract=Support::uuid();
     $rentBuyer=Support::uuid();
     $rentAccount=Support::uuid();
@@ -353,9 +380,15 @@ try {
     $profile=new ReflectionMethod(VariableExpenses::class,'invoiceProfile');
     foreach (['preview','invoice'] as $kind) {
         $profile->invokeArgs(null,[&$liveGroup,$setup,[],$calculator,$liveShares,$liveAdjustments,$kind]);
-        verify($liveGroup[$kind.'_total']==='2235.77' && $liveGroup[$kind.'_lines'][0]['quantity']==='0.545'
-            && $liveGroup[$kind.'_lines'][0]['tariff']==='3906.97','A new receipt supplies both PDF and 1C lines even if the old profile has a stale amount');
+        verify(!empty($liveGroup[$kind.'_calculation_failed']) && !empty($liveGroup['fixed_tariff_review'])
+            && !isset($liveGroup[$kind.'_lines']),'A correction that needs more numeric precision never changes the supplier tariff');
     }
+    $parsed->setValue($calculator,['current-receipt'=>[[
+        'service'=>'heating','rate'=>'100.00','quantity'=>'1.500','correction'=>'25.00','amount'=>'150.00',
+    ]]]);
+    $fixed=$calculator->calculate($liveGroup,$liveShares,['3Н/5'=>['pik'=>'25.00']],$setup,[]);
+    verify($fixed[0]['quantity']==='1.750' && $fixed[0]['tariff']==='100.00',
+        'A representable correction goes into billable quantity without changing the tariff');
     $staleProfile = [999991=>['invoice_profile_stale'=>true]+$fullGroup];
     verify(VariableExpenseIssue::selection($staleProfile,[],'mass')===[],
         'An automatic amount cannot launch a job with the old 1C lines');
