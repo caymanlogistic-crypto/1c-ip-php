@@ -115,7 +115,7 @@ final class Service {
         if ($action === TermEndCorrection::ACTION) TermEndCorrection::requireOperator();
         if ($action === ArchivedRentCorrection::ACTION) ArchivedRentCorrection::requireOperator();
         if ($action === SavedReceipt408::ACTION) SavedReceipt408::requireOperator();
-        if (in_array($action,ExpiryNotice::ACTIONS,true)) ExpiryNotice::access((int)($in['id'] ?? 0),2);
+        if (in_array($action,ExpiryNotice::ACTIONS,true)) ExpiryNotice::authorizeAction((int)($in['id'] ?? 0),$action);
         if ($action === UpdRegister::SAVE || in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true)) RegularInvoice::requireAccess(2);
         if (in_array($action,[UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,...UpdClosing::ACTIONS],true)) UpdAmountDecision::requireAccess();
         if ($action === DebtFollowUp::SAVE) self::roles(['manager']);
