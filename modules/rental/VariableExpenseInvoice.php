@@ -93,16 +93,20 @@ class VariableExpenseInvoice
             $itemKey=OnecMapping::guid($entry['item'] ?? null);
             $items[$itemKey] ??= $client->get('item',$itemKey) ?: [];
         }
-        [$lines,$units]=self::invoiceLines($billing['lines'],$items,$job['room_days'],$job['number'],$contractDate,$sampleRows);
+        $partyType=DirectoryDetails::read($this->db,'parties',(int)$job['party'])['party_type'] ?? '';
+        $individual=$partyType==='person' || ($partyType==='' && isset(VariableExpenseInvoiceLines::templates($billing)['compensation']));
+        $basis=self::contractBasis($job['number'],$contractDate);
+        [$lines,$units]=self::invoiceLines($billing['lines'],$items,$job['room_days'],$job['number'],$contractDate,$sampleRows,$individual);
         $data=[
             'organization'=>self::reference('organization',$organization),'counterparty'=>self::reference('counterparty',$buyer),
             'contract'=>self::reference('contract',$contract)+['organization_key'=>$organization['Ref_Key'],'counterparty_key'=>$buyer['Ref_Key']],
             'currency'=>self::reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>false,
             'comment'=>'Переменные расходы 2026-11 · ERP '.$job['key'],'total'=>$job['amount'],'lines'=>$lines,
         ];
-        $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'units'=>$units,
+        $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'units'=>$units,'print_basis'=>$basis,
             'payer'=>array_replace($party,['name'=>$buyerName]),
-            'payee'=>self::payee($client,$billing,$organization,$currency['Ref_Key'],$sampleRows!==null),'description'=>$description];
+            'payee'=>self::payee($client,$this->primaryPaymentProfile($billing),$organization,$currency['Ref_Key']),
+            'description'=>$description];
         try {
             $body=$this->body($plan);
         } catch (\InvalidArgumentException $error) {
@@ -141,7 +145,28 @@ class VariableExpenseInvoice
         return array_column($invoice['Товары'],null,'LineNumber');
     }
 
-    private static function payee(YakovlevSandbox $client,array $billing,array $organization,string $currency,bool $verifiedPayment): array
+    private function primaryPaymentProfile(array $billing): array
+    {
+        $accounts=$this->db->query('SELECT account,bik FROM organization_bank_accounts WHERE organization_id=1 AND is_primary=1')
+            ->fetchAll();
+        if (count($accounts)!==1) {
+            throw new RuntimeException('Выберите один основной банковский счёт ИП в карточке организации.',409);
+        }
+        [$primary]=$accounts;
+        $matches=[];
+        foreach ($this->settings['billing'] as $profile) {
+            if (($profile['account_number'] ?? null)===$primary['account'] && ($profile['bik'] ?? null)===$primary['bik']) {
+                $matches[OnecMapping::guid($profile['bank_account'] ?? null)]=true;
+            }
+        }
+        if (count($matches)!==1) {
+            throw new RuntimeException('Основной банковский счёт ИП нужно сопоставить с действующим счётом в 1С.',409);
+        }
+        return array_replace($billing,['bank_account'=>array_key_first($matches),
+            'account_number'=>$primary['account'],'bik'=>$primary['bik']]);
+    }
+
+    private static function payee(YakovlevSandbox $client,array $billing,array $organization,string $currency): array
     {
         $account=$client->get('bank_account',OnecMapping::guid($billing['bank_account'] ?? null));
         if (!$account || ($account['Owner'] ?? null)!==$organization['Ref_Key']
@@ -152,11 +177,9 @@ class VariableExpenseInvoice
             throw new RuntimeException('1С не подтвердила действующий рублёвый счёт ИП по этому договору.',409);
         }
         $bank=$client->get('bank',OnecMapping::guid($account['Банк_Key'] ?? null));
-        $matchBik=!$verifiedPayment || isset($billing['bik']);
-        $matchAccount=!$verifiedPayment || isset($billing['account_number']);
         if (!$bank || ($bank['DeletionMark'] ?? null)!==false || empty($organization['ИНН'])
-            || ($matchBik && ($bank['Code'] ?? '')!==($billing['bik'] ?? null))
-            || ($matchAccount && ($account['НомерСчета'] ?? '')!==($billing['account_number'] ?? null))) {
+            || ($bank['Code'] ?? '')!==($billing['bik'] ?? null)
+            || ($account['НомерСчета'] ?? '')!==($billing['account_number'] ?? null)) {
             throw new RuntimeException('1С не подтвердила банковские реквизиты ИП.',409);
         }
         return [
@@ -168,11 +191,18 @@ class VariableExpenseInvoice
         ];
     }
 
-    private static function invoiceLines(array $entries,array $items,array $roomDays,string $number,string $date,?array $sampleRows=null): array
+    private static function contractBasis(string $number,string $date): string
+    {
+        return 'Договор аренды нежилых помещений № '.$number.' от '.Documents::dateText($date);
+    }
+
+    private static function invoiceLines(array $entries,array $items,array $roomDays,string $number,string $date,
+        ?array $sampleRows=null,bool $individual=false): array
     {
         $lines=[];
         $units=[];
         $coveredRooms=[];
+        $contractReference='договору'.substr(self::contractBasis($number,$date),strlen('Договор'));
         foreach ($entries as $entry) {
             $room=$entry['room'] ?? '';
             $days=$roomDays[$room] ?? [];
@@ -195,9 +225,9 @@ class VariableExpenseInvoice
             $name=$entry['print_label'] ?? $name;
             $period=$days===range(1,30) ? 'за ноябрь 2026 г.'
                 : sprintf('за период с %02d.11.2026 по %02d.11.2026',$days[0],end($days));
-            $note=isset($entry['note']) ? ' '.$entry['note'] : '';
-            $lines[]=['item'=>self::reference('item',$item),'description'=>"$name по договору аренды № $number от "
-                .Documents::dateText($date)." ($room) $period".$note,
+            $description=$individual ? 'Возмещение расходов по жилищно-коммунальным и иным услугам за ноябрь 2026 г.'
+                : "$name по $contractReference ($room) $period";
+            $lines[]=['item'=>self::reference('item',$item),'description'=>$description,
                 'quantity'=>OnecMapping::expenseQuantity($entry['quantity'] ?? null),
                 'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5'];
             $units[]=$unit;
@@ -322,7 +352,7 @@ class VariableExpenseInvoice
             'amount'=>$job['amount'],'period'=>'Ноябрь 2026 г.','purpose'=>$job['description'],
             'source_json'=>Importer::json(['payerSnapshot'=>$job['payer'],'payeeSnapshot'=>$job['payee'],
                 'printDetails'=>['number'=>$number,'issued'=>$job['data']['date'],'lines'=>$lines,
-                    'paymentTerms'=>self::PAYMENT_TERMS]])];
+                    'basis'=>$job['print_basis'] ?? '','paymentTerms'=>self::PAYMENT_TERMS]])];
     }
 
     public function draft(array $job,callable $save): array
