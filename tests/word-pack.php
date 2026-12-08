@@ -329,6 +329,13 @@ function assertDraftDownload(PDO $db): void
             try {
                 file_put_contents($wordPath,$zip->getFromIndex(0));
                 ok($word->open($wordPath)===true,'The lease is a valid DOCX');
+                $leaseXml=new DOMDocument();
+                ok($leaseXml->loadXML($word->getFromName('word/document.xml')),'The contract XML is readable');
+                $lease=preg_replace('/[\p{Z}\s]+/u',' ',$leaseXml->textContent);
+                $start=WordGenerationData::dateWords('2026-12-01');
+                ok(preg_match('/3\.1\.2\..{0,240}не позднее '.preg_quote($start,'/').'/u',$lease)===1
+                    && preg_match('/6\.2\.1\..{0,150}не позднее '.preg_quote($start,'/').'/u',$lease)===1,
+                    'Both office handover clauses default to the lease start date');
                 $planPictures=0;
                 for ($i=0;$i<$word->numFiles;$i++) {
                     if (str_starts_with($word->getNameIndex($i),'word/media/office-plan-')) $planPictures++;

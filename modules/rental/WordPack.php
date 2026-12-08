@@ -106,7 +106,7 @@ final class WordPack
             throw new RuntimeException('Не хватает данных объекта для Word: '.implode('; ',$data['subjectWarnings'][$kind]).'.',422);
         }
         if ($automatic && $kind==='office' && empty($values['handover_deadline_words'])) {
-            $values['handover_deadline_words']='«___» ____________ 20___ года';
+            $values['handover_deadline_words']=$values['start_date_words'];
         }
         if ($pricedObjects) {
             $rates=[];
