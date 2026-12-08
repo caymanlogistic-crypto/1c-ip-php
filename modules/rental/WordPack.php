@@ -447,9 +447,12 @@ final class WordPack
                     $pack=self::evidence($db,self::currentDraft($db,$contract));
                     $dated=$contract['document_date']
                         && ($pack['values']['act_date_words']??'')===WordGenerationData::dateWords($contract['document_date']);
-                    $oldLayout=in_array($pack['files'][0]['kind']??null,['office','parking','mixed'],true)
+                    $kind=$pack['files'][0]['kind']??null;
+                    $oldLayout=in_array($kind,['office','parking','mixed'],true)
                         && ($pack['layout_version']??0)!==self::LAYOUT_VERSION;
-                    if (!$dated || $oldLayout || !WordSecurityTerms::matches($security,$pack['security']??null)
+                    $blankOfficeDeadline=$kind==='office'
+                        && ($pack['values']['handover_deadline_words']??null)==='«___» ____________ 20___ года';
+                    if (!$dated || $oldLayout || $blankOfficeDeadline || !WordSecurityTerms::matches($security,$pack['security']??null)
                         || !self::ownerSourcesMatch($db,$contract,$pack)) {
                         $pack=self::prepareArchive($db,$contract,(string)($_POST['request_key']??''),$created);
                     }
