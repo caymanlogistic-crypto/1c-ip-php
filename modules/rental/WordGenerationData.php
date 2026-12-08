@@ -87,6 +87,7 @@ final class WordGenerationData
         $q=$db->prepare('SELECT * FROM parties WHERE id=?');$q->execute([$contract['party_id']]);$party=$q->fetch()?:throw new RuntimeException('Контрагент не найден.');
         $partyDetails=DirectoryDetails::read($db,'parties',(int)$party['id']);
         $partyType=$partyDetails['party_type'] ?? '';
+        $partyName=DirectoryRules::partyDocumentName($party,$partyDetails);
         $org=$db->query('SELECT * FROM organization WHERE id=1')->fetch();
         if ($org['vat']===null)throw new RuntimeException('Укажите НДС нашей организации в реквизитах перед формированием Word.',422);
         if ($record['amount']===null||bccomp($record['amount'],'0',2)<=0)throw new RuntimeException('Нужна подтверждённая сумма договора.',422);
@@ -143,7 +144,7 @@ final class WordGenerationData
             'date_words'=>$contract['document_date']?self::dateWords($contract['document_date']):'',
             'start_date_words'=>$record['start_date']?self::dateWords($record['start_date']):'',
             'end_date_words'=>$record['end_date']?self::dateWords($record['end_date']):'',
-            'party_full_name'=>$party['name'],'party_short_name'=>$party['name'],'party_address'=>$party['address']??'',
+            'party_full_name'=>$partyName,'party_short_name'=>$partyName,'party_address'=>$party['address']??'',
             'party_postal_address'=>$party['postal_address']??'', 'party_email'=>$party['email']??'',
             'party_inn'=>$party['inn']??'','party_kpp'=>in_array($partyType,['','company'],true)?($party['kpp']??''):'',
             'party_ogrn'=>match($partyType) {
@@ -182,7 +183,7 @@ final class WordGenerationData
         if(preg_match('/^(?:ИП|Индивидуальный предприниматель)\s+(\S+)\s+(\S)\S*\s+(\S)\S*$/u',(string)$org['name'],$m)) {
             $values['organization_signer_short']=$m[1].' '.$m[2].'.'.$m[3].'.';$values['organization_short_name']='ИП '.$values['organization_signer_short'];
         }
-        $values+=['party'=>$party['name'].', ИНН '.($party['inn']??'').', '.($party['address']??''),
+        $values+=['party'=>$partyName.', ИНН '.($party['inn']??'').', '.($party['address']??''),
             'organization'=>$org['name'].', ИНН '.$org['inn'].', '.$org['address'],
             'total'=>Documents::amountText($record['amount']).' руб.',
             'terms'=>implode('; ',array_map(static fn($t)=>$t['name'].' · '.$t['area'].' м²',$terms)),

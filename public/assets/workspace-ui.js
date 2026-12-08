@@ -422,11 +422,35 @@
       body.append(tr);
     }
   }
+  function syncOccupiedBilling(section, contractEnd, showDateError=false){
+    const checked=section.querySelector('[data-occupied-billing-check]').checked;
+    const fields=section.querySelector('[data-occupied-billing-fields]');
+    fields.hidden=!checked;
+    for(const input of fields.querySelectorAll('input:not([type="hidden"])'))input.required=checked;
+    const value=fields.querySelector('input[name$="[until]"]');
+    const date=value?.type==='hidden'?value.closest('.field')?.querySelector('input[type="text"]'):value;
+    const error=fields.querySelector('[data-occupied-billing-date-error]');
+    if(!error||!date)return;
+    const mismatch=!!(checked && value.value && contractEnd && value.value!==contractEnd);
+    date.setCustomValidity(mismatch?error.textContent:'');
+    error.hidden=!mismatch||!showDateError;
+  }
   document.addEventListener('change',event=>{
-    const check=event.target.closest('[data-occupied-billing-check]');
-    if(!check)return;
-    check.closest('[data-occupied-billing]').querySelector('[data-occupied-billing-fields]').hidden=!check.checked;
+    const form=event.target.closest('form[data-rental-contract-form]');
+    const end=form?.elements.namedItem('end_date');
+    if(end===event.target){
+      for(const section of form.querySelectorAll('[data-occupied-billing]'))syncOccupiedBilling(section,end.value,true);
+    }else{
+      const section=event.target.closest('[data-occupied-billing]');
+      if(section)syncOccupiedBilling(section,end?.value,true);
+    }
   });
+  window.addEventListener('submit',event=>{
+    const form=event.target;
+    if(!form.matches('form[data-rental-contract-form]')||event.submitter?.formNoValidate)return;
+    const end=form.elements.namedItem('end_date');
+    for(const section of form.querySelectorAll('[data-occupied-billing]'))syncOccupiedBilling(section,end?.value,true);
+  },true);
   function addObject(form){
     const picker=form.querySelector('[data-rental-object-picker]'),option=picker?.selectedOptions[0],template=form.querySelector('template[data-rental-term-template]'),body=form.querySelector('[data-rental-terms]');
     if(!option||!template||!body||!/^\d+$/.test(option.value))return;

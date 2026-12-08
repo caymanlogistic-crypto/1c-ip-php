@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{Auth,DB,Http};
-use Modules\Integrations\DadataLookup;
+use Modules\Integrations\{Config,DadataLookup,OnecMapping,Support,YakovlevImport};
 use RuntimeException;
 
 final class PartyReference
@@ -21,8 +21,9 @@ final class PartyReference
         $user=Service::roles(DirectoryRules::partySaveRoles($id));
         Auth::requirePermission(Service::commandGrant('party.save',$user));
         \App\PagePolicy::requireCommand('party.save');
-        if ($id && !empty(Service::get(DB::pdo(),'parties',$id)['blocked']))
-            throw new RuntimeException('Работа с контрагентом заблокирована.',403);
+        $party=$id?Service::get(DB::pdo(),'parties',$id):null;
+        if ($party && (!empty($party['blocked']) || WorkspaceReset::hidden($party)))
+            throw new RuntimeException('Карточка контрагента недоступна.',403);
         header('Cache-Control: no-store');
         $key=(string)($_POST['kind'] ?? '');
         $value=trim((string)($_POST['value'] ?? ''));
@@ -32,7 +33,7 @@ final class PartyReference
             default=>false
         };
         if (!$valid) self::reject($key==='bik'?'Укажите БИК из 9 цифр.':'Укажите ИНН из 10 или 12 цифр.',422);
-        if ($key==='inn' && $id && trim((string)Service::get(DB::pdo(),'parties',$id)['inn'])!==$value)
+        if ($key==='inn' && $party && trim((string)$party['inn'])!==$value)
             self::reject('Для обновления укажите ИНН сохранённой карточки.',422);
         $local=PHP_SAPI==='cli-server' && !getenv('APP_STAND') && getenv('APP_LOCAL_SESSION_NAME')
             && str_starts_with((string)DB::pdo()->query('SELECT DATABASE()')->fetchColumn(),'ipphp_task_');
@@ -53,6 +54,8 @@ final class PartyReference
                 $responses=json_decode(file_get_contents($fixture),true,32,JSON_THROW_ON_ERROR);
                 $suggestions=DadataLookup::suggestions($responses[$key][$value] ?? ['suggestions'=>[]]);
                 $source='Учебный ответ в формате DaData';
+            } elseif ($party && $key==='inn') {
+                Http::json(self::archivedParty($party,$kpp));
             } elseif ($id===0 && DadataLookup::available()) {
                 $suggestions=DadataLookup::read($key,$value,$kpp);
                 $source='DaData';
@@ -64,6 +67,39 @@ final class PartyReference
         } catch (\RuntimeException|\JsonException) {
             self::reject('Не удалось получить реквизиты. Введите их вручную или повторите поиск позже.');
         }
+    }
+
+    private static function archivedParty(array $party,string $kpp): array
+    {
+        $origin=Support::decode($party['source_json']);
+        $references=array_values(array_unique(array_filter([$origin['source_party_guid'] ?? null,
+            $origin['Ref_Key'] ?? null],static fn(mixed $value):bool=>is_string($value) && $value!=='')));
+        if (count($references)!==1) return ['values'=>[],'error'=>'Связь карточки с контрагентом в 1С не подтверждена.'];
+        $reference=OnecMapping::guid($references[0]);
+        $q=DB::pdo()->prepare("SELECT raw_path,raw_sha256,status FROM external_documents
+            WHERE provider=? AND account_id='parties' AND source_id=?");
+        $q->execute([YakovlevImport::PROVIDER,'parties:'.$reference]);
+        $document=$q->fetch();
+        if (!$document || $document['status']!== 'Действующий') {
+            return ['values'=>[],'error'=>'В загруженном справочнике 1С нет действующей записи для этой карточки.'];
+        }
+        $record=Support::decode(Config::store()->read($document['raw_path'],$document['raw_sha256']))['fields']['record'] ?? [];
+        $inn=trim((string)$party['inn']);
+        $savedKpp=trim((string)($party['kpp'] ?? ''));
+        $sourceKpp=trim((string)($record['КПП'] ?? ''));
+        if (($record['Ref_Key'] ?? null)!==$reference || ($record['ИНН'] ?? null)!==$inn
+            || ($record['DeletionMark'] ?? null)!==false || ($record['IsFolder'] ?? null)!==false
+            || (strlen($inn)===10 && (($record['ЮридическоеФизическоеЛицо'] ?? null)!=='ЮридическоеЛицо'
+                || !preg_match('/^\d{9}$/D',$sourceKpp)
+                || ($savedKpp!=='' && $savedKpp!==$sourceKpp) || ($kpp!=='' && $kpp!==$sourceKpp)))) {
+            return ['values'=>[],'error'=>'Сверьте ИНН и КПП в карточке и в 1С. Реквизиты отличаются.'];
+        }
+        $values=array_filter([
+            'document_name'=>trim((string)($record['НаименованиеПолное'] ?? '')),
+            'search_name'=>trim((string)($record['Description'] ?? '')),
+            'kpp'=>strlen($inn)===10?$sourceKpp:'',
+        ],static fn(string $value):bool=>$value!=='' && mb_strlen($value)<=255);
+        return ['source'=>'Загруженный справочник 1С','external'=>false,'values'=>$values];
     }
 
     public static function project(string $kind,string $number,string $kpp,array $suggestions): array

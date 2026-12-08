@@ -314,6 +314,9 @@ final class VariableExpensesPage
         }
         if (!$group['ready']) return '<span class="registry-ui-error">'
             .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
+        if (!empty($group['fixed_tariff_review'])) {
+            return '<span class="registry-ui-error">'.View::e(VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW).'</span>';
+        }
         if (!empty($group['invoice_calculation_failed'])) {
             return '<span class="registry-ui-error">'.(isset($group['preview_total']) ? 'Предпросмотр готов. ' : '')
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
@@ -374,7 +377,9 @@ final class VariableExpensesPage
                 $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($invoiceTotal)];
             }
             $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
-            if (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
+            if (!empty($group['fixed_tariff_review'])) {
+                $body .= '<p class="registry-ui-error">'.View::e(VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW).'</p>';
+            } elseif (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
                 $body .= RentalUI::alert('Счёт пока недоступен. Системе не удалось сверить строки квитанции.','','warning');
             }
             if (!empty($group['invoice_profile_stale'])) {
@@ -528,14 +533,16 @@ final class VariableExpensesPage
                 $trialContract!==null=>'В текущую пробу не входит',
                 default=>'Выпуск по договору пока недоступен',
             };
-            $rows[]=[$name,View::e($contract['number']),$amount===null ? '—' : Controller::money($amount),$status];
+            $rooms=implode(', ',array_column($group['rooms'],'name'));
+            $rows[]=[$name,View::e($contract['number']),View::e($rooms ?: '—'),
+                $amount===null ? '—' : Controller::money($amount),$status];
         }
         $notice=$batch['notice'] ?? ($busy ? ''
             : (!$enabled ? 'Выпуск через 1С и Диадок пока не подключён.'
                 : ($trialContract!==null ? 'На рабочем подключении открыт выпуск только по одному договору.'
                     : (!$parties ? 'Пока нет счетов, готовых к выпуску.' : 'Для одиночного выпуска выберите контрагента.'))));
-        $table=Controller::table(['Контрагент','Договор','Сумма с НДС','Статус выпуска'],$rows,
-            ['flex','code','money','long'],inferRowLinks:false,profile:'rental-upd-closing',horizontalScroll:true);
+        $table=Controller::table(['Контрагент','Договор','Помещения','Сумма с НДС','Статус выпуска'],$rows,
+            ['flex','code','text','money','long'],inferRowLinks:false,profile:'rental-upd-closing',horizontalScroll:true);
         $actions='';
         if ($enabled) {
             $actions=self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Пробный выпуск на одного','one',$busy || !$parties)

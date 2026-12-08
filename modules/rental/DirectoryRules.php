@@ -55,9 +55,14 @@ final class DirectoryRules
 
     public const PARTY_TYPES=['company'=>'Организация','entrepreneur'=>'ИП','person'=>'Физлицо'];
 
+    public static function partyDocumentName(array $party,array $details): string
+    {
+        return ($details['document_name'] ?? '') ?: $party['name'];
+    }
+
     public static function partyDetails(array $input,array $old): array
     {
-        foreach (['party_type'=>20,'search_name'=>255,'ogrn'=>15,'ogrnip'=>15,'passport'=>500,
+        foreach (['party_type'=>20,'search_name'=>255,'document_name'=>255,'ogrn'=>15,'ogrnip'=>15,'passport'=>500,
             'receipt_email'=>255,'contact_position'=>150,'contact_role'=>150,'additional_contact_position'=>150,
             'additional_contact_role'=>150,'signer'=>255,'signer_position'=>150,'signer_basis'=>255] as $field=>$limit) {
             if (array_key_exists($field,$input)) $old[$field]=DirectoryDetails::text($input,$field,$limit);

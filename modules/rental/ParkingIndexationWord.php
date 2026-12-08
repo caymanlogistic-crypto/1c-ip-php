@@ -59,6 +59,7 @@ final class ParkingIndexationWord
         };
         if ($vatReference === null) return null;
         $details=DirectoryDetails::read($db,'parties',(int)$party['id']);
+        $partyName=DirectoryRules::partyDocumentName($party,$details);
         $payment=LeasePaymentTerms::facts($db,(int)$contract['id']);
         if (isset($payment['exception']) && ($payment['decision']['decision'] ?? '') !== 'self') return null;
         $type=$details['party_type'] ?? '';
@@ -90,7 +91,7 @@ final class ParkingIndexationWord
             'organization_full_name'=>$fullName,
             'organization_name'=>$name,
             'organization_signer_short'=>self::shortName($organizationSigner),
-            'party_full_name'=>$party['name'],
+            'party_full_name'=>$partyName,
             'party_signer_short'=>self::shortName($signer),
             'rent_net'=>explode(',',Documents::amountText($rent['rent_net']))[0],
             'vat_rate'=>$vat,
@@ -120,7 +121,7 @@ final class ParkingIndexationWord
                 'organization_bank'=>$bank['bank'] ?? '',
                 'organization_correspondent'=>$bank['correspondent_account'] ?? '',
                 'organization_bik'=>$bank['bik'] ?? '',
-                'party_intro'=>$party['name'].', именуемое далее по тексту «Арендатор», от имени которого действует '
+                'party_intro'=>$partyName.', именуемое далее по тексту «Арендатор», от имени которого действует '
                     .$title.' '.$signer.' (основание полномочий — '.$basis.')',
                 'party_address'=>$party['address'],
             ];
