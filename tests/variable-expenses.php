@@ -120,21 +120,23 @@ try {
         ['room'=>'3Н/5','item'=>$itemA,'item_name'=>'Холодное водоснабжение','quantity'=>'2.5','tariff'=>'20.00','unit'=>'м³'],
         ['room'=>'3Н/5','item'=>$itemB,'item_name'=>'Отопление','quantity'=>'1','tariff'=>'100.00','unit'=>'Гкал'],
     ];
+    $contractBasis=new ReflectionMethod(VariableExpenseInvoice::class,'contractBasis');
+    $officeBasis=$contractBasis->invoke(null,'TEST-VE','2026-11-16','Договор аренды нежилых помещений №TEST-VE от 16.11.2026');
     $invoiceLines=new ReflectionMethod(VariableExpenseInvoice::class,'invoiceLines');
-    [$lines,$units]=$invoiceLines->invoke(null,$entries,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    [$lines,$units]=$invoiceLines->invoke(null,$entries,$items,['3Н/5'=>range(16,30)],$officeBasis);
     verify(str_contains($lines[0]['description'],'16.11.2026 по 30.11.2026') && $units===['м³','Гкал']
         && str_contains($lines[0]['description'],'договору аренды нежилых помещений № TEST-VE от 16.11.2026'),
         'Captures the full contract and real billable dates and keeps separate inventory items');
     $withNote=$entries;
     $withNote[0]['note']='Корректировка начисления';
-    [$personLines]=$invoiceLines->invoke(null,$withNote,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16',null,true);
+    [$personLines]=$invoiceLines->invoke(null,$withNote,$items,['3Н/5'=>range(16,30)],$officeBasis,null,true);
     verify(array_unique(array_column($personLines,'description'))===['Возмещение расходов по жилищно-коммунальным и иным услугам за ноябрь 2026 г.'],
         'Individual invoice lines carry one short description for 1C and its downstream documents');
-    [$organizationLines]=$invoiceLines->invoke(null,$withNote,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    [$organizationLines]=$invoiceLines->invoke(null,$withNote,$items,['3Н/5'=>range(16,30)],$officeBasis);
     verify($organizationLines===$lines,'Receipt corrections stay out of the invoice line description');
     $wrongItem=$entries;
     $wrongItem[0]['item_name']='Водоотведение';
-    rejected(static fn()=>$invoiceLines->invoke(null,$wrongItem,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16'),409);
+    rejected(static fn()=>$invoiceLines->invoke(null,$wrongItem,$items,['3Н/5'=>range(16,30)],$officeBasis),409);
     $db->exec('UPDATE organization_bank_accounts SET is_primary=0 WHERE organization_id=1');
     $db->prepare("INSERT INTO organization_bank_accounts(id,organization_id,bank,account,bik,correspondent_account,is_primary,source_json)
         VALUES('ticket-bank-primary',1,'Банк для проверки',?,?,?,1,'{}')")
@@ -176,20 +178,20 @@ try {
         ['room'=>'3Н/5','item'=>$itemA,'sample_line'=>1,'quantity'=>'2.5','tariff'=>'20.00','unit'=>'м²'],
         ['room'=>'3Н/5','item'=>$itemA,'sample_line'=>2,'quantity'=>'1','tariff'=>'100.00','unit'=>'м²'],
     ];
-    [$pilotLines]=$invoiceLines->invoke(null,$pilotEntries,$items,['3Н/5'=>range(1,30)],'TEST-VE','2026-11-16',$sampleRows);
+    [$pilotLines]=$invoiceLines->invoke(null,$pilotEntries,$items,['3Н/5'=>range(1,30)],$officeBasis,$sampleRows);
     verify(str_contains($pilotLines[0]['description'],'содержание помещения')
         && str_contains($pilotLines[1]['description'],'придомовая территория')
         && $pilotLines[0]['item']===$pilotLines[1]['item'],'Keep distinct service descriptions for a reused catalog item');
     $wrongPilot=$pilotEntries;
     $wrongPilot[0]['item']=$itemB;
-    rejected(static fn()=>$invoiceLines->invoke(null,$wrongPilot,$items,['3Н/5'=>range(1,30)],'TEST-VE','2026-11-16',$sampleRows),409);
+    rejected(static fn()=>$invoiceLines->invoke(null,$wrongPilot,$items,['3Н/5'=>range(1,30)],$officeBasis,$sampleRows),409);
     $reference=static fn(string $kind,string $key): array=>['type'=>OnecMapping::REFS[$kind],'key'=>$key,'version'=>'fixture'];
     $org=$reference('organization',OnecMapping::ORGANIZATION);
     $buyer=$reference('counterparty',Support::uuid());
     $currency=$reference('currency',Support::uuid());
     $plan=[
         'key'=>Support::uuid(),'contract'=>999991,'amount'=>'157.50','header'=>Support::uuid(),'units'=>$units,
-        'description'=>'Переменная часть арендной платы за ноябрь', 'payer'=>['name'=>'Покупатель'],
+        'description'=>'Переменная часть арендной платы за ноябрь', 'payer'=>['name'=>'Покупатель'],'print_basis'=>$officeBasis,
         'payee'=>['name'=>'Поставщик','bankDetails'=>['account'=>str_repeat('1',20),'bank'=>'Банк',
             'bik'=>str_repeat('2',9),'correspondent_account'=>str_repeat('3',20)]],
         'data'=>['organization'=>$org,'counterparty'=>$buyer,'currency'=>$currency,
@@ -215,7 +217,7 @@ try {
     $receiptEntries[0]['tariff']='976.49';
     $receiptEntries[1]['quantity']='0.5446';
     $receiptEntries[1]['tariff']='3374.46';
-    [$roundedLines]=$invoiceLines->invoke(null,$receiptEntries,$items,['3Н/5'=>range(16,30)],'TEST-VE','2026-11-16');
+    [$roundedLines]=$invoiceLines->invoke(null,$receiptEntries,$items,['3Н/5'=>range(16,30)],$officeBasis);
     $roundingPlan=$plan;
     $roundingPlan['data']['lines']=$roundedLines;
     $roundingPlan['amount']=$roundingPlan['data']['total']=OnecMapping::expenseInvoiceTotal($receiptEntries);
@@ -288,6 +290,27 @@ try {
         && !str_contains($previewHtml,'ТЕСТ-ВЕ-2') && !str_contains($html,'Предварительная сумма.')
         && $finalPreviewBody===substr($html,strpos($html,'<table class="parties">')),
         'Preview and issued PDF use the same parties, service lines, totals and terms');
+    foreach ([
+        ['113','2025-06-18','Договор аренды апартаментов №113 от 18.06.2025','Договор аренды апартаментов № 113 от 18.06.2025'],
+        ['154-Ф','2026-09-10','Договор аренды апартаментов №154-Ф от 10.09.2026','Договор аренды апартаментов № 154-Ф от 10.09.2026'],
+        ['155','2026-09-28','Договор аренды нежилых помещений №155 от 28.09.2026','Договор аренды нежилых помещений № 155 от 28.09.2026'],
+    ] as [$number,$date,$title,$expectedBasis]) {
+        $basis=$contractBasis->invoke(null,$number,$date,$title);
+        $individual=$number!=='155';
+        [$serviceLines]=$invoiceLines->invoke(null,$entries,$items,['3Н/5'=>range(16,30)],$basis,null,$individual);
+        $casePlan=$plan;
+        $casePlan['print_basis']=$basis;
+        $casePlan['data']['lines']=$serviceLines;
+        $casePlan['data']['contract']['key']=Support::uuid();
+        $caseBody=$bodyMethod->invoke($transport,$casePlan);
+        $casePrint=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$casePlan,$caseBody,'');
+        verify($basis===$expectedBasis && str_contains(VariableExpensePrint::html($db,$casePrint),$expectedBasis)
+            && $caseBody['ДоговорКонтрагента_Key']===$casePlan['data']['contract']['key'],
+            'Print the verified kind, number and date and keep the exact 1C contract reference for '.$number);
+        verify($individual ? $caseBody['Товары'][0]['Содержание']===$personLines[0]['description']
+            : str_contains($caseBody['Товары'][0]['Содержание'],'по договору аренды нежилых помещений № 155 от 28.09.2026'),
+            'Retain the agreed 1C wording of service lines for '.$number);
+    }
     $roundedPrint=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$roundingPlan,$roundedBody,'ТЕСТ-ВЕ-2');
     $roundingHtml=VariableExpensePrint::html($db,$roundedPrint);
     verify(str_contains($roundingHtml,'0,678') && str_contains($roundingHtml,'0,545')

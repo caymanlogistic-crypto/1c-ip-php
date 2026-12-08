@@ -95,8 +95,8 @@ class VariableExpenseInvoice
         }
         $partyType=DirectoryDetails::read($this->db,'parties',(int)$job['party'])['party_type'] ?? '';
         $individual=$partyType==='person' || ($partyType==='' && isset(VariableExpenseInvoiceLines::templates($billing)['compensation']));
-        $basis=self::contractBasis($job['number'],$contractDate);
-        [$lines,$units]=self::invoiceLines($billing['lines'],$items,$job['room_days'],$job['number'],$contractDate,$sampleRows,$individual);
+        $basis=self::contractBasis($job['number'],$contractDate,(string)($contract['Description'] ?? ''));
+        [$lines,$units]=self::invoiceLines($billing['lines'],$items,$job['room_days'],$basis,$sampleRows,$individual);
         $data=[
             'organization'=>self::reference('organization',$organization),'counterparty'=>self::reference('counterparty',$buyer),
             'contract'=>self::reference('contract',$contract)+['organization_key'=>$organization['Ref_Key'],'counterparty_key'=>$buyer['Ref_Key']],
@@ -195,18 +195,20 @@ class VariableExpenseInvoice
         ];
     }
 
-    private static function contractBasis(string $number,string $date): string
+    private static function contractBasis(string $number,string $date,string $title): string
     {
-        return 'Договор аренды нежилых помещений № '.$number.' от '.Documents::dateText($date);
+        $kind=preg_match('/^договор\s+аренды\s+апартаментов(?=\s|№|$)/iu',trim($title))
+            ? 'апартаментов' : 'нежилых помещений';
+        return 'Договор аренды '.$kind.' № '.$number.' от '.Documents::dateText($date);
     }
 
-    private static function invoiceLines(array $entries,array $items,array $roomDays,string $number,string $date,
+    private static function invoiceLines(array $entries,array $items,array $roomDays,string $basis,
         ?array $sampleRows=null,bool $individual=false): array
     {
         $lines=[];
         $units=[];
         $coveredRooms=[];
-        $contractReference='договору'.substr(self::contractBasis($number,$date),strlen('Договор'));
+        $contractReference='договору'.substr($basis,strlen('Договор'));
         foreach ($entries as $entry) {
             $room=$entry['room'] ?? '';
             $days=$roomDays[$room] ?? [];
