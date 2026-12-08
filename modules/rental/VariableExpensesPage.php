@@ -529,15 +529,15 @@ final class VariableExpensesPage
                 default=>'Выпуск по договору пока недоступен',
             };
             $rooms=implode(', ',array_column($group['rooms'],'name'));
-            $rows[]=[$name,View::e($rooms ?: '—'),View::e($contract['number']),
+            $rows[]=[$name,View::e($contract['number']),View::e($rooms ?: '—'),
                 $amount===null ? '—' : Controller::money($amount),$status];
         }
         $notice=$batch['notice'] ?? ($busy ? ''
             : (!$enabled ? 'Выпуск через 1С и Диадок пока не подключён.'
                 : ($trialContract!==null ? 'На рабочем подключении открыт выпуск только по одному договору.'
                     : (!$parties ? 'Пока нет счетов, готовых к выпуску.' : 'Для одиночного выпуска выберите контрагента.'))));
-        $table=Controller::table(['Контрагент','Помещения','Договор','Сумма с НДС','Статус выпуска'],$rows,
-            ['flex','text','code','money','long'],inferRowLinks:false,profile:'rental-upd-closing',horizontalScroll:true);
+        $table=Controller::table(['Контрагент','Договор','Помещения','Сумма с НДС','Статус выпуска'],$rows,
+            ['flex','code','text','money','long'],inferRowLinks:false,profile:'rental-upd-closing',horizontalScroll:true);
         $actions='';
         if ($enabled) {
             $actions=self::issueForm($month,$flag,$batch,VariableExpenseIssue::START,'Пробный выпуск на одного','one',$busy || !$parties)
