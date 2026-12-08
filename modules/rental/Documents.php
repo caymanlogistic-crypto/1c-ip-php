@@ -29,13 +29,14 @@ final class Documents {
             'parking',
             'mixed',
             'addendum',
-            ParkingIndexationWord::KIND
+            ParkingIndexationWord::KIND,
+            ParkingIndexationWord::RENEWAL_KIND,
         ], true))throw new RuntimeException('Неизвестный шаблон Word.');
         $source = __DIR__
         . '/templates/'
         . $type
         . '.docx';
-        $required=$type===ParkingIndexationWord::KIND?ParkingIndexationWord::FIELDS:null;
+        $required=ParkingIndexationWord::fields($type);
         DocxTemplate::build($approvedSource ?? $source,$values,$type,$target,$required,phrases:$phrases);
     }
     public static function renderPdf(string $html):string {
@@ -421,7 +422,7 @@ final class Documents {
         WordSecurityTerms::remember($p,$c,$hash,$security);
         Audit::record('document.generate',$entity,$id,null,[
             'file'=>$fid,'template'=>$template['id'],'templateVersion'=>$template['version'],'sha256'=>$hash,
-            ...($templateType===ParkingIndexationWord::KIND?[
+            ...(ParkingIndexationWord::fields($templateType)!==null?[
                 'templateKind'=>$templateType,'templateSha256'=>$template['asset']['sha256'],
             ]:[]),
         ]);
@@ -498,7 +499,7 @@ final class Documents {
         }
         if ($entity==='document' && $party && $org
             && ($parking=ParkingIndexationWord::prepare($p,$record,$c,$terms,$party,$org))) {
-            return [$c,ParkingIndexationWord::KIND,$parking['template'],$parking['values'],null,[]];
+            return [$c,$parking['kind'],$parking['template'],$parking['values'],null,[]];
         }
         $template=TemplateAssets::active($p,$templateType);
         $lines = [
