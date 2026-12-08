@@ -107,6 +107,7 @@ class VariableExpenseInvoice
         $deadline=PaymentDayCalendar::after($data['date'],5,'working',operative:(bool)getenv('APP_STAND'));
         $plan=$job+['data'=>$data,'header'=>$header['Ref_Key'],'units'=>$units,'print_basis'=>$basis,
             'payment_account'=>$payment['bank_account'],'payment_due_date'=>$deadline['date'] ?? null,
+            'payment_recipient'=>$organization['Ref_Key'],
             'payer'=>array_replace($party,['name'=>$buyerName]),
             'payee'=>self::payee($client,$payment,$organization,$currency['Ref_Key']),
             'description'=>$description];
@@ -286,6 +287,9 @@ class VariableExpenseInvoice
         if (isset($job['payment_account'])) {
             $body['СтруктурнаяЕдиница_Key']=OnecMapping::guid($job['payment_account']);
         }
+        if (isset($job['payment_recipient'])) {
+            $body['ОрганизацияПолучатель_Key']=OnecMapping::guid($job['payment_recipient']);
+        }
         return $body;
     }
 
@@ -298,6 +302,10 @@ class VariableExpenseInvoice
         if (isset($body['СтруктурнаяЕдиница_Key'])
             && ($row['СтруктурнаяЕдиница_Key'] ?? null)!==$body['СтруктурнаяЕдиница_Key']) {
             throw new RuntimeException('1С не подтвердила основной банковский счёт ИП в документе.',409);
+        }
+        if (isset($body['ОрганизацияПолучатель_Key'])
+            && ($row['ОрганизацияПолучатель_Key'] ?? null)!==$body['ОрганизацияПолучатель_Key']) {
+            throw new RuntimeException('1С не подтвердила ИП Яковлева как получателя платежа в счёте.',409);
         }
         $lines=$row['Товары'] ?? [];
         if (count($lines)!==count($body['Товары']) || ($row['DeletionMark'] ?? null)!==false
