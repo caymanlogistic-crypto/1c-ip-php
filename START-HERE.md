@@ -20,7 +20,7 @@
 
 Исключение локальной проверки ZERO-POINT-CONTINUITY18.11: общий localhost43061 был недоступен. В worktree1c-ip-zero-point-continuity используется свой процесс установленного MySQL8.4 на127.0.0.1:43081, отдельный datadir `.local/mysql/data`, БД/пользователь `ipphp_task_zero_continuity` и PHP8893. Чужие процессы/БД не перезапускались; runtime launcher/grants/полная копия проверены. Это временная локальная копия, не серверный стенд. Секреты/my.ini/private snapshots внеGit. После публикации собственные процессы можно штатно остановить с проверкой их пути/PID; общий43061 не изменять по этой записи.
 
-Прочитай AGENTS.md, текущие записи WORK.md и нужный раздел ARCHITECTURE.md; бизнес-правила — CURRENT-SPEC.md. Проверь каталог, Git status, ветку, актуальный main и владельца изменяемых данных.
+Прочитай [AGENTS.md](AGENTS.md) и текущие записи [WORK.md](WORK.md). Перед проверкой или правкой поведения открой нужный раздел [CURRENT-SPEC.md](CURRENT-SPEC.md), затем проверь фактическую реализацию по [ARCHITECTURE.md](ARCHITECTURE.md) и коду. Проверь каталог, Git status, ветку, актуальный main и владельца изменяемых данных.
 
 Из существующего checkout, PowerShell; example замени уникальным ID:
 
