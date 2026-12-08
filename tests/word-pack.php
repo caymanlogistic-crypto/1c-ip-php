@@ -270,9 +270,9 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
     }
 }
 
-function assertDraftDownload(PDO $db): void
+function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
 {
-    $id=fixture('Офис',partyType:'entrepreneur',documentDate:'2026-11-18',draft:true);
+    $id=fixture('Офис',partyType:$partyType,documentDate:'2026-11-18',draft:true);
     ok(Controller::completionTarget('contract.create',['intent'=>'draft'],['id'=>$id])===null,
         'New draft save keeps the created card open instead of completing in the registry');
     $contract=Service::get($db,'contracts',$id);
@@ -289,6 +289,9 @@ function assertDraftDownload(PDO $db): void
     ]);
     $db->prepare("UPDATE parties SET postal_same_as_legal=1,email='draft-office@example.test' WHERE id=?")
         ->execute([$contract['party_id']]);
+    if ($partyType==='company') {
+        $db->prepare("UPDATE parties SET kpp='770101001' WHERE id=?")->execute([$contract['party_id']]);
+    }
     $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
         VALUES(?,'Учебный банк','40702810000000000001','044525001','30101810000000000001',1,'{}')")
         ->execute([$contract['party_id']]);
@@ -336,6 +339,19 @@ function assertDraftDownload(PDO $db): void
                 ok(preg_match('/3\.1\.2\..{0,240}не позднее '.preg_quote($start,'/').'/u',$lease)===1
                     && preg_match('/6\.2\.1\..{0,150}не позднее '.preg_quote($start,'/').'/u',$lease)===1,
                     'Both office handover clauses default to the lease start date');
+                ok(preg_match('/2\.1\..{0,250}пом\. 115Н\/12.{0,450}сделана запись № 77-77-01\/001\/2026-1/u',$lease)===1,
+                    'Single office and its registered right appear in the subject clause');
+                ok(str_contains($lease,'4.2. Постоянная арендная плата за Помещение составляет')
+                    && !str_contains($lease,'Всего в месяц с НДС')
+                    && !str_contains($lease,'Перечень объектов аренды')
+                    && !str_contains($lease,'Месячная арендная плата по объектам'),
+                    'One office uses the original rent wording without duplicate lists or total');
+                if ($partyType==='company') {
+                    ok(str_contains($lease,'в лице генерального директора')
+                        && str_contains($lease,'действующего на основании Устава')
+                        && !str_contains($lease,'основание полномочий —'),
+                        'An authorized corporate director and the charter appear in the opening wording');
+                }
                 $planPictures=0;
                 for ($i=0;$i<$word->numFiles;$i++) {
                     if (str_starts_with($word->getNameIndex($i),'word/media/office-plan-')) $planPictures++;
@@ -475,6 +491,7 @@ try{
         return;
     }
     assertDraftDownload($db);
+    assertDraftDownload($db,'company');
     assertParkingIndexationWord($db,$created);
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
         &&WordGenerationData::floorWords('2')==='втором'&&WordGenerationData::floorWords('')==='','Floor numerals include the levels below ground');
