@@ -167,7 +167,7 @@ final class DocxTemplate
         $replacements=[];
         foreach ($phrases as $phrase=>$replacement) {
             $offset=strpos($text,$phrase);
-            if ($offset!==false) $replacements[$offset]=[$phrase,$replacement];
+            if ($offset!==false && $replacement!==null) $replacements[$offset]=[$phrase,$replacement];
         }
         $phraseRanges=$replacements;
         preg_match_all('/\{\{([^{}]+)\}\}/u',$text,$matches,PREG_OFFSET_CAPTURE);
@@ -326,6 +326,12 @@ final class DocxTemplate
             $modified=false;
             foreach (self::paragraphs($document) as [$texts,$text,$paragraph]) {
                 if ($planSlot!==null && $paragraph->isSameNode($planSlot)) continue;
+                if ($name==='word/document.xml' && $paragraph->parentNode->localName==='body'
+                    && array_key_exists(trim($text),$phrases) && $phrases[trim($text)]===null) {
+                    $paragraph->parentNode->removeChild($paragraph);
+                    $modified=true;
+                    continue;
+                }
                 if ($leaseTerms && $name==='word/document.xml' && trim($text)==='{{terms}}' && $paragraph->parentNode->localName==='body') {
                     self::insertLeaseTerms($document,$paragraph,$leaseTerms);
                     $modified=self::fillParagraph($document,$texts,$text,['terms'=>$leaseTerms['notes']])||$modified;

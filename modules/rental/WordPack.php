@@ -125,7 +125,9 @@ final class WordPack
         if ($mixedTemplate) {
             [$values,$leaseTerms]=self::mixedValues($values,$data['terms'],$data['contract']);
         }
-        return array_replace($data,compact('sources','acts','fields','values','plans','planProof','choices','excluded','missingPlans','leaseTerms','security','securityWording'));
+        $singleOffice=$automatic && SingleOfficeWord::applies($sources['office']['sha256']??null,count($data['terms']));
+        return array_replace($data,compact('sources','acts','fields','values','plans','planProof','choices','excluded','missingPlans',
+            'leaseTerms','security','securityWording','singleOffice'));
     }
 
     private static function mixedValues(array $values,array $terms,array $contract): array
@@ -273,8 +275,9 @@ final class WordPack
             $files[]=$file;
         }
         unset($values['party_passport']);
+        $layout=$plan['singleOffice'] ? SingleOfficeWord::LAYOUT_VERSION : self::LAYOUT_VERSION;
         $pack=['primary'=>$files[0]['id'],'entity'=>$entity,'entity_id'=>$id,'version'=>$version,
-            'layout_version'=>self::LAYOUT_VERSION,'files'=>$files,'sources'=>$proof,'values'=>$values];
+            'layout_version'=>$layout,'files'=>$files,'sources'=>$proof,'values'=>$values];
         if ($plan['planProof']) $pack['plan_sources']=$plan['planProof'];
         if ($plan['security']!==null) $pack['security']=$plan['security'];
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('word_pack',?,?,0)")->execute([$pack['primary'],Importer::json($pack)]);
@@ -312,6 +315,9 @@ final class WordPack
             $id=bin2hex(random_bytes(16));
             $path=$created[$id]=$directory.'/'.$id.'.docx';
             $phrases=$plan['securityWording']['phrases'];
+            if ($plan['singleOffice']) {
+                $phrases=array_replace($phrases,SingleOfficeWord::phrases($values,$plan['partyType'],$plan['security']));
+            }
             if ($kind==='mixed') {
                 $inlinePlans=in_array('office_plan',$source['fields'],true)?$plan['plans']:[];
                 DocxTemplate::build($source['path'],array_replace($values,$source['template_values']),$kind,$path,null,$inlinePlans,$plan['leaseTerms'],$phrases);
@@ -448,8 +454,10 @@ final class WordPack
                     $dated=$contract['document_date']
                         && ($pack['values']['act_date_words']??'')===WordGenerationData::dateWords($contract['document_date']);
                     $kind=$pack['files'][0]['kind']??null;
+                    $layout=SingleOfficeWord::applies($pack['sources']['office']['sha256']??null,count($pack['plan_sources']??[]))
+                        ? SingleOfficeWord::LAYOUT_VERSION : self::LAYOUT_VERSION;
                     $oldLayout=in_array($kind,['office','parking','mixed'],true)
-                        && ($pack['layout_version']??0)!==self::LAYOUT_VERSION;
+                        && ($pack['layout_version']??0)!==$layout;
                     $blankOfficeDeadline=$kind==='office'
                         && ($pack['values']['handover_deadline_words']??null)==='«___» ____________ 20___ года';
                     if (!$dated || $oldLayout || $blankOfficeDeadline || !WordSecurityTerms::matches($security,$pack['security']??null)
