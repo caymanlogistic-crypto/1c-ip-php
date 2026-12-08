@@ -263,7 +263,8 @@ final class PartyDirectory
             .(DirectoryRules::canEditPartyPassport($id,$user['role'])
                 ?'<div data-party-type-fields="person">'.DirectoryUi::input('passport','Паспортные сведения',$details['passport'] ?? '').'</div>':'')
             .'<div data-party-type-fields="person">'.DirectoryUi::input('receipt_email','Почта для чека',$details['receipt_email'] ?? '','email').'</div>'
-            .DirectoryUi::input('search_name','Название для поиска',$details['search_name'] ?? '').'</div></div>'
+            .DirectoryUi::input('search_name','Название для поиска',$details['search_name'] ?? '').'</div>'
+            .DirectoryUi::input('document_name','Наименование для Word',$details['document_name'] ?? '').'</div>'
             .'<section class="registry-ui-form-section" aria-labelledby="party-signer-title"><div class="registry-ui-form-section-heading">'
             .'<h4 class="registry-ui-modal-summary" id="party-signer-title">Подписант</h4></div>'
             .'<div class="form-grid-3">'

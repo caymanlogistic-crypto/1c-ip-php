@@ -494,17 +494,28 @@ final class AddendumController {
             return RentalUI::modal('Проект ДС №'.$d['number'].' к договору №'.$d['base_number'],
                 AddendumReviewWord::presentation($d).$body,$actions,'contracts');
         }
-        $rows = [
-        ];
-        foreach (Controller::query("SELECT * FROM rental_files WHERE entity_type='document' AND entity_id=? ORDER BY created_at DESC", [
-            $d['id']
-        ]) as $f)$rows[] = [
-            Controller::link('/rental/download?id='
-            . $f['id'],
-            $f['filename']),
-            View::e($f['version']),
-            View::e($f['sha256'])
-        ];
+        $files=Controller::query("SELECT * FROM rental_files WHERE entity_type='document' AND entity_id=?
+            ORDER BY upload_order DESC,created_at DESC,id DESC",[$d['id']]);
+        $rows=[];
+        $history=[];
+        $currentWord=null;
+        foreach ($files as $file) {
+            $row=[
+                Controller::link('/rental/download?id='.$file['id'],$file['filename']),
+                View::e($file['version']),
+                View::e((new \DateTimeImmutable($file['created_at']))->format('d.m.Y H:i')),
+                View::e($file['sha256']),
+            ];
+            if ($file['kind']==='lawyer-file') {
+                if ($currentWord!==null) {
+                    $history[]=$row;
+                    continue;
+                }
+                $currentWord=$file['id'];
+                $row[0].=' <span class="registry-ui-secondary">Актуальная редакция</span>';
+            }
+            $rows[]=$row;
+        }
         $body = RentalUI::pairs([
             [
                 'Документ',
@@ -524,11 +535,13 @@ final class AddendumController {
                 Documents::dateText($d['effective_date'])
             ]
         ])
-        . Controller::table([
-            'Файл',
-            'Версия',
-            'SHA-256'
-        ], $rows);
+        . Controller::table(['Файл','Версия','Добавлен','SHA-256'],$rows);
+        if ($history) {
+            $body.='<details class="registry-ui-form-disclosure">'
+                .'<summary class="btn btn-secondary">История версий</summary>'
+                .'<div class="registry-ui-form-section">'.Controller::table(['Файл','Версия','Добавлен','SHA-256'],$history)
+                .'</div></details>';
+        }
         if (in_array(Auth::user()['role'], [
             'admin',
             'lawyer'

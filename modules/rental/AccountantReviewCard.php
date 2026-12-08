@@ -72,7 +72,7 @@ final class AccountantReviewCard
             $notice.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         }
         if ($failure!=='') $notice.=RentalUI::alert('Проверка пакета недоступна',$failure,'warning');
-        $body=$notice.'<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
+        $body=$notice.ContractDraft::managerNoteSection($contract).'<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
             .self::party($id,$party,$actor).self::terms($contract,$context)
             .LegalHandoffCard::accountantDocuments($files)
             .self::invoice($contract,$view['invoices']??null,$context['organization']['vat']??null,$needsConfirmation)
