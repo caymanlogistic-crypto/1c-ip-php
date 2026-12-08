@@ -242,11 +242,24 @@ try {
     $paymentBody=$bodyMethod->invoke($transport,$paymentPlan);
     verify($paymentBody['СтруктурнаяЕдиница_Key']===$paymentPlan['payment_account']
         && $paymentBody['ЗаголовокСчета_Key']===$plan['header'],'The bank account and print header are distinct references');
+    verify(!array_key_exists('ОрганизацияПолучатель_Key',$paymentBody),'An existing plan keeps its original recipient payload');
     $paymentReadback=Importer::decodeExact(OnecMapping::json($paymentBody))
         +['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
     $assertInvoice->invoke($transport,$paymentReadback,$paymentBody,$paymentPlan);
     $paymentReadback['СтруктурнаяЕдиница_Key']=Support::uuid();
     rejected(static fn()=>$assertInvoice->invoke($transport,$paymentReadback,$paymentBody,$paymentPlan),409);
+    $recipientPlan=$paymentPlan+['payment_recipient'=>$plan['data']['organization']['key']];
+    $recipientBody=$bodyMethod->invoke($transport,$recipientPlan);
+    $recipientReadback=Importer::decodeExact(OnecMapping::json($recipientBody))
+        +['Number'=>'ТЕСТ-ВЕ-2','DataVersion'=>'fixture','DeletionMark'=>false];
+    verify($recipientReadback['ОрганизацияПолучатель_Key']===$recipientReadback['Организация_Key']
+        && $recipientReadback['СтруктурнаяЕдиница_Key']===$paymentPlan['payment_account'],
+        'The payment recipient in 1C is the organization that owns the verified bank account');
+    $assertInvoice->invoke($transport,$recipientReadback,$recipientBody,$recipientPlan);
+    unset($recipientReadback['ОрганизацияПолучатель_Key']);
+    rejected(static fn()=>$assertInvoice->invoke($transport,$recipientReadback,$recipientBody,$recipientPlan),409);
+    $recipientReadback['ОрганизацияПолучатель_Key']=Support::uuid();
+    rejected(static fn()=>$assertInvoice->invoke($transport,$recipientReadback,$recipientBody,$recipientPlan),409);
     $readback['Товары'][0]['СуммаНДС']='2.51';
     rejected(static fn()=>$assertInvoice->invoke($transport,$readback,$body,$plan),409);
     $wrongTotal=$plan;
