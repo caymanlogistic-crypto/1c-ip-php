@@ -130,6 +130,10 @@ final class ContractForm {
             $sum, null, true, 'Выбрано')
         . '</section>'
         . ($parts!=='' && $design!==''?'<div'.$section('parts').'>'.$parts.'</div>':$parts)
+        . RentalUI::reviewSection('Заметка менеджера',
+            '<label class="field"><span class="field-label">Внутреннее пояснение к договору</span>'
+            .'<textarea class="field-input" name="manager_note" maxlength="1500">'
+            .View::e(ContractDraft::managerNote($c)).'</textarea></label>')
         . ContractReviewFiles::fields($c);
         $availability = '/rental/availability?mode=contract'
         . ($c?'&contract_id='
@@ -156,7 +160,7 @@ final class ContractForm {
         if ($continuation) $hidden.=ExpiryContinuation::fields($continuation);
         $body = '<form id="'
         . $fid
-        . '" class="registry-ui-modal-grid" novalidate data-source-validation data-rental-contract-form data-rental-single-object-type="'
+        . '" class="registry-ui-modal-grid" novalidate data-source-validation data-form-error-notification data-rental-contract-form data-rental-single-object-type="'
         . View::e(implode('|',TemplateAssets::PARKING_TYPES))
         . '" data-rental-object-type-error="'.View::e(ContractDraft::OBJECT_TYPE_ERROR).'"'.($design!==''?' data-design-fields':'').' data-rental-availability-url="'
         . View::e($availability)

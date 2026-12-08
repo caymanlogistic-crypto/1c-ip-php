@@ -26,12 +26,21 @@ final class CadastreDirectory
         $type=isset($_GET['reset'])?'all':(string)($_GET['type'] ?? 'all');
         $flag=(string)($_GET['flag'] ?? 'all');
         if (!in_array($flag,['all','available','unavailable'],true)) $flag='all';
+        $objectsByCadastre=[];
+        if ($query!=='') {
+            foreach (Controller::query('SELECT cadastre_id,name,source_json FROM rental_objects WHERE cadastre_id IS NOT NULL') as $object) {
+                $objectsByCadastre[(int)$object['cadastre_id']][]=$object;
+            }
+        }
         $list=[];
         foreach (Controller::query('SELECT * FROM cadastre ORDER BY id') as $row) {
             if (!DirectoryScope::realCadastre($row) || $type!=='all' && $row['type']!==$type) continue;
             $status=DirectoryScope::cadastreAvailable($row)?'Доступен для сдачи':'Недоступен для сдачи';
-            $search=implode(' ',[$row['number'],$row['type'],$row['floor'],$row['area'],DirectoryUi::area($row['area']),$status]);
-            if ($query!=='' && !str_contains(mb_strtolower($search),mb_strtolower($query))) continue;
+            $search=[$row['number'],$row['type'],$row['floor'],$row['area'],DirectoryUi::area($row['area']),$status];
+            foreach ($objectsByCadastre[(int)$row['id']] ?? [] as $object) {
+                if (DirectoryScope::realObject($object,$row)) $search[]=$object['name'];
+            }
+            if ($query!=='' && !str_contains(mb_strtolower(implode(' ',$search)),mb_strtolower($query))) continue;
             $list[]=$row;
         }
         $available=count(array_filter($list,fn($row)=>DirectoryScope::cadastreAvailable($row)));
