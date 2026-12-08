@@ -6,7 +6,7 @@ namespace Modules\Rental;
 /** Wording from the retained office original for a lease of one room. */
 final class SingleOfficeWord
 {
-    public const LAYOUT_VERSION=4;
+    public const LAYOUT_VERSION=5;
     private const SUBJECT='{{office_subject_name}} по приведённому ниже перечню в Здании, расположенном по адресу: 119192, г. Москва, ул. Мосфильмовская, дом № 74 Б. Расположение объектов аренды в Здании указано на поэтажном плане (Приложение №1). Объекты аренды принадлежат Арендодателю на праве собственности. Сведения о записях Единого государственного реестра недвижимости приведены в перечне.';
 
     public static function applies(?string $digest,int $rooms): bool
@@ -16,12 +16,12 @@ final class SingleOfficeWord
 
     public static function phrases(array $values,string $partyType,?array $security): array
     {
-        $floor=$values['floor_words']==='' ? 'на этаже '.$values['floor']
-            : 'на '.$values['floor'].' ('.$values['floor_words'].') этаже';
+        $floor=$values['floor'];
+        $location=preg_match('/^-?[0-9]+$/D',$floor)===1 ? 'на '.$floor.'-м этаже' : 'на этаже '.$floor;
         $phrases=[
             self::SUBJECT=>'Помещение — нежилое помещение в Здании, расположенном по адресу: 119192, г. Москва, ул. Мосфильмовская, дом № 74 Б, пом. '
                 .$values['room_numbers'].' (внутренний номер помещения, присвоенный Арендодателем), общей площадью '
-                .str_replace('.',',',$values['area']).' квадратных метров, расположенное '.$floor.', '
+                .str_replace('.',',',$values['area']).' квадратных метров, расположенное '.$location.', '
                 .'номер помещения по документам здания '.$values['building_room_numbers'].', кадастровый номер '.$values['cadastre_numbers'].'. '
                 .'Расположение Помещения в Здании указано на поэтажном плане (Приложение №1). Помещение принадлежит Арендодателю на праве собственности, '
                 .'о чем в Едином государственном реестре недвижимости сделана запись № '.$values['ownership_record'].' от '.$values['ownership_date_words'].'.',
