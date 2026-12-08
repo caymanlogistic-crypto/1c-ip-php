@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Audit,Auth};
+use App\{Audit,Auth,PagePolicy};
 use DateTimeImmutable;
 use PDO;
 use RuntimeException;
@@ -13,7 +13,14 @@ final class ExpiryNotice
     public const PREPARE='contract.expiry-draft';
     public const SENT='contract.expiry-sent';
     public const RESPONSE='contract.expiry-response';
-    public const ACTIONS=[self::PREPARE,self::SENT,self::RESPONSE];
+    public const SUBMIT='contract.expiry-submit';
+    public const LEGAL='contract.expiry-legal';
+    public const FINANCE='contract.expiry-finance';
+    public const BACK='contract.expiry-back';
+    public const REVIEW=[self::SUBMIT,self::LEGAL,self::FINANCE,self::BACK];
+    public const ACTIONS=[self::PREPARE,self::SENT,self::RESPONSE,...self::REVIEW];
+    public const REVIEW_STAGES=['legal'=>'На проверке у юриста','accounting'=>'На проверке у бухгалтера',
+        'approved'=>'Согласовано','returned'=>'Возвращено менеджеру'];
     public const FILE='expiry-send-proof';
     public const CHANNELS=['edo'=>'ЭДО','email'=>'Почта'];
     public const MODES=['same'=>'Прежняя цена','amount'=>'Новая сумма','percent'=>'Согласованный процент'];
@@ -23,14 +30,14 @@ final class ExpiryNotice
 
     public static function access(int $id,int $level=1): array
     {
-        Service::roles(['manager','lawyer']);
+        Service::roles($level===1?['manager','lawyer','accountant']:['manager','lawyer']);
         if ($level===2) Auth::requirePermission(Auth::user()['role']==='lawyer'?'rental.approve.legal':'rental.write');
         return Access::contract($id,$level);
     }
 
     public static function canRead(): bool
     {
-        return in_array(Auth::user()['role'] ?? '',['manager','lawyer','admin'],true);
+        return in_array(Auth::user()['role'] ?? '',['manager','lawyer','accountant','admin'],true);
     }
 
     public static function canWrite(array $contract): bool
@@ -41,6 +48,37 @@ final class ExpiryNotice
         return true;
     }
 
+    public static function authorizeAction(int $id,string $action): void
+    {
+        if (!in_array($action,self::REVIEW,true)) {
+            self::access($id,2);
+            return;
+        }
+        self::access($id);
+        PagePolicy::requireCommand($action);
+        Service::roles(match($action) {
+            self::SUBMIT=>['manager'],
+            self::LEGAL=>['lawyer'],
+            self::FINANCE=>['accountant'],
+            self::BACK=>['lawyer','accountant'],
+        });
+    }
+
+    public static function reviewStage(array $notice): string
+    {
+        return $notice['review']['stage'] ?? '';
+    }
+
+    public static function reviewOwner(string $stage): string
+    {
+        return match($stage) {
+            'legal'=>'lawyer',
+            'accounting'=>'accountant',
+            'returned'=>'manager',
+            default=>'',
+        };
+    }
+
     public static function all(PDO $db,int $contract): array
     {
         $q=$db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND operative=1 AND source_key LIKE ? ORDER BY source_key DESC');
@@ -48,9 +86,10 @@ final class ExpiryNotice
         return array_map(Importer::decodeExact(...),$q->fetchAll(PDO::FETCH_COLUMN));
     }
 
-    public static function read(PDO $db,int $contract,string $end): array
+    public static function read(PDO $db,int $contract,string $end,bool $lock=false): array
     {
-        $q=$db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND source_key=? AND operative=1');
+        $q=$db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND source_key=? AND operative=1'
+            .($lock?' FOR UPDATE':''));
         $q->execute([self::NS,self::key($contract,$end)]);
         return Importer::decodeExact($q->fetchColumn() ?: '{}');
     }
@@ -103,7 +142,8 @@ final class ExpiryNotice
     {
         self::access((int)$contract['id'],2);
         $notice=self::read($db,(int)$contract['id'],(string)($input['notice_end'] ?? ''));
-        if (!$notice || $notice['state']!=='draft' || (int)$notice['version']!==(int)($input['notice_version'] ?? 0))
+        if (!$notice || $notice['state']!=='draft' || self::reviewStage($notice)!=='approved'
+            || (int)$notice['version']!==(int)($input['notice_version'] ?? 0))
             throw new RuntimeException('Откройте актуальный проект уведомления перед загрузкой.',409);
         if ($contract['status']!=='active' || $contract['end_date']!==$notice['old_end']
             || (int)$contract['party_id']!==$notice['offer']['party_id'])
@@ -114,15 +154,16 @@ final class ExpiryNotice
     public static function execute(PDO $db,array $actor,string $action,array $input): array
     {
         $id=(int)($input['id'] ?? 0);
-        self::access($id,2);
+        self::authorizeAction($id,$action);
         $contract=Service::get($db,'contracts',$id);
         Service::version($contract,$input);
         $end=Service::date((string)($input['notice_end'] ?? ''));
-        $notice=self::read($db,$id,$end);
+        $notice=self::read($db,$id,$end,true);
         if ((int)($notice['version'] ?? 0)!==(int)($input['notice_version'] ?? 0))
             throw new RuntimeException('Уведомление изменилось. Откройте актуальную карточку.',409);
         if ($action===self::PREPARE) {
-            if ($contract['status']!=='active' || $contract['end_date']!==$end || ($notice && $notice['state']!=='draft'))
+            if ($contract['status']!=='active' || $contract['end_date']!==$end
+                || ($notice && ($notice['state']!=='draft' || !in_array(self::reviewStage($notice),['','returned'],true))))
                 throw new RuntimeException('Подготовка доступна по действующему сроку до фиксации отправки.',409);
             $offer=self::offer($db,$contract,$input);
             if ($notice && Importer::canonicalJson($notice['offer'])===Importer::canonicalJson($offer))
@@ -130,8 +171,36 @@ final class ExpiryNotice
             $notice=['contract_id'=>$id,'old_end'=>$end,'state'=>'draft','version'=>(int)($notice['version'] ?? 0)+1,
                 'offer_revision'=>(int)($notice['offer_revision'] ?? 0)+1,'offer'=>$offer];
             $message='Проект уведомления сохранён.';
-        } elseif ($action===self::SENT) {
+        } elseif (in_array($action,self::REVIEW,true)) {
             if (!$notice || $notice['state']!=='draft' || $contract['status']!=='active' || $contract['end_date']!==$end
+                || (int)$contract['party_id']!==$notice['offer']['party_id']) {
+                throw new RuntimeException('Откройте актуальный проект уведомления.',409);
+            }
+            $stage=self::reviewStage($notice);
+            $allowed=match($action) {
+                self::SUBMIT=>in_array($stage,['','returned'],true),
+                self::LEGAL=>$stage==='legal',
+                self::FINANCE=>$stage==='accounting',
+                self::BACK=>in_array($stage,['legal','accounting'],true)
+                    && in_array($actor['role'],[self::reviewOwner($stage),'admin'],true),
+            };
+            if (!$allowed) throw new RuntimeException('Уведомление находится на другом этапе проверки.',409);
+            $next=match($action) {
+                self::SUBMIT=>'legal', self::LEGAL=>'accounting', self::FINANCE=>'approved', self::BACK=>'returned',
+            };
+            $reason=$action===self::BACK?DirectoryDetails::text($input,'review_reason',1200):'';
+            if ($action===self::BACK && $reason==='') throw new RuntimeException('Укажите причину возврата.',422);
+            $notice['review']=['stage'=>$next,'actor_id'=>(int)$actor['id'],'reason'=>$reason];
+            $notice['version']++;
+            $message=match($action) {
+                self::SUBMIT=>'Уведомление передано юристу.',
+                self::LEGAL=>'Уведомление передано бухгалтеру.',
+                self::FINANCE=>'Уведомление согласовано.',
+                self::BACK=>'Уведомление возвращено менеджеру.',
+            };
+        } elseif ($action===self::SENT) {
+            if (!$notice || $notice['state']!=='draft' || self::reviewStage($notice)!=='approved'
+                || $contract['status']!=='active' || $contract['end_date']!==$end
                 || (int)$contract['party_id']!==$notice['offer']['party_id'])
                 throw new RuntimeException('Доступен только актуальный проект без подтверждённой отправки.',409);
             $party=Service::get($db,'parties',(int)$contract['party_id']);

@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{DB,Http,View};
+use App\{Auth,DB,Http,PagePolicy,View};
 use RuntimeException;
 
 final class ExpiryNoticeCard
@@ -56,13 +56,13 @@ final class ExpiryNoticeCard
     private static function save(): string
     {
         $id=(int)($_POST['id'] ?? 0);
-        ExpiryNotice::access($id,2);
         Http::checkCsrf();
         $input=$_POST;
         unset($input['_csrf']);
         $end=Service::date((string)($input['notice_end'] ?? ''));
         $action=(string)($input['action'] ?? '');
         if (!in_array($action,ExpiryNotice::ACTIONS,true)) throw new RuntimeException('Неизвестное действие уведомления.',422);
+        ExpiryNotice::authorizeAction($id,$action);
         try {$result=Service::command($action,$input);}
         catch (RuntimeException $error) {
             if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
@@ -85,9 +85,14 @@ final class ExpiryNoticeCard
         if (!$notice && (!$current || !$write)) throw new RuntimeException('Нет подготовленного уведомления по этому сроку.',404);
         $offer=$notice['offer'] ?? [];
         $state=$notice['state'] ?? 'draft';
+        $stage=ExpiryNotice::reviewStage($notice);
+        $actor=Auth::user();
+        $reviewRole=$actor['role'] ?? '';
+        $canReview=PagePolicy::level('rental.approvals',$actor)>=2;
         $fields=[['Договор',$contract['number']],['Окончание срока в уведомлении',Documents::dateText($end)],
             ['Ставка действующего договора',Controller::money($contract['amount'])],
-            ['Состояние',match($state){'sent'=>'Отправка подтверждена','replied'=>'Получен ответ',default=>'Проект · не отправлен'}]];
+            ['Состояние',match($state){'sent'=>'Отправка подтверждена','replied'=>'Получен ответ',
+                default=>ExpiryNotice::REVIEW_STAGES[$stage] ?? 'Проект · не отправлен'}]];
         if ($offer) $fields=[
             ...$fields,['Форма',$offer['template']],['Новый срок',Documents::dateText($offer['new_start']).' — '.Documents::dateText($offer['new_end'])],
             ['Прежняя ставка',Controller::money($offer['old_amount'])],['Предложенная ставка',Controller::money($offer['new_amount'])],
@@ -103,6 +108,9 @@ final class ExpiryNoticeCard
             ['Дальнейшее решение',ExpiryNotice::DECISIONS[$notice['response']['decision']]],
         ];
         $body=RentalUI::notice().RentalUI::pairs($fields);
+        if (!empty($notice['review']['reason'])) {
+            $body.=RentalUI::alert('Причина возврата',$notice['review']['reason'],'warning');
+        }
         if ($offer) {
             $url=self::route($id,$end).'&download=1';
             $body.='<div class="demo-row"><a class="btn btn-secondary" href="'.View::e($url).'" download>Скачать Word · '.View::e($offer['template']).'</a></div>';
@@ -113,15 +121,29 @@ final class ExpiryNoticeCard
             if ($file) $body.='<div class="demo-row">'.Controller::link('/rental/download?id='.$file['id'],'Доказательство · '.$file['filename']).'</div>';
         }
         $actions='';
-        if ($write && $state==='draft' && $current) {
+        if ($state==='draft' && $current && $write && in_array($stage,['','returned'],true)) {
             if (!$offer || isset($_GET['edit'])) {
                 $body.=self::offerForm($contract,$end,$notice);
                 $actions=self::submit('expiry-offer','Сохранить проект');
             } else {
-                $body.=self::uploadForm($contract,$end,$notice).self::sentForm($contract,$end,$notice,$files);
                 $actions=RentalUI::button('Изменить проект',self::route($id,$end).'&edit=1');
-                if ($files) $actions.=self::submit('expiry-sent','Зафиксировать отправку');
+                if ($canReview && in_array($reviewRole,['manager','admin'],true)) {
+                    $body.=self::form('expiry-review',ExpiryNotice::SUBMIT,$contract,$end,$notice).'</form>';
+                    $actions.=self::submit('expiry-review','Передать юристу');
+                }
             }
+        } elseif ($state==='draft' && $current && $canReview && in_array($stage,['legal','accounting'],true)
+            && in_array($reviewRole,[ExpiryNotice::reviewOwner($stage),'admin'],true)) {
+            $action=$stage==='legal'?ExpiryNotice::LEGAL:ExpiryNotice::FINANCE;
+            $body.=self::form('expiry-review',$action,$contract,$end,$notice).'</form>'
+                .self::form('expiry-review-back',ExpiryNotice::BACK,$contract,$end,$notice)
+                .'<label class="field"><span class="field-label">Причина возврата</span>'
+                .'<textarea name="review_reason" class="field-input" required maxlength="1200"></textarea></label>'
+                .'<div class="demo-row"><button type="submit" class="btn btn-secondary">Вернуть менеджеру</button></div></form>';
+            $actions=self::submit('expiry-review',$stage==='legal'?'Согласовать и передать бухгалтеру':'Подтвердить согласование');
+        } elseif ($state==='draft' && $current && $write && $stage==='approved') {
+            $body.=self::uploadForm($contract,$end,$notice).self::sentForm($contract,$end,$notice,$files);
+            if ($files) $actions=self::submit('expiry-sent','Зафиксировать отправку');
         } elseif ($write && $state==='sent') {
             $body.=self::form('expiry-response',ExpiryNotice::RESPONSE,$contract,$end,$notice)
                 .Controller::input('answered_at','Когда получен ответ, МСК','','datetime-local',true)
