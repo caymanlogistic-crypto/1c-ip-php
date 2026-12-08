@@ -59,7 +59,8 @@
   }
 
   const referenceLabels = {
-    name: 'Название в документах', search_name: 'Название для поиска', kpp: 'КПП', ogrn: 'ОГРН',
+    name: 'Название в документах', document_name: 'Наименование для Word',
+    search_name: 'Название для поиска', kpp: 'КПП', ogrn: 'ОГРН',
     ogrnip: 'ОГРНИП', address: 'Адрес', signer: 'Подписант', signer_position: 'Должность подписанта',
     bank: 'Банк', correspondent_account: 'Корреспондентский счёт'
   };

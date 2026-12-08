@@ -53,6 +53,30 @@ final class ContractDraft
         return json_decode($contract['source_json'], true)['draft_input'] ?? null;
     }
 
+    public static function managerNote(?array $contract): string
+    {
+        $source=json_decode($contract['source_json'] ?? '{}',true);
+        return (string)($source['manager_note'] ?? '');
+    }
+
+    public static function storeManagerNote(PDO $db,int $id,array $input): void
+    {
+        if (!array_key_exists('manager_note',$input)) return;
+        $note=$input['manager_note'];
+        if (!is_string($note) || mb_strlen($note)>1500) {
+            throw new RuntimeException('Заметка менеджера должна содержать не больше 1500 символов.',422);
+        }
+        $db->prepare("UPDATE contracts SET source_json=JSON_SET(source_json,'$.manager_note',?) WHERE id=?")
+            ->execute([trim($note),$id]);
+    }
+
+    public static function managerNoteSection(array $contract): string
+    {
+        $note=self::managerNote($contract);
+        return $note===''?'':RentalUI::reviewSection('Заметка менеджера',
+            '<p class="registry-ui-modal-text">'.nl2br(\App\View::e($note),false).'</p>');
+    }
+
     private static function optionalDate(mixed $value): ?string
     {
         try { return Service::date((string)$value); } catch (RuntimeException) { return null; }

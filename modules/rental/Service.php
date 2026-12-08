@@ -499,6 +499,7 @@ final class Service {
                     $id
                 ]);
             }
+            ContractDraft::storeManagerNote($p,$id,$in);
             if ($materials || isset(json_decode($old['source_json'] ?? '{}',true)['review_materials'])) {
                 ContractReviewFiles::save($p,$id,$materials);
             }

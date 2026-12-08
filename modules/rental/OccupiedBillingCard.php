@@ -16,8 +16,9 @@ final class OccupiedBillingCard
         return '<div data-occupied-billing><label class="registry-ui-checkbox"><input type="checkbox" data-occupied-billing-check name="'
             .View::e($name('enabled')).'" value="1"'.($checked?' checked':'').'><span>'.View::e($label).'</span></label>'
             .'<div data-occupied-billing-fields'.($checked?'':' hidden').'><div class="registry-ui-modal-grid">'
-            .Controller::input($name('reason'),'Согласованное основание',(string)($row['reason'] ?? ''),'text',false)
-            .Controller::input($name('until'),'Окончание по условию объекта',(string)($row['until'] ?? ''),'date',false)
+            .Controller::input($name('reason'),'Согласованное основание',(string)($row['reason'] ?? ''),'text',$checked)
+            .Controller::input($name('until'),'Окончание по условию объекта',(string)($row['until'] ?? ''),'date',$checked)
+            .($object!==null?'<p class="field-msg is-error" data-occupied-billing-date-error hidden>Дата должна совпадать с окончанием нового договора.</p>':'')
             .'</div>'.($inlineObject!==null?'<div class="demo-row"><button type="submit" class="btn btn-primary">Сохранить исключение</button></div>':'')
             .'</div></div>';
     }

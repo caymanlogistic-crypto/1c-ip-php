@@ -43,7 +43,7 @@ final class ContractApprovalPreview
         }
 
         $files=self::documents($contract);
-        $body=self::stage($contract,$event)
+        $body=self::stage($contract,$event).ContractDraft::managerNoteSection($contract)
             .RentalUI::reviewSection('Контрагент',$partyBody)
             .RentalUI::reviewSection('Условия',self::terms($contract))
             .RentalUI::reviewSection('Документы',$files?:'<p class="registry-ui-modal-help">Документы ещё не переданы.</p>');
