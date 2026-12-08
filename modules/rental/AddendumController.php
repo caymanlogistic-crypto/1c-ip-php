@@ -335,7 +335,12 @@ final class AddendumController {
                 $add('Вернуть на доработку','document.return',danger:in_array($role,['lawyer','accountant'],true));
                 $add('Согласовано', $d['status'] === 'legal'?'document.legal':'document.packet', true);
             }
-            if ($d['status'] === 'returned' && $target === 'lawyer')$add('Передать менеджеру','document.forward',primary:true,danger:$role==='lawyer');
+            if ($d['status'] === 'returned' && $target === 'lawyer') {
+                if ($role === 'lawyer') {
+                    $add('Проверить и исправить Word', 'document.legal', true);
+                }
+                $add('Передать менеджеру', 'document.forward', primary:$role !== 'lawyer', danger:$role === 'lawyer');
+            }
             if ($d['status'] === 'approved')$add('Отправить ДС и счета', 'document.send', true);
             if ($delivery && $delivery['error'] && in_array($role,['admin','manager','accountant'],true)) $add('Документы переданы клиенту','document.handed');
             if ($d['status'] === 'sent')$add('Загрузить подписанное соглашение', 'document.sign', true);
