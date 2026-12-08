@@ -27,6 +27,7 @@ final class VariableExpensesPage
                 .self::TABS['vacant'].' <strong>'.$summary['vacant'].'</strong></div>'
             .($summary['check'] ? '<div>Нужно проверить занятость <strong>'.$summary['check'].'</strong></div>' : '')
             .($summary['needs_sources'] ? '<div>Нужно уточнить данные по договорам <strong>'.$summary['needs_sources'].'</strong></div>' : '')
+            .($summary['needs_pricing'] ? '<div>Договоров на сверке строк счёта <strong>'.$summary['needs_pricing'].'</strong></div>' : '')
             .($summary['needs_amount'] ? '<div>Квитанции и даты сверены, нужно подтвердить суммы по договорам <strong>'.$summary['needs_amount'].'</strong></div>' : '')
             .($summary['approved'] ? '<div>Рассчитано счетов <strong>'.$summary['approved'].'</strong></div>' : '')
             .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · черновики Диадока <strong>'
@@ -54,7 +55,7 @@ final class VariableExpensesPage
         $issueEnabled=(bool)$settings;
         $trialContract=$settings['trial_contract'] ?? null;
         $canManage=self::canIssue();
-        $canIssueContract=static fn(int $id): bool => $issueEnabled && !$busy && ($trialContract===null || $trialContract===$id);
+        $canUseIssueProfile=static fn(int $id): bool => isset($settings['billing'][$id]) && ($trialContract===null || $trialContract===$id);
         $ready=$issueEnabled ? VariableExpenseIssue::selection(
             array_intersect_key($registry['groups'],$settings['billing']),$jobs,'mass') : [];
         $controlJobs=$trialContract===null ? $displayJobs : array_intersect_key($displayJobs,[$trialContract=>true]);
@@ -66,7 +67,7 @@ final class VariableExpensesPage
             $statuses=$customerCharges=$rowActions=[];
             foreach ($registry['groups'] as $id=>$group) {
                 $job = $jobs[$id] ?? [];
-                $rowActions[$id]=self::rowAction($month,$flag,$group,$job,$previewSettings,$canManage,$canIssueContract($id));
+                $rowActions[$id]=self::rowAction($month,$flag,$group,$job,$previewSettings,$canManage,$canUseIssueProfile($id));
                 foreach ($group['rooms'] as $room) {
                     $name = $room['name'];
                     $statuses[$id][$name]=self::status($room,$group,$displayJobs[$id] ?? [],isset($rollingBack[$id]),$busy);
@@ -101,17 +102,16 @@ final class VariableExpensesPage
         if (isset($_GET['contract'])) {
             $id = (int)$_GET['contract'];
             if (!isset($registry['groups'][$id])) throw new RuntimeException('Расчёт по договору не найден.',404);
-            $canIssue=$canIssueContract($id);
             $group=$registry['groups'][$id];
             $job=$jobs[$id] ?? [];
-            $previewOnly=self::usesPreviewProfile($group,$previewSettings);
-            $canPreview=($previewOnly || $canIssue) && self::canPreview($group,$job);
+            $previewKind=self::previewKind($group,$previewSettings,$canUseIssueProfile($id));
+            $canPreview=$previewKind!==null && self::canPreview($group,$job,$previewKind);
             if (($_GET['invoice_preview'] ?? null)==='1') {
                 if (!$canManage) throw new RuntimeException('Действие недоступно для этой роли.',403);
                 if (!$canPreview) {
-                    throw new RuntimeException('Для предпросмотра нужны проверенные строки и реквизиты счёта 1С по этому договору.',409);
+                    throw new RuntimeException(self::previewProblem($group),409);
                 }
-                self::invoicePreview($id,$group,$registry['accountShares'][$id],$previewOnly ? $previewSettings : $settings,$previewOnly);
+                self::invoicePreview($id,$group,$registry['accountShares'][$id],$previewKind==='preview' ? $previewSettings : $settings,$previewKind);
             }
             return self::contract($month,$flag,$group,$job,$canPreview);
         }
@@ -138,6 +138,7 @@ final class VariableExpensesPage
             .'<span>Рассчитано к перевыставлению <strong>'.$summary['approved'].'</strong> счетов на <strong>'
                 .Controller::money($summary['approved_total']).'</strong></span>'
             .($summary['needs_sources'] ? '<span>Договоров с неполными данными <strong>'.$summary['needs_sources'].'</strong></span>' : '')
+            .($summary['needs_pricing'] ? '<span>Договоров на сверке строк счёта <strong>'.$summary['needs_pricing'].'</strong></span>' : '')
             .($summary['needs_amount'] ? '<span>Договоров к подтверждению суммы <strong>'.$summary['needs_amount'].'</strong></span>' : '')
             .'<span>Расходы за дни без аренды <strong>'.Controller::money($summary['noncompensated_total']).'</strong></span>'
             .($summary['not_billed'] ? '<span>Договоров без счёта <strong>'.$summary['not_billed'].'</strong></span>' : '')
@@ -164,7 +165,7 @@ final class VariableExpensesPage
                     .self::status($room,$group,$displayJobs[(int)$contract['id']] ?? [],isset($rollingBack[(int)$contract['id']]),$busy)
                     .'</div>' : self::status($room,null,[]),
                 $group ? '<div data-expense-row-action="'.(int)$contract['id'].'">'
-                    .self::rowAction($month,$flag,$group,$job,$previewSettings,$canManage,$canIssueContract((int)$contract['id'])).'</div>' : '',
+                    .self::rowAction($month,$flag,$group,$job,$previewSettings,$canManage,$canUseIssueProfile((int)$contract['id'])).'</div>' : '',
             ];
         }
         $body .= Controller::table(['Помещение','Арендатор','Дни аренды','ПИК Комфорт','Мосводоканал','Выставлено клиенту','Состояние','Действия'],
@@ -195,19 +196,20 @@ final class VariableExpensesPage
     }
 
     private static function rowAction(string $month,string $flag,array $group,array $job,array $previewSettings,
-        bool $canManage,bool $canIssue): string
+        bool $canManage,bool $canUseIssueProfile): string
     {
         $id=(int)$group['contract']['id'];
         if ($canManage && VariableExpenses::canWithdraw($group,$job)) {
             return self::form(null,VariableExpenses::WITHDRAW,$group,$month,$flag,
                 '<button class="btn btn-danger" type="submit">Снять подтверждение</button>');
         }
-        if ($canManage && (self::usesPreviewProfile($group,$previewSettings) || $canIssue) && self::canPreview($group,$job)
+        $previewKind=self::previewKind($group,$previewSettings,$canUseIssueProfile);
+        if ($canManage && $previewKind!==null && self::canPreview($group,$job,$previewKind)
             && (!$group['requires_review'] || VariableExpenses::confirmedAmount($group)!==null)) {
             return self::previewLink($month,$flag,$id);
         }
-        if ($canManage && $group['ready'] && !$group['requires_review'] && !isset($group['saved']['invoice_number'])
-            && (!$job || $job['state']==='rolled_back')) return '';
+        if ($canManage && VariableExpenses::confirmedAmount($group)==='0.00' && !$group['requires_review']
+            && !isset($group['saved']['invoice_number']) && (!$job || $job['state']==='rolled_back')) return '';
         return self::detailsLink($month,$flag,$id);
     }
 
@@ -314,15 +316,16 @@ final class VariableExpensesPage
         }
         if (!$group['ready']) return '<span class="registry-ui-error">'
             .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
-        if (!empty($group['fixed_tariff_review'])) {
-            return '<span class="registry-ui-error">'.View::e(VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW).'</span>';
+        $amount = VariableExpenses::confirmedAmount($group);
+        if ($amount==='0.00') return 'Счёт по договору не требуется.';
+        $rounding=VariableExpenses::rounding($group);
+        if (($rounding['allowed'] ?? true)===false) {
+            return '<span class="registry-ui-error">'.View::e(self::roundingProblem($rounding)).'</span>';
         }
-        if (!empty($group['invoice_calculation_failed'])) {
+        if (VariableExpenses::pricingUnavailable($group)) {
             return '<span class="registry-ui-error">'.(isset($group['preview_total']) ? 'Предпросмотр готов. ' : '')
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
         }
-        $amount = VariableExpenses::confirmedAmount($group);
-        if ($amount==='0.00') return 'Счёт по договору не требуется.';
         if ($amount!==null) {
             $label = $group['requires_review'] ? 'Сумма подтверждена.' : 'Сумма рассчитана автоматически.';
             return '<strong class="registry-ui-success">'.$label.'</strong>'
@@ -372,18 +375,17 @@ final class VariableExpensesPage
                 ['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])],
                 ['К компенсации за дни аренды',Controller::money($group['compensation_total'])],
             ];
-            $invoiceTotal=$group['preview_total'] ?? $group['invoice_total'] ?? null;
+            $invoiceTotal=$group['invoice_total'] ?? $group['preview_total'] ?? null;
+            $rounding=VariableExpenses::rounding($group);
             if ($invoiceTotal!==null) {
                 $pairs[] = ['Сумма счёта по правилам 1С, с НДС',Controller::money($invoiceTotal)];
             }
-            $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
-            if (!empty($group['fixed_tariff_review'])) {
-                $body .= '<p class="registry-ui-error">'.View::e(VariableExpenseInvoiceLines::FIXED_TARIFF_REVIEW).'</p>';
-            } elseif (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
-                $body .= RentalUI::alert('Счёт пока недоступен. Системе не удалось сверить строки квитанции.','','warning');
+            if ($rounding && $rounding['difference']!=='0.00') {
+                $pairs[] = ['По квитанциям с НДС',Controller::money($rounding['expected'])];
             }
-            if (!empty($group['invoice_profile_stale'])) {
-                $body .= RentalUI::alert('Счёт пока недоступен. Требуется сверка строк для 1С.','','warning');
+            $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
+            if (($rounding['allowed'] ?? true)===false) {
+                $body .= RentalUI::alert(self::roundingProblem($rounding),'Выпуск станет доступен после сверки количества и суммы.','warning');
             }
         }
 
@@ -393,14 +395,11 @@ final class VariableExpensesPage
         } elseif (self::canIssue()) {
             if ($canPreview) {
                 $actions .= self::previewLink($month,$flag,(int)$contract['id']);
-            } elseif (!$recorded && $group['ready'] && !isset($group['invoice_total']) && !isset($group['preview_total'])
-                && empty($group['invoice_calculation_failed']) && empty($group['preview_calculation_failed'])
-                && empty($group['invoice_profile_stale'])
-                && $confirmedAmount!=='0.00' && bccomp($group['compensation_total'],'0',2)>0) {
-                $body .= '<p>Для предпросмотра нужны проверенные строки и реквизиты счёта 1С.</p>';
+            } elseif (!$recorded && $group['ready'] && $confirmedAmount!=='0.00' && bccomp($group['compensation_total'],'0',2)>0) {
+                $body .= RentalUI::alert(self::previewProblem($group),'','warning');
             }
-            if (!$recorded && $group['ready'] && $group['requires_review']) {
-                $amount = $confirmedAmount ?? $group['invoice_total'] ?? $group['compensation_total'];
+            if (!$recorded && $group['ready'] && $group['requires_review'] && !VariableExpenses::pricingUnavailable($group)) {
+                $amount = $confirmedAmount ?? $group['invoice_total'] ?? $group['preview_total'] ?? $group['compensation_total'];
                 $body .= self::form('variable-review',VariableExpenses::REVIEW,$group,$month,$flag,
                     Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$amount));
                 $actions .= self::submit('variable-review',$confirmedAmount!==null ? 'Обновить сумму' : 'Подтвердить сумму');
@@ -423,29 +422,50 @@ final class VariableExpensesPage
             closeLabel:'Закрыть',returnUrl:self::route($month,$flag));
     }
 
-    private static function canPreview(array $group,array $job): bool
+    private static function canPreview(array $group,array $job,string $kind): bool
     {
         return $group['ready'] && !isset($group['saved']['invoice_number'])
             && (!$job || $job['state']==='rolled_back')
             && VariableExpenses::confirmedAmount($group)!=='0.00'
-            && bccomp($group['preview_total'] ?? $group['invoice_total'] ?? '0','0',2)>0;
+            && bccomp($group[$kind.'_total'],'0',2)>0;
     }
 
-    private static function usesPreviewProfile(array $group,array $settings): bool
+    private static function previewKind(array $group,array $settings,bool $canUseIssueProfile): ?string
     {
         $id=(int)$group['contract']['id'];
-        return isset($group['preview_total']) && ($settings['trial_contract'] ?? $id)===$id;
+        if ($canUseIssueProfile && isset($group['invoice_total'])) return 'invoice';
+        return isset($group['preview_total']) && ($settings['trial_contract'] ?? $id)===$id ? 'preview' : null;
     }
 
-    private static function invoicePreview(int $id,array $group,array $shares,array $settings,bool $previewOnly): never
+    private static function roundingProblem(array $rounding): string
+    {
+        $difference=Controller::money(ltrim($rounding['difference'],'-'));
+        return $rounding['limit']==='0.00'
+            ? 'По договору нужна точная сумма. Разница после округления '.$difference.'.'
+            : 'Разница после округления '.$difference.' превышает '.Controller::money($rounding['limit']).'.';
+    }
+
+    private static function previewProblem(array $group): string
+    {
+        if (!$group['ready']) return 'Для PDF нужно сверить квитанции и дни аренды по договору.';
+        if (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
+            return 'Для PDF нужно сверить строки квитанций и их номенклатуру в 1С.';
+        }
+        if (!empty($group['invoice_profile_stale'])) return 'Для PDF нужно обновить строки счёта по текущему расчёту.';
+        if (isset($group['saved']['invoice_number'])) return 'Счёт уже оформлен в 1С.';
+        if (VariableExpenses::confirmedAmount($group)==='0.00') return 'Счёт по договору не требуется.';
+        return 'Для PDF нужно сопоставить договор и услуги с 1С и проверить платёжные реквизиты.';
+    }
+
+    private static function invoicePreview(int $id,array $group,array $shares,array $settings,string $kind): never
     {
         $contract=$group['contract'];
-        $transport=new VariableExpenseInvoice(DB::pdo(),$settings,(int)Auth::user()['id'],$previewOnly);
+        $transport=new VariableExpenseInvoice(DB::pdo(),$settings,(int)Auth::user()['id'],previewOnly:true);
         $pdf=$transport->preview(['key'=>Support::uuid(),'contract'=>$id,'number'=>$contract['number'],
             'party'=>(int)$contract['party_id'],'basis'=>$group['basis'],
-            'amount'=>$previewOnly ? $group['preview_total'] : $group['invoice_total'],
-            'calculated_lines'=>$previewOnly ? ($group['preview_lines'] ?? null) : ($group['invoice_lines'] ?? null),
-            'room_days'=>VariableExpenseIssue::roomDays($group,$shares)]);
+            'amount'=>$group[$kind.'_total'],
+            'calculated_lines'=>$group[$kind.'_lines'] ?? null,
+            'room_days'=>VariableExpenseIssue::roomDays($group,$shares)],$group[$kind.'_rounding'] ?? null);
         header('Content-Type: application/pdf');
         header('Content-Disposition: inline; filename="invoice-preview.pdf"');
         header('Content-Length: '.strlen($pdf));
@@ -515,6 +535,7 @@ final class VariableExpensesPage
             $job=$jobs[$id] ?? [];
             $recorded=$group['saved']['invoice_number'] ?? null;
             $amount=$job['amount'] ?? VariableExpenses::confirmedAmount($group);
+            $rounding=VariableExpenses::rounding($group);
             $name=View::e($contract['tenant']);
             if (isset($ready[$id]) && !isset($parties[$party])) {
                 $parties[$party]=true;
@@ -528,6 +549,8 @@ final class VariableExpensesPage
                 isset($ready[$id])=>'<span class="registry-ui-success">Готов к выпуску</span>',
                 $recorded!==null=>'<span class="registry-ui-success">Счёт в 1С № '.View::e($recorded).'</span>',
                 !$group['ready']=>'Нужно сверить данные',
+                ($rounding['allowed'] ?? true)===false && $amount!=='0.00'=>View::e(self::roundingProblem($rounding)),
+                VariableExpenses::pricingUnavailable($group) && $amount!=='0.00'=>'Нужно сверить строки квитанций и услуги в 1С',
                 $amount===null=>'Нужно подтвердить сумму',
                 $amount==='0.00'=>'Счёт не требуется',
                 $trialContract!==null=>'В текущую пробу не входит',
