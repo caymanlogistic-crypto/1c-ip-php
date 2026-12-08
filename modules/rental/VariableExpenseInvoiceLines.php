@@ -43,7 +43,7 @@ final class VariableExpenseInvoiceLines
     ];
     private array $parsed=[];
 
-    public function __construct(private PDO $db) {}
+    public function __construct(private PDO $db,private VariableExpenseReceiptPdf $pdfs = new VariableExpenseReceiptPdf()) {}
 
     /** Old profiles supply nomenclature and descriptions. Their saved prices and quantities are not used. */
     public static function templates(array $billing): array
@@ -136,7 +136,7 @@ final class VariableExpenseInvoiceLines
             $q->execute([$id]);
             $file=$q->fetch();
             if (!$file || !str_ends_with($source['hash'],':'.$file['pdf_sha'])
-                || ($text=VariableExpenseReceiptPdf::text($file))===null) {
+                || ($text=$this->pdfs->text($file))===null) {
                 throw new RuntimeException('Не удалось прочитать строки квитанции.',409);
             }
             $this->parsed[$id]=self::fromLayout($source['provider'],$text,$source['amount'],$source['adjustment'] ?? '0.00');

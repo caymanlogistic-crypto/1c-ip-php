@@ -5,9 +5,9 @@ namespace Modules\Rental;
 
 final class MosvodokanalReceiptAmounts
 {
-    public static function archived(array $row,string $archiveAmount): ?array
+    public static function archived(array $row,string $archiveAmount,VariableExpenseReceiptPdf $pdfs): ?array
     {
-        $text=VariableExpenseReceiptPdf::text($row);
+        $text=$pdfs->text($row);
         return $text===null ? null : self::fromLayout($text,$archiveAmount);
     }
 

@@ -54,7 +54,8 @@ final class VariableExpenses
         if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
         $billing = YakovlevSandbox::expenseSettings()['billing'] ?? [];
         $previewBilling = YakovlevSandbox::expensePreviewSettings()['billing'] ?? [];
-        $calculator=new VariableExpenseInvoiceLines($db);
+        $pdfs=new VariableExpenseReceiptPdf();
+        $calculator=new VariableExpenseInvoiceLines($db,$pdfs);
         $catalog=[];
         foreach ($previewBilling as $entry) $catalog+=VariableExpenseInvoiceLines::templates($entry);
 
@@ -71,8 +72,8 @@ final class VariableExpenses
             $matches = $objectsByCadastre[$cadastre] ?? [];
             $object = count($matches)===1 ? $matches[0] : null;
             $sources = [
-                'pik'=>self::receipt('pik',$receipts['pik'][$pik] ?? []),
-                'mosvodokanal'=>self::receipt('mosvodokanal',$receipts['mosvodokanal'][$water] ?? [],$waterDocument),
+                'pik'=>self::receipt('pik',$receipts['pik'][$pik] ?? [],$pdfs),
+                'mosvodokanal'=>self::receipt('mosvodokanal',$receipts['mosvodokanal'][$water] ?? [],$pdfs,$waterDocument),
             ];
             $periods = $object ? ($leases[$object['id']] ?? []) : [];
             if ($cadastre===self::TTK_OFFICE && $object) {
@@ -348,7 +349,7 @@ final class VariableExpenses
         return $receipts;
     }
 
-    private static function receipt(string $provider,array $rows,?string $verifiedDocument = null): array
+    private static function receipt(string $provider,array $rows,VariableExpenseReceiptPdf $pdfs,?string $verifiedDocument = null): array
     {
         $source = ['provider'=>$provider,'received'=>false,'pdf'=>null,'amount'=>null,'adjustment'=>null,'payable'=>null,'hash'=>null,
             'note'=>'Квитанции за ноябрь пока нет.'];
@@ -376,7 +377,7 @@ final class VariableExpenses
                 $amount = UpdEvidence::money($row['amount']);
                 if ($amount!==null) {
                     try {
-                        $verified = MosvodokanalReceiptAmounts::archived($row,$amount);
+                          $verified = MosvodokanalReceiptAmounts::archived($row,$amount,$pdfs);
                     } catch (RuntimeException) {
                         $verified = null;
                     }
