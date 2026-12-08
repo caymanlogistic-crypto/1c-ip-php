@@ -339,7 +339,7 @@ function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
                 ok(preg_match('/3\.1\.2\..{0,240}не позднее '.preg_quote($start,'/').'/u',$lease)===1
                     && preg_match('/6\.2\.1\..{0,150}не позднее '.preg_quote($start,'/').'/u',$lease)===1,
                     'Both office handover clauses default to the lease start date');
-                ok(preg_match('/2\.1\..{0,250}пом\. 115Н\/12.{0,450}сделана запись № 77-77-01\/001\/2026-1/u',$lease)===1,
+                ok(preg_match('/2\.1\..{0,250}пом\. 115Н\/12.{0,190}на 12-м этаже.{0,450}сделана запись № 77-77-01\/001\/2026-1/u',$lease)===1,
                     'Single office and its registered right appear in the subject clause');
                 ok(str_contains($lease,'4.2. Постоянная арендная плата за Помещение составляет')
                     && !str_contains($lease,'Всего в месяц с НДС')
