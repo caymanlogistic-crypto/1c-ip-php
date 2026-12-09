@@ -44,7 +44,8 @@ class VariableExpenseInvoice
             JOIN contracts c ON c.party_id=p.id WHERE c.id=? AND p.id=?');
         $query->execute([$job['contract'],$job['party']]);
         $party=$query->fetch() ?: [];
-        $contractKey=$this->settings['contracts'][$job['contract']] ?? $this->lookupContract($client,$job,$party);
+        $profileContract=$this->settings['contracts'][$job['contract']] ?? null;
+        $contractKey=$profileContract ?? $this->lookupContract($client,$job,$party);
         $contract=$client->get('contract',$contractKey);
         if (!$contract) throw new RuntimeException('Договор в 1С не найден.',409);
         $buyer=$client->get('party',OnecMapping::guid($contract['Owner_Key'] ?? null));
@@ -53,22 +54,28 @@ class VariableExpenseInvoice
         $header=$client->get('invoice_header',$this->settings['invoice_header']);
         $contractDate=Service::date((string)($party['document_date'] ?? ''));
         $buyerName=(($buyer['НаименованиеПолное'] ?? '') ?: ($buyer['Description'] ?? ''));
+        $partyType=DirectoryDetails::read($this->db,'parties',(int)$job['party'])['party_type'] ?? '';
+        $individual=$partyType==='person' || ($partyType==='' && isset(VariableExpenseInvoiceLines::templates($billing)['compensation']));
+        $manualPdf=($billing['manual_pdf'] ?? false)===true;
         $buyerMatches=($party['inn'] ?? '')!=='' && $party['inn']===($buyer['ИНН'] ?? null)
             && in_array(mb_strlen($party['inn']),[10,12],true);
-        if ($this->previewOnly && !$buyerMatches && empty($party['inn']) && isset($billing['identity_invoice']) && $buyer) {
+        $useInvoiceProof=$this->previewOnly || ($manualPdf && $individual && $profileContract!==null);
+        $proofMatches=false;
+        if ($useInvoiceProof && (empty($party['inn']) || isset($billing['onec_contract_number']))
+            && isset($billing['identity_invoice']) && $buyer) {
             $proof=$client->get('invoice',OnecMapping::guid($billing['identity_invoice']));
-            $name=static fn(string $text): string=>mb_strtolower(trim(preg_replace('/\s+/u',' ',$text)));
-            $buyerMatches=$buyerName!=='' && $name($party['name'] ?? '')===$name($buyerName)
-                && ($proof['Posted'] ?? null)===true && ($proof['DeletionMark'] ?? null)===false
-                && ($proof['Организация_Key'] ?? null)===OnecMapping::ORGANIZATION
-                && ($proof['ДоговорКонтрагента_Key'] ?? null)===$contractKey && ($proof['Контрагент_Key'] ?? null)===$buyer['Ref_Key'];
-            if ($buyerMatches) $party['inn']=$buyer['ИНН'] ?? '';
+            $proofMatches=self::buyerMatchesInvoice($party['name'] ?? '',$buyerName,(string)($buyer['Ref_Key'] ?? ''),$contractKey,$proof);
+            if ($proofMatches && empty($party['inn'])) {
+                $buyerMatches=true;
+                $party['inn']=$buyer['ИНН'] ?? '';
+            }
         }
+        $expectedNumber=($this->previewOnly || $proofMatches) ? ($billing['onec_contract_number'] ?? $job['number']) : $job['number'];
         if (!$buyer || !$currency || !$organization || !$header
             || ($currency['Code'] ?? '')!=='643' || !$buyerMatches
             || trim((string)($party['kpp'] ?? ''))!==trim((string)($buyer['КПП'] ?? ''))
             || !OnecMapping::customerContract($contract,$organization['Ref_Key'],$buyer['Ref_Key'],$currency['Ref_Key'],allowClosed:true)
-            || trim((string)($contract['Номер'] ?? ''))!==($this->previewOnly ? ($billing['onec_contract_number'] ?? $job['number']) : $job['number'])
+            || trim((string)($contract['Номер'] ?? ''))!==$expectedNumber
             || substr((string)($contract['Дата'] ?? ''),0,10)!==$contractDate
             || ($header['DeletionMark'] ?? null)!==false) {
             throw new RuntimeException('Договор, контрагент или номенклатура не совпали с реквизитами 1С.',409);
@@ -93,8 +100,6 @@ class VariableExpenseInvoice
             $itemKey=OnecMapping::guid($entry['item'] ?? null);
             $items[$itemKey] ??= $client->get('item',$itemKey) ?: [];
         }
-        $partyType=DirectoryDetails::read($this->db,'parties',(int)$job['party'])['party_type'] ?? '';
-        $individual=$partyType==='person' || ($partyType==='' && isset(VariableExpenseInvoiceLines::templates($billing)['compensation']));
         $basis=self::contractBasis($job['number'],$contractDate,(string)($contract['Description'] ?? ''));
         [$lines,$units]=self::invoiceLines($billing['lines'],$items,$job['room_days'],$basis,$sampleRows,$individual);
         $data=[
@@ -110,7 +115,7 @@ class VariableExpenseInvoice
             'payment_recipient'=>$organization['Ref_Key'],
             'payer'=>array_replace($party,['name'=>$buyerName]),
             'payee'=>self::payee($client,$payment,$organization,$currency['Ref_Key']),
-            'description'=>$description];
+            'description'=>$description,'manual_pdf'=>$manualPdf];
         try {
             $body=$this->body($plan);
         } catch (\InvalidArgumentException $error) {
@@ -124,6 +129,16 @@ class VariableExpenseInvoice
     {
         $plan=$this->prepare($job);
         return Documents::renderPdf(VariableExpensePrint::html($this->db,self::printData($plan,$this->body($plan),''),$rounding));
+    }
+
+    private static function buyerMatchesInvoice(string $erpName,string $buyerName,string $buyerKey,string $contractKey,?array $invoice): bool
+    {
+        $name=static fn(string $text): string=>mb_strtolower(trim(preg_replace('/\s+/u',' ',$text)));
+        $normalizedName=$name($erpName);
+        return $buyerKey!=='' && $normalizedName!=='' && $normalizedName===$name($buyerName)
+            && ($invoice['Posted'] ?? null)===true && ($invoice['DeletionMark'] ?? null)===false
+            && ($invoice['Организация_Key'] ?? null)===OnecMapping::ORGANIZATION
+            && ($invoice['ДоговорКонтрагента_Key'] ?? null)===$contractKey && ($invoice['Контрагент_Key'] ?? null)===$buyerKey;
     }
 
     private static function paidSample(array $invoice,array $payment,string $contract,string $buyer,string $bankAccount): array
@@ -388,6 +403,7 @@ class VariableExpenseInvoice
                 throw new RuntimeException('Счёт в 1С изменился после выпуска. Проверьте его перед созданием черновика.',409);
             }
         });
+        if (!empty($job['manual_pdf'])) return $job+['edo'=>'manual_pdf'];
         return YakovlevDiadocApi::expenses(function(YakovlevDiadocApi $api) use ($job,$save): array {
             if (!isset($job['exchange'])) {
                 $exchange=$api->expenseExchange($job['payer']['inn'],(string)$job['payer']['kpp'],VariableExpenses::MONTH);

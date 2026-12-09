@@ -9,6 +9,7 @@ use RuntimeException;
 
 final class VariableExpensesPage
 {
+    private const MANUAL_PDF='PDF счёта из 1С передать вручную.';
     private const TITLE = 'Переменные расходы · часть 1';
     private const TABS = ['all'=>'Все','rented'=>'Компенсируемые','vacant'=>'Некомпенсируемые','check'=>'Нужно проверить'];
     private const PROVIDERS = ['pik'=>'ПИК Комфорт','mosvodokanal'=>'Мосводоканал'];
@@ -83,7 +84,7 @@ final class VariableExpensesPage
             $queue=self::issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract);
             $showProgress=count($batch['targets'] ?? [])===1 && ($busy || ($_GET['progress'] ?? '')==='1');
             return RentalUI::reviewModal('Выпуск счетов за ноябрь',
-                '<p class="registry-ui-modal-help">ERP создаст счета в 1С и сохранит PDF в черновиках Диадока.</p>'
+                '<p class="registry-ui-modal-help">ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.</p>'
                 .'<div data-expense-queue="'.View::e(self::route($month,$flag).'&issue_status=1').'" data-version="'.$queue['version'].'"'
                 .($showProgress ? ' data-expense-open-progress="'.View::e($batch['key']).'"' : '').'>'.$queue['body'].'</div>'
                 .YakovlevTestProgress::dialog('variable-expense-progress'),
@@ -498,8 +499,11 @@ final class VariableExpensesPage
         $started=$progress['started_at'] ?? (1000*$batch['requested']);
         $elapsed=$busy ? max(0,(int)(microtime(true)*1000)-$started) : (end($events)['elapsedMs'] ?? 0);
         $message=$busy && !$progress ? 'Ожидаем начала операции…' : match ($job['state']) {
-            'complete'=>($job['edo'] ?? '')==='draft' ? 'Счёт проведён в 1С. PDF сохранён в черновиках Диадока.'
-                : 'Счёт проведён в 1С. Для черновика нет активного обмена в Диадоке.',
+            'complete'=>match ($job['edo'] ?? '') {
+                'draft'=>'Счёт проведён в 1С. PDF сохранён в черновиках Диадока.',
+                'manual_pdf'=>'Счёт проведён в 1С. '.self::MANUAL_PDF,
+                default=>'Счёт проведён в 1С. Для черновика нет активного обмена в Диадоке.',
+            },
             'failed'=>$job['error'],
             'rolled_back'=>'Откат завершён.',
             default=>$busy ? 'Ожидаем начала операции…' : ($batch['notice'] ?? 'Очередь остановилась. Выпуск можно продолжить.'),
@@ -531,7 +535,8 @@ final class VariableExpensesPage
             $status=match (true) {
                 $job && $job['state']!=='rolled_back'=>self::issueStatus($job,
                     !empty($batch['rollback']) && in_array($id,$batch['targets'] ?? [],true),$busy),
-                isset($ready[$id])=>'<span class="registry-ui-success">Готов к выпуску</span>',
+                isset($ready[$id])=>'<span class="registry-ui-success">Готов к выпуску</span>'
+                    .(!empty($group['manual_pdf']) ? '<div class="registry-ui-reason">'.self::MANUAL_PDF.'</div>' : ''),
                 $recorded!==null=>'<span class="registry-ui-success">Счёт в 1С № '.View::e($recorded).'</span>',
                 !$group['ready']=>'Нужно сверить данные',
                 ($rounding['allowed'] ?? true)===false && $amount!=='0.00'=>View::e(self::roundingProblem($rounding)),
@@ -592,11 +597,18 @@ final class VariableExpensesPage
         }
         return $html.match($state) {
             'queued'=>'<span class="registry-ui-status registry-ui-info">В очереди'.($rollback ? ' на откат' : '').'</span>',
-            'running'=>'<span class="registry-ui-status registry-ui-info">'.($rollback ? 'Выполняется откат' : ($invoice
-                ? 'Выполняется · сохранение PDF в Диадоке' : 'Выполняется · подготовка и проведение счёта в 1С')).'</span>',
+            'running'=>'<span class="registry-ui-status registry-ui-info">'.match (true) {
+                $rollback=>'Выполняется откат',
+                !$invoice=>'Выполняется · подготовка и проведение счёта в 1С',
+                !empty($job['manual_pdf'])=>'Выполняется · проверка счёта в 1С',
+                default=>'Выполняется · сохранение PDF в Диадоке',
+            }.'</span>',
             'failed'=>'<span class="registry-ui-error">'.View::e($job['error']).'</span>',
-            'complete'=>($job['edo'] ?? '')==='draft' ? '<span class="registry-ui-success">Сохранён в черновиках Диадока</span>'
-                : '<span class="registry-ui-error">В ЭДО не сохранён. Нет активного обмена с контрагентом.</span>',
+            'complete'=>match ($job['edo'] ?? '') {
+                'draft'=>'<span class="registry-ui-success">Сохранён в черновиках Диадока</span>',
+                'manual_pdf'=>'<span class="registry-ui-reason">'.self::MANUAL_PDF.'</span>',
+                default=>'<span class="registry-ui-error">В ЭДО не сохранён. Нет активного обмена с контрагентом.</span>',
+            },
             default=>'',
         };
     }

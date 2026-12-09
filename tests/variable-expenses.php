@@ -196,6 +196,19 @@ try {
             'date'=>'2026-12-06','prices_include_vat'=>false,'total'=>'157.50','lines'=>$lines],
     ];
     $transport=new VariableExpenseInvoice($db,[],0);
+    $matchByInvoice=new ReflectionMethod(VariableExpenseInvoice::class,'buyerMatchesInvoice');
+    $identityInvoice=['Posted'=>true,'DeletionMark'=>false,'Организация_Key'=>OnecMapping::ORGANIZATION,
+        'Контрагент_Key'=>$buyer['key'],'ДоговорКонтрагента_Key'=>$plan['data']['contract']['key']];
+    $match=static fn(array $document, string $name='Иванова Анна Петровна'): bool=>
+        $matchByInvoice->invoke(null,$name,'ИВАНОВА  АННА ПЕТРОВНА',$buyer['key'],$plan['data']['contract']['key'],$document);
+    verify($match($identityInvoice)
+        && !$match($identityInvoice,'Иванова Алла Петровна')
+        && !$match(['Posted'=>false]+$identityInvoice)
+        && !$match(['DeletionMark'=>true]+$identityInvoice)
+        && !$match(['Организация_Key'=>Support::uuid()]+$identityInvoice)
+        && !$match(['Контрагент_Key'=>Support::uuid()]+$identityInvoice)
+        && !$match(['ДоговорКонтрагента_Key'=>Support::uuid()]+$identityInvoice),
+        'Buyer identity without an INN must be supported by a posted invoice for the exact buyer, seller and contract');
     $bodyMethod=new ReflectionMethod(VariableExpenseInvoice::class,'body');
     $body=$bodyMethod->invoke($transport,$plan);
     $readOnlyClient=new YakovlevSandbox([],$itemA,0,
@@ -463,6 +476,13 @@ try {
         && VariableExpenseInvoiceLines::roundingLimit(['id'=>970436,'number'=>'162','party_id'=>1010],['166Н/16'=>[]])==='0.00'
         && VariableExpenseInvoiceLines::roundingLimit(['id'=>1004,'number'=>'24','party_id'=>1004],['2.3'=>[]])==='2.00',
         'Both TTK contracts are exact; a different contract on the same counterparty does not inherit the rule');
+    $foxiLimit=VariableExpenseInvoiceLines::roundingLimit(['id'=>1046,'number'=>'157','party_id'=>1011],[]);
+    verify($foxiLimit==='4.00'
+        && VariableExpenseInvoiceLines::assessRounding('34315.97','34318.48',$foxiLimit)['allowed']
+        && !VariableExpenseInvoiceLines::assessRounding('100.00','104.01',$foxiLimit)['allowed']
+        && VariableExpenseInvoiceLines::roundingLimit(['id'=>999991,'number'=>'157','party_id'=>1011],[])==='2.00'
+        && !VariableExpenseInvoiceLines::assessRounding('24383.59','24380.61','2.00')['allowed'],
+        'The approved limit applies only to the exact Foxi contract and leaves the Sport limit unchanged');
     foreach ([[1033,'125',1004,'409'],[1053,'158',1004,'409'],[1040,'141',1027,'406'],[1032,'142',1025,'414']] as [$id,$number,$party,$office]) {
         verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],[$office=>[]])==='0.00',
             'The documented office contracts have an exact total requirement');
@@ -546,6 +566,27 @@ try {
     $open = $issueQueue->invoke(null,$month,'all',$issuable,[],[],$issuable,true,false,null);
     verify(substr_count($open['body'],'form="expense-issue-one"')===5 && !str_contains($open['actions'],' disabled'),
         'The common dialog offers the existing single, five-party and all-ready modes');
+    $manualGroups = $issuable;
+    $manualGroups[1]['manual_pdf']=true;
+    $manualQueue = $issueQueue->invoke(null,$month,'all',$manualGroups,[],[],$manualGroups,true,false,null);
+    $manualMessage='PDF счёта из 1С передать вручную.';
+    verify(substr_count($manualQueue['body'],$manualMessage)===1,'Only the manual delivery contract has a handoff note');
+    $manualTransport=new class($db,[],0) extends VariableExpenseInvoice {
+        public array $steps=[];
+        protected function step(string $label,callable $work): mixed
+        {
+            $this->steps[]=$label;
+            return null;
+        }
+    };
+    $manualJob=$manualTransport->draft(['manual_pdf'=>true,'state'=>'complete',
+        'invoice'=>['number'=>'TEST-MANUAL','date'=>'2026-12-09']],static function(): void {
+        throw new RuntimeException('Manual delivery unexpectedly tried to save a Diadoc draft');
+    });
+    verify($manualTransport->steps===['Проверка проведённого счёта в 1С']
+        && $manualJob['edo']==='manual_pdf' && !isset($manualJob['draft'])
+        && str_contains((new ReflectionMethod(VariableExpensesPage::class,'issueStatus'))->invoke(null,$manualJob),$manualMessage),
+        'A completed 1C invoice stays available for manual PDF delivery without touching Diadoc');
     $single = $issueQueue->invoke(null,$month,'all',$issuable,[],[],[1=>$issuable[1]],true,false,1);
     verify(substr_count($single['actions'],' disabled')===2 && str_contains($single['body'],'value="1" required checked'),
         'A configured one-contract trial does not enable five or all');
