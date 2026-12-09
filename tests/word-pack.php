@@ -612,6 +612,19 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
         $replacement=Documents::produce($db,'document',$renewalId,(int)$returned['version']);
         $createdFiles[]=$replacement['path'];
         ok(wordText($db,$generated)===wordText($db,$replacement),'The returned agreement uses the same renewal template');
+        $version=(int)$returned['version'];
+        $fileCount=$db->prepare("SELECT COUNT(*) FROM rental_files WHERE entity_type='document' AND entity_id=? AND kind='lawyer-file'");
+        $fileCount->execute([$renewalId]);
+        $beforeRepeat=(int)$fileCount->fetchColumn();
+        $repeat=Documents::export($db,'document',$renewalId,$version,'docx');
+        $fileCount->execute([$renewalId]);
+        ok($repeat['id']===$replacement['id'] && (int)$fileCount->fetchColumn()===$beforeRepeat,
+            'Repeated generation keeps the saved revision without creating another file');
+        reject(fn()=>command('document.legal',['id'=>$renewalId,'version'=>$version,'approval_file_id'=>$generated['id']]),
+            'Редакция ДС изменилась');
+        command('document.legal',['id'=>$renewalId,'version'=>$version,'approval_file_id'=>$replacement['id']]);
+        ok(Evidence::addendumApprovalFile($db,$renewalId)['id']===$replacement['id'],
+            'The accountant sees the exact revision confirmed by the lawyer');
         actor('manager');
     } finally {
         unlink($file);

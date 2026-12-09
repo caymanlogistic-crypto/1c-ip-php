@@ -593,7 +593,11 @@ final class ExtraService {
             foreach (Occupancy::documentTerms($p,$id) as $t)if (Occupancy::physical($t))Service::available($p, [
                 (int)$t['object_id']
             ], $t['start_date'], $t['end_date'], (int)$c['id']);
-            $file = Evidence::latest($p, 'document', $id, 'lawyer-file', (int)$d['version']);
+            $file=Evidence::findLatest($p,'document',$id,'lawyer-file',(int)$d['version']);
+            if ($file===null) throw new RuntimeException('Сначала загрузите или сформируйте редакцию ДС для согласования.',422);
+            if (array_key_exists('approval_file_id',$in) && $in['approval_file_id']!==$file['id']) {
+                throw new RuntimeException('Редакция ДС изменилась. Откройте проверку заново и скачайте сохранённый файл.',409);
+            }
             $sig = Evidence::documentSignature($p, $d, $file['id']);
             $p->prepare("INSERT INTO rental_approvals(entity_type,entity_id,role,baseline_hash,file_id,actor_id) VALUES('document',?,'lawyer',?,?,?) ON DUPLICATE KEY UPDATE baseline_hash=VALUES(baseline_hash),file_id=VALUES(file_id),actor_id=VALUES(actor_id)")->execute([
                 $id,

@@ -264,6 +264,13 @@ final class Documents {
                 $baseline = $type === 'contract' && !$serviceDoc && !$guarantee && !$expiry?Evidence::signature($p, $id):null;
                 $filename = mb_substr(basename($f['name']), 0, 250);
                 $sha=hash_file('sha256',$f['tmp_name']);
+                if ($kind==='lawyer-file' && $type==='document') {
+                    $previous=Evidence::findLatest($p,$type,$id,$kind,$version);
+                    if ($previous && $previous['filename']===$filename && hash_equals($previous['sha256'],$sha)) {
+                        Evidence::integrity($previous);
+                        return;
+                    }
+                }
                 if ($closingAgreement && in_array($sha,array_column(FinalSettlement::files($p,$id),'sha256'),true)) return;
                 if ($oneReturn) {
                     foreach (ReturnAct::files($p,$id,ReturnAct::ONE_FILE) as $old) {
@@ -343,6 +350,7 @@ final class Documents {
             throw $e;
         }
         $state['stage']='redirect';
+        if ($kind==='lawyer-file' && $type==='document') Http::redirect('/rental/addendum-action?id='.$id.'&action=document.legal');
         if ($serviceDoc) Http::redirect('/rental/service?id='.$serviceKey);
         if ($guarantee) Http::redirect(DebtFollowUpCard::route($invoiceId));
         if ($expiry) Http::redirect(ExpiryNoticeCard::route($id,(string)$_POST['notice_end']));
@@ -411,6 +419,10 @@ final class Documents {
         $record = Service::get($p, $entity === 'contract'?'contracts':'rental_documents', $id);
         if ((int)$record['version'] !== $version)throw new RuntimeException('Версия документа изменилась.');
         if (!($record['status'] === 'legal' || ($record['status'] === 'returned' && $record['return_to'] === 'lawyer')))throw new RuntimeException('Работа с документом не назначена юристу.');
+        if ($entity==='document' && ($saved=Evidence::findLatest($p,'document',$id,'lawyer-file',$version))) {
+            Evidence::integrity($saved);
+            return ['id'=>$saved['id'],'path'=>self::directory().'/'.basename($saved['path']),'sha256'=>$saved['sha256']];
+        }
         [$c,$templateType,$template,$values,$security,$phrases] = self::wordData($p,$entity,$record);
         $fid = bin2hex(random_bytes(16));
         $path = self::directory().'/'.$fid.'.docx';
@@ -588,6 +600,10 @@ final class Documents {
             default=>throw new RuntimeException('Неизвестный контекст документа.',403),
         };
         Service::version($record,['version'=>$version]);
+        if ($entity==='document') {
+            $file=self::produce($db,$entity,$id,$version);
+            return WordDerivative::produce($db,$file['id']);
+        }
         $query=$db->prepare("SELECT COUNT(*) FROM rental_files WHERE entity_type=? AND entity_id=? AND kind='lawyer-file'");
         $query->execute([$entity,$id]);
         $file=$query->fetchColumn() ? Evidence::latest($db,$entity,$id,'lawyer-file') : self::produce($db,$entity,$id,$version);
@@ -602,6 +618,9 @@ final class Documents {
         $entity = (string)($_POST['entity_type'] ?? 'contract');
         $format=(string)($_POST['format'] ?? 'docx');
         $file = DB::transaction(fn($p) => self::export($p, $entity, $id, $version,$format));
+        if ($entity==='document' && $format==='docx' && ($_POST['show_review'] ?? '')==='1') {
+            Http::redirect('/rental/addendum-action?id='.$id.'&action=document.legal');
+        }
         Http::redirect('/rental/download?id='
         . $file['id']);
     }
