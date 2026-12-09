@@ -34,6 +34,7 @@ try {
     check($zip->open($temp) === true, 'Workbook must be a readable archive');
     $sheet = simplexml_load_string($zip->getFromName('xl/worksheets/sheet1.xml'));
     $workbook = simplexml_load_string($zip->getFromName('xl/workbook.xml'));
+    $styles = simplexml_load_string($zip->getFromName('xl/styles.xml'));
     check((int) $sheet->pageSetup['paperSize'] === 9 && (string) $sheet->pageSetup['orientation'] === 'landscape',
         'Print format must be landscape A4');
     check((int) $sheet->sheetPr->pageSetUpPr['fitToPage'] === 1
@@ -58,6 +59,11 @@ try {
         'Office subtotal follows the office rows and includes their exact area and monthly rent');
     check((string) $rows[7]->c[0]->is->t === '1.10' && (string) $rows[7]->c[7]->is->t === '—',
         'Preserve the parking identifier and unknown days');
+    $designation = $rows[7]->c[0];
+    $designationStyle = $styles->cellXfs->xf[(int) $designation['s']];
+    check((string) $designation['t']==='inlineStr' && (string) $designationStyle['numFmtId']==='49'
+        && (string) $designationStyle->alignment['horizontal']==='left',
+        'Excel keeps the complete designation as left-aligned text');
     check((string) $rows[8]->c[3]->v === '12.5000' && (string) $rows[8]->c[6]->v === '—',
         'Parking subtotal retains area and leaves unverified rent unknown');
     check((string) $rows[9]->c[3]->v === '67.1000' && (string) $rows[9]->c[6]->v === '225225.00',

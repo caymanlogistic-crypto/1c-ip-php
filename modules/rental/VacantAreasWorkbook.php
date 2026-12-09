@@ -21,8 +21,13 @@ final class VacantAreasWorkbook
         // Older training cards use this explicit prefix and can still be active in the registry.
         $items = array_values(array_filter($items, static fn(array $item): bool =>
             !str_starts_with(mb_strtoupper(ltrim($item['object']['name'])), 'УЧЕБНЫЙ ')));
-        usort($items, static fn(array $a, array $b): int =>
-            ($a['object']['type'] !== 'Офис') <=> ($b['object']['type'] !== 'Офис'));
+        usort($items, static function(array $a, array $b): int {
+            $left = $a['object'];
+            $right = $b['object'];
+            return ($left['type'] !== 'Офис') <=> ($right['type'] !== 'Офис')
+                ?: self::floorOrder($left['floor']) <=> self::floorOrder($right['floor'])
+                ?: strnatcasecmp($left['name'], $right['name']);
+        });
         $groups = [];
         foreach ($items as $item) {
             $groups[self::typeLabel($item['object']['type'])][] = $item;
@@ -152,7 +157,7 @@ final class VacantAreasWorkbook
         }
         $height = max(1, (int) ceil(mb_strlen($name) / 20)) * 13 + 3;
         return '<row r="'.$row.'" ht="'.min($height, 409).'" customHeight="1">'
-            .self::textCell('A'.$row, $name, $style)
+            .self::textCell('A'.$row, $name, $style+5)
             .self::textCell('B'.$row, self::typeLabel($object['type']), $style)
             .self::textCell('C'.$row, (string) ($object['floor'] ?? '—'), $style)
             .self::numberCell('D'.$row, $object['area'], $style+2)
@@ -160,6 +165,11 @@ final class VacantAreasWorkbook
             .self::textCell('F'.$row, $period, $style)
             .self::numberCell('G'.$row, $item['previous_rent'] ?? null, $style+2)
             .self::numberCell('H'.$row, $item['facts']['days'], $style).'</row>';
+    }
+
+    private static function floorOrder(mixed $floor): float
+    {
+        return is_numeric($floor) ? (float) $floor : INF;
     }
 
     private static function typeLabel(string $type): string
@@ -245,7 +255,7 @@ final class VacantAreasWorkbook
     <border><left/><right/><top/><bottom style="hair"><color rgb="FFD7D0C3"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="10">
+  <cellXfs count="12">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
@@ -256,6 +266,8 @@ final class VacantAreasWorkbook
     <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
     <xf numFmtId="164" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
     <xf numFmtId="164" fontId="3" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1" indent="1"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1" indent="1"/></xf>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>
