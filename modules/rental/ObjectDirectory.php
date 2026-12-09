@@ -88,9 +88,24 @@ final class ObjectDirectory
                 }
                 $ids=array_values(array_unique(array_filter(array_column($previousByObject,'contract_id'))));
                 $readable=Access::readableContractIds($ids);
+                $actor=Auth::user();
+                $canReadArchive=empty($actor['grants_configured']) || $actor['role']==='admin'
+                    || PagePolicy::level('rental.contracts-completed',$actor)>=1 || PagePolicy::level('rental.reconciliation',$actor)>=1;
+                $archive=$canReadArchive?VacantAreasHistory::read(DB::pdo()):[];
                 foreach ($visible as &$item) {
-                    $previous=$previousByObject[$item['object']['id']];
-                    $item['previous_rent']=isset($readable[$previous['contract_id']])?$previous['amount']:null;
+                    $id=(int)$item['object']['id'];
+                    $previous=$previousByObject[$id];
+                    if (isset($readable[$previous['contract_id']])) {
+                        $item['previous_rent']=$previous['amount'];
+                        $item['previous_start']=$previous['start_date'];
+                        $item['previous_end']=$previous['end_date'];
+                    } elseif ($canReadArchive && $previous['archive_hash']!==null) {
+                        $item['previous_end']=$previous['end_date'];
+                        if (($archive[$id]['occupant_sha256'] ?? null)===$previous['archive_hash']) {
+                            $item['previous_rent']=$archive[$id]['monthly_rent'];
+                            $item['previous_start']=$archive[$id]['start_date'];
+                        }
+                    }
                 }
                 unset($item);
                 $workbook=VacantAreasWorkbook::build($visible,$read->today);

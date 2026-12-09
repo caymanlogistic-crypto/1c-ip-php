@@ -10,7 +10,7 @@ use ZipArchive;
 final class VacantAreasWorkbook
 {
     private const SHEET = 'Свободные площади';
-    private const FIRST_DATA_ROW = 9;
+    private const FIRST_DATA_ROW = 6;
     private const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
     private const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
     private const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -23,7 +23,11 @@ final class VacantAreasWorkbook
             !str_starts_with(mb_strtoupper(ltrim($item['object']['name'])), 'УЧЕБНЫЙ ')));
         usort($items, static fn(array $a, array $b): int =>
             ($a['object']['type'] !== 'Офис') <=> ($b['object']['type'] !== 'Офис'));
-        $lastRow = self::FIRST_DATA_ROW + max(0, count($items) - 1);
+        $groups = [];
+        foreach ($items as $item) {
+            $groups[self::typeLabel($item['object']['type'])][] = $item;
+        }
+        $lastRow = self::FIRST_DATA_ROW + count($items) + count($groups);
         $parts = [
             '[Content_Types].xml' => self::XML
                 .'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -37,14 +41,14 @@ final class VacantAreasWorkbook
                 .'<Relationship Id="rId1" Type="'.self::REL.'/officeDocument" Target="xl/workbook.xml"/></Relationships>',
             'xl/workbook.xml' => self::XML.'<workbook xmlns="'.self::MAIN.'" xmlns:r="'.self::REL.'">'
                 .'<sheets><sheet name="'.self::SHEET.'" sheetId="1" r:id="rId1"/></sheets><definedNames>'
-                .'<definedName name="_xlnm.Print_Area" localSheetId="0">\''.self::SHEET.'\'!$A$1:$G$'.$lastRow.'</definedName>'
-                .'<definedName name="_xlnm.Print_Titles" localSheetId="0">\''.self::SHEET.'\'!$1:$8</definedName>'
+                .'<definedName name="_xlnm.Print_Area" localSheetId="0">\''.self::SHEET.'\'!$A$1:$H$'.$lastRow.'</definedName>'
+                .'<definedName name="_xlnm.Print_Titles" localSheetId="0">\''.self::SHEET.'\'!$1:$5</definedName>'
                 .'</definedNames></workbook>',
             'xl/_rels/workbook.xml.rels' => self::XML.'<Relationships xmlns="'.self::PACKAGE.'">'
                 .'<Relationship Id="rId1" Type="'.self::REL.'/worksheet" Target="worksheets/sheet1.xml"/>'
                 .'<Relationship Id="rId2" Type="'.self::REL.'/styles" Target="styles.xml"/></Relationships>',
             'xl/styles.xml' => self::styles(),
-            'xl/worksheets/sheet1.xml' => self::worksheet($items, $today, $lastRow),
+            'xl/worksheets/sheet1.xml' => self::worksheet($groups, $today, $lastRow),
         ];
 
         $tempPath = tempnam(sys_get_temp_dir(), 'vacant-areas-');
@@ -71,70 +75,90 @@ final class VacantAreasWorkbook
         }
     }
 
-    private static function worksheet(array $items, string $today, int $lastRow): string
+    private static function worksheet(array $groups, string $today, int $lastRow): string
     {
         $xml = self::XML.'<worksheet xmlns="'.self::MAIN.'">'
-            .'<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:G'.$lastRow.'"/>'
+            .'<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:H'.$lastRow.'"/>'
             .'<sheetViews><sheetView workbookViewId="0" showGridLines="0">'
-            .'<pane ySplit="8" topLeftCell="A9" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+            .'<pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
             .'<sheetFormatPr defaultRowHeight="16"/><cols>';
-        foreach ([17, 18, 8, 15, 33, 25, 16] as $index => $width) {
+        foreach ([17, 17, 7, 14, 29, 23, 24, 15] as $index => $width) {
             $column = $index + 1;
             $xml .= '<col min="'.$column.'" max="'.$column.'" width="'.$width.'" customWidth="1"/>';
         }
         $xml .= '</cols><sheetData>'
             .'<row r="1" ht="26" customHeight="1">'.self::textCell('A1', self::SHEET, 1).'</row>'
-            .'<row r="2" ht="17" customHeight="1">'.self::textCell('A2', 'ИП Яковлев А. А.  ·  На '.(new DateTimeImmutable($today))->format('d.m.Y'), 2).'</row>'
-            .'<row r="3" ht="20" customHeight="1">'.self::textCell('A3', 'Итого по типам', 4)
-            .self::textCell('B3', 'Объектов', 4).self::textCell('C3', '', 4)
-            .self::textCell('D3', 'Площадь, м²', 4).self::textCell('E3', '', 4)
-            .self::textCell('F3', 'Сумма ставок, ₽/мес.', 4).self::textCell('G3', 'Ставок известно', 4).'</row>'
-            .self::totalsRow($items, 'Офис', 'Офисы', 4, $lastRow)
-            .self::totalsRow($items, 'Машино-место', 'Машино-места', 5, $lastRow)
-            .'<row r="6" ht="17" customHeight="1">'.self::textCell('A6',
-                'Суммы по известным ставкам. Ставки с НДС, если он предусмотрен договором. «—» — нет данных.', 2).'</row>'
-            .'<row r="7" ht="5" customHeight="1"/>'
-            .'<row r="8" ht="21" customHeight="1">';
-        $headers = ['Объект', 'Тип объекта', 'Этаж', 'Площадь, м²', 'Последний арендатор', 'Последняя аренда, ₽/мес.', 'Простой, дней'];
-        foreach (array_combine(range('A', 'G'), $headers) as $column => $value) {
-            $xml .= self::textCell($column.'8', $value, 4);
+            .'<row r="2" ht="18" customHeight="1">'.self::textCell('A2', 'ИП Яковлев А. А.  ·  На '.self::date($today), 2).'</row>'
+            .'<row r="3" ht="17" customHeight="1">'.self::textCell('A3',
+                'Итоги по известным ставкам. Ставки с НДС, если он предусмотрен договором. «—» — нет данных.', 2).'</row>'
+            .'<row r="4" ht="5" customHeight="1"/>'
+            .'<row r="5" ht="23" customHeight="1">';
+        $headers = ['Объект', 'Тип объекта', 'Этаж', 'Площадь, м²', 'Последний арендатор', 'Период последней аренды', 'Последняя аренда, ₽/мес.', 'Простой, дней'];
+        foreach (array_combine(range('A', 'H'), $headers) as $column => $value) {
+            $xml .= self::textCell($column.'5', $value, 4);
         }
         $xml .= '</row>';
 
-        if ($items === []) {
-            $xml .= '<row r="9">'.self::textCell('A9', 'Свободных объектов по выбранным фильтрам нет.', 2).'</row>';
-        }
-        foreach ($items as $index => $item) {
-            $row = $index + self::FIRST_DATA_ROW;
-            $object = $item['object'];
-            $style = $index % 2 === 0 ? 5 : 6;
-            $numericStyle = $style + 2;
-            $name = (string) $object['name'];
-            $tenant = (string) ($item['facts']['previous'] ?? '—');
-            $height = max(1, (int) ceil(mb_strlen($name) / 15), (int) ceil(mb_strlen($tenant) / 28)) * 13 + 3;
-            $xml .= '<row r="'.$row.'" ht="'.min($height, 409).'" customHeight="1">'
-                .self::textCell('A'.$row, $name, $style)
-                .self::textCell('B'.$row, self::typeLabel($object['type']), $style)
-                .self::textCell('C'.$row, (string) ($object['floor'] ?? '—'), $style)
-                .self::numberCell('D'.$row, $object['area'], $numericStyle)
-                .self::textCell('E'.$row, $tenant, $style)
-                .self::numberCell('F'.$row, $item['previous_rent'] ?? null, $numericStyle)
-                .self::numberCell('G'.$row, $item['facts']['days'], $style).'</row>';
+        $totalMerges = [];
+        if ($groups === []) {
+            $xml .= '<row r="6">'.self::textCell('A6', 'Свободных объектов по выбранным фильтрам нет.', 2).'</row>';
+        } else {
+            $row = self::FIRST_DATA_ROW;
+            $subtotalRows = [];
+            $all = [];
+            foreach ($groups as $type => $items) {
+                $first = $row;
+                foreach ($items as $index => $item) {
+                    $xml .= self::itemRow($item, $row++, $index % 2 === 0 ? 5 : 6);
+                }
+                $label = match ($type) {
+                    'Офис' => 'Итого офисы',
+                    'Машино-место' => 'Итого машино-места',
+                    default => 'Итого '.$type,
+                };
+                $xml .= self::totalRow($items, $label, $row, 'D'.$first.':D'.($row-1), 'G'.$first.':G'.($row-1));
+                $totalMerges[] = '<mergeCell ref="A'.$row.':C'.$row.'"/>';
+                $subtotalRows[] = $row++;
+                $all = array_merge($all, $items);
+            }
+            $areaCells = implode(',', array_map(static fn(int $at): string => 'D'.$at, $subtotalRows));
+            $amountCells = implode(',', array_map(static fn(int $at): string => 'G'.$at, $subtotalRows));
+            $xml .= self::totalRow($all, 'Всего', $row, $areaCells, $amountCells);
+            $totalMerges[] = '<mergeCell ref="A'.$row.':C'.$row.'"/>';
         }
 
-        $xml .= '</sheetData>';
-        if ($items !== []) {
-            $xml .= '<autoFilter ref="A8:G'.$lastRow.'"/>';
+        $xml .= '</sheetData><mergeCells count="'.($groups === [] ? 4 : 3+count($totalMerges)).'">'
+            .'<mergeCell ref="A1:H1"/><mergeCell ref="A2:H2"/><mergeCell ref="A3:H3"/>';
+        if ($groups === []) {
+            $xml .= '<mergeCell ref="A6:H6"/>';
         }
-        $xml .= '<mergeCells count="'.($items === [] ? 4 : 3).'">'
-            .'<mergeCell ref="A1:G1"/><mergeCell ref="A2:G2"/><mergeCell ref="A6:G6"/>';
-        if ($items === []) {
-            $xml .= '<mergeCell ref="A9:G9"/>';
-        }
-        return $xml.'</mergeCells><printOptions horizontalCentered="1"/>'
+        return $xml.implode('', $totalMerges).'</mergeCells><printOptions horizontalCentered="1"/>'
             .'<pageMargins left="0.35" right="0.35" top="0.36" bottom="0.43" header="0.18" footer="0.2"/>'
             .'<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
             .'<headerFooter><oddFooter>&amp;RСтраница &amp;P из &amp;N</oddFooter></headerFooter></worksheet>';
+    }
+
+    private static function itemRow(array $item, int $row, int $style): string
+    {
+        $object = $item['object'];
+        $name = (string) $object['name'];
+        $tenant = (string) ($item['facts']['previous'] ?? '—');
+        $period = '—';
+        if (!empty($item['previous_end'])) {
+            $period = !empty($item['previous_start'])
+                ? self::date($item['previous_start']).'–'.self::date($item['previous_end'])
+                : 'до '.self::date($item['previous_end']);
+        }
+        $height = max(1, (int) ceil(mb_strlen($name) / 15), (int) ceil(mb_strlen($tenant) / 25)) * 13 + 3;
+        return '<row r="'.$row.'" ht="'.min($height, 409).'" customHeight="1">'
+            .self::textCell('A'.$row, $name, $style)
+            .self::textCell('B'.$row, self::typeLabel($object['type']), $style)
+            .self::textCell('C'.$row, (string) ($object['floor'] ?? '—'), $style)
+            .self::numberCell('D'.$row, $object['area'], $style+2)
+            .self::textCell('E'.$row, $tenant, $style)
+            .self::textCell('F'.$row, $period, $style)
+            .self::numberCell('G'.$row, $item['previous_rent'] ?? null, $style+2)
+            .self::numberCell('H'.$row, $item['facts']['days'], $style).'</row>';
     }
 
     private static function typeLabel(string $type): string
@@ -142,15 +166,16 @@ final class VacantAreasWorkbook
         return $type === 'Машиноместо' ? 'Машино-место' : $type;
     }
 
-    private static function totalsRow(array $items, string $type, string $label, int $row, int $lastRow): string
+    private static function date(string $value): string
     {
-        $count = $priced = $withArea = 0;
+        return (new DateTimeImmutable($value))->format('d.m.Y');
+    }
+
+    private static function totalRow(array $items, string $label, int $row, string $areaCells, string $amountCells): string
+    {
+        $priced = $withArea = 0;
         $amount = $area = '0';
         foreach ($items as $item) {
-            if (self::typeLabel($item['object']['type']) !== $type) {
-                continue;
-            }
-            $count++;
             if ($item['object']['area'] !== null) {
                 $withArea++;
                 $area = bcadd($area, $item['object']['area'], 4);
@@ -160,20 +185,15 @@ final class VacantAreasWorkbook
                 $amount = bcadd($amount, $item['previous_rent'], 2);
             }
         }
-
-        $typeRange = '$B$'.self::FIRST_DATA_ROW.':$B$'.$lastRow;
-        $areaRange = '$D$'.self::FIRST_DATA_ROW.':$D$'.$lastRow;
-        $amountRange = '$F$'.self::FIRST_DATA_ROW.':$F$'.$lastRow;
-        $group = $typeRange.',"'.$type.'"';
-        $knownArea = 'COUNTIFS('.$group.','.$areaRange.',">=0")';
-        $knownAmount = 'COUNTIFS('.$group.','.$amountRange.',">=0")';
-        return '<row r="'.$row.'" ht="17" customHeight="1">'.self::textCell('A'.$row, $label, 3)
-            .self::formulaCell('B'.$row, 'COUNTIF('.$group.')', $count, 9)
+        $count = count($items);
+        return '<row r="'.$row.'" ht="22" customHeight="1">'.self::textCell('A'.$row, $label.' · '.$count.' шт.', 3)
+            .self::textCell('B'.$row, '', 3)
             .self::textCell('C'.$row, '', 3)
-            .self::formulaCell('D'.$row, 'IF('.$knownArea.'=0,"—",SUMIF('.$group.','.$areaRange.'))', $withArea ? $area : null, 10)
-            .self::textCell('E'.$row, '', 3)
-            .self::formulaCell('F'.$row, 'IF(G'.$row.'=0,"—",SUMIF('.$group.','.$amountRange.'))', $priced ? $amount : null, 10)
-            .self::formulaCell('G'.$row, $knownAmount, $priced, 9).'</row>';
+            .self::formulaCell('D'.$row, 'IF(COUNT('.$areaCells.')=0,"—",SUM('.$areaCells.'))', $withArea ? $area : null, 9)
+            .self::textCell('E'.$row, 'Ставок: '.$priced.' из '.$count, 3)
+            .self::textCell('F'.$row, '', 3)
+            .self::formulaCell('G'.$row, 'IF(COUNT('.$amountCells.')=0,"—",SUM('.$amountCells.'))', $priced ? $amount : null, 9)
+            .self::textCell('H'.$row, '', 3).'</row>';
     }
 
     private static function formulaCell(string $ref, string $formula, int|string|null $cached, int $style): string
@@ -224,7 +244,7 @@ final class VacantAreasWorkbook
     <border><left/><right/><top/><bottom style="hair"><color rgb="FFD7D0C3"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="11">
+  <cellXfs count="10">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
@@ -234,7 +254,6 @@ final class VacantAreasWorkbook
     <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1" indent="1"/></xf>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
     <xf numFmtId="164" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
     <xf numFmtId="164" fontId="3" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>

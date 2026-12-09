@@ -52,7 +52,7 @@ final class ObjectReadModel
         $end="LEAST(t.end_date,COALESCE(t.superseded_on,t.end_date))";
         $start="COALESCE(t.effective_date,t.start_date,c.start_date)";
         $scope=$id===null?'':' AND t.object_id=?';
-        return Controller::query("SELECT t.object_id,p.name,$end end_date,t.amount,c.id contract_id "
+        return Controller::query("SELECT t.object_id,p.name,$end end_date,COALESCE(t.start_date,c.start_date) start_date,t.amount,c.id contract_id "
             .'FROM contract_terms t JOIN contracts c ON c.id=t.contract_id JOIN parties p ON p.id=c.party_id '
             .'LEFT JOIN contract_objects co ON co.contract_id=c.id AND co.object_id=t.object_id '
             .'WHERE '.ContractOccupancy::contractPredicate('co','t')

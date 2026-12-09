@@ -141,15 +141,17 @@ final class ObjectFacts
         return self::previousRental($current,$historical,$today)['tenant'];
     }
 
-    /** @return array{tenant:?string, amount:?string, contract_id:?int} */
+    /** @return array{tenant:?string, amount:?string, contract_id:?int, start_date:?string, end_date:?string, archive_hash:?string} */
     public static function previousRental(?array $current,?array $historical,string $today): array
     {
         if (isset($historical['tenant']) && ($historical['as_of'] ?? '9999-12-31')<=$today
             && (!$current || !empty($historical['end_date']) && $historical['end_date']>$current['end_date'])) {
-            return ['tenant'=>$historical['tenant'],'amount'=>null,'contract_id'=>null];
+            return ['tenant'=>$historical['tenant'],'amount'=>null,'contract_id'=>null,
+                'start_date'=>null,'end_date'=>$historical['end_date'] ?? null,'archive_hash'=>ZeroPoint::digest($historical)];
         }
         return ['tenant'=>$current['name'] ?? null,'amount'=>$current['amount'] ?? null,
-            'contract_id'=>isset($current['contract_id'])?(int)$current['contract_id']:null];
+            'contract_id'=>isset($current['contract_id'])?(int)$current['contract_id']:null,
+            'start_date'=>$current['start_date'] ?? null,'end_date'=>$current['end_date'] ?? null,'archive_hash'=>null];
     }
 
     public static function days(int $days): string
