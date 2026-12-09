@@ -16,6 +16,8 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         'recipient_title'=>'Директору','contract_number'=>'142','contract_date'=>'2026-01-01','old_end'=>'2026-12-31',
         'new_start'=>'2027-01-01','new_end'=>'2027-11-30','response_due'=>'2026-12-20','vat'=>'5',
         'price_basis'=>'Согласование с Яковлевым соблюдено','new_amount'=>'10500.00','security_amount'=>'10500.00',
+        'renewal_basis'=>'Согласованнее с Яковлевым А.А. соблюдено','notice_basis'=>'',
+        'utilities_terms'=>'оплачивается отдельным счетом после окончания отчетного периода','index_terms'=>'не более 10% в год',
     ];
     foreach (['D26','D27'] as $mode) {
         $path=$out.'/notice-'.strtolower($mode).'.docx';
@@ -23,7 +25,9 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
         ok(str_contains($text,'преимущественным правом') && str_contains($text,'20.12.2026')
             && str_contains($text,'ООО «Проверка уведомления»') && !str_contains($text,'2BM-')
-            && !str_contains($text,'Согласование с Яковлевым') && !str_contains($text,'{{'),
+            && str_contains($text,'Пунктом 5.2.20.') && str_contains($text,'не чаще одного раза в год')
+            && str_contains($text,'5 (пяти) банковских дней') && !str_contains($text,'соблюдено')
+            && str_contains($text,'ОГРНИП') && !str_contains($text,'{{'),
             'The complete expiry form uses printable recipient and agreed dates');
         ok(str_contains($text,$mode==='D26'?'остаются без изменения':'НДС по ставке 5% в размере 500,00'),
             'Both expiry forms use their own terms');

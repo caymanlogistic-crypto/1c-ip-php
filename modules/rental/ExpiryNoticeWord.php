@@ -20,8 +20,9 @@ final class ExpiryNoticeWord
         if (!is_file($path) || !hash_equals($sha,hash_file('sha256',$path))) {
             throw new RuntimeException('Исходник уведомления изменился.',409);
         }
-        $vat=$offer['vat'] ?? $db->query('SELECT vat FROM organization WHERE id=1')->fetchColumn();
-        $vat=$vat!==false && $vat!==null ? rtrim(rtrim(bcadd((string)$vat,'0',4),'0'),'.') : '';
+        $sender=$db->query('SELECT vat,ogrnip FROM organization WHERE id=1')->fetch() ?: [];
+        $vat=$offer['vat'] ?? $sender['vat'] ?? null;
+        $vat=$vat===null?'':rtrim(rtrim(bcadd((string)$vat,'0',4),'0'),'.');
         $reference=match ($vat) {
             '5','7'=>'п. 8 ст. 164 НК',
             '22'=>'п. 3 ст. 164 НК',
@@ -29,6 +30,9 @@ final class ExpiryNoticeWord
         };
         $values=array_intersect_key($offer,array_flip(DocxTemplate::fields($path)));
         $values['landlord']=preg_replace('/^ИП\s+/u','Индивидуальный предприниматель ',$offer['landlord']);
+        $ids=trim($offer['landlord_ids'] ?? '');
+        if (!empty($sender['ogrnip']) && !str_contains($ids,'ОГРНИП')) $ids=trim('ОГРНИП '.$sender['ogrnip'].' '.$ids);
+        $values['landlord_ids']=$ids;
         $values['party']=$offer['party_document_name'] ?? $offer['party'];
         // The channel recipient is retained for delivery, but the letter uses the party and its confirmed signer.
         $values['recipient_name']=$offer['recipient_name'] ?? '';
@@ -36,13 +40,14 @@ final class ExpiryNoticeWord
             $values[$field]=Documents::dateText($offer[$field]);
         }
         $vatClause=$reference==='' ? '' : ' (в т. ч. НДС '.$vat.' % ('.$reference.'))';
-        $defaults=[
-            'recipient_title'=>'Руководителю',
+        // The approved letter prints these clauses in full. Saved review notes stay in the notice record.
+        $values=array_replace($values,[
             'renewal_basis'=>'В соответствии с п. 2.3 указанного Договора, Арендатор обладает преимущественным правом на заключение договора аренды на новый срок на условиях, соответствующих сложившейся рыночной ситуации.',
             'notice_basis'=>'Пунктом 5.2.20. Договора установлено, что за месяц до истечения срока действия Договора Арендатор обязан письменно уведомить Арендодателя о желании заключить Договор на новый срок, в случае наличия такого желания.',
             'utilities_terms'=>'Порядок оплаты коммунальных и эксплуатационных услуг: пропорционально занимаемой площади Помещения, оплата коммунальных платежей в размере, указанном в Счете Арендодателя'.$vatClause.', в срок, не позднее 5 (пяти) банковских дней с момента их получения.',
             'index_terms'=>'Индексация арендной платы не чаще одного раза в год, и не более чем на 10 (десять) %, установленной за предыдущий период.',
-        ];
+        ]);
+        $defaults=['recipient_title'=>'Руководителю'];
         if ($offer['template']==='D26') {
             $values['unchanged_terms']='Размер постоянной арендной платы и обеспечительного платежа остаются без изменения.';
         } else {
