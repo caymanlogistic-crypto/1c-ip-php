@@ -34,6 +34,7 @@ try {
     check($zip->open($temp) === true, 'Workbook must be a readable archive');
     $sheet = simplexml_load_string($zip->getFromName('xl/worksheets/sheet1.xml'));
     $workbook = simplexml_load_string($zip->getFromName('xl/workbook.xml'));
+    $styles = simplexml_load_string($zip->getFromName('xl/styles.xml'));
     check((int) $sheet->pageSetup['paperSize'] === 9 && (string) $sheet->pageSetup['orientation'] === 'landscape',
         'Print format must be landscape A4');
     check((int) $sheet->sheetPr->pageSetUpPr['fitToPage'] === 1
@@ -42,8 +43,15 @@ try {
     check((string) $workbook->definedNames->definedName[0] === "'Свободные площади'!\$A\$1:\$H\$10"
         && (string) $workbook->definedNames->definedName[1] === "'Свободные площади'!\$1:\$5",
         'Print range includes the data and the heading repeats');
+    $hiddenColumns = [];
+    foreach ($sheet->cols->col as $column) {
+        if ((string) $column['hidden'] === '1') $hiddenColumns[] = (int) $column['min'];
+    }
+    check($hiddenColumns === [5, 6], 'Hide only the tenant and lease period columns');
     $rows = $sheet->sheetData->row;
     check(count($rows) === 10, 'Two objects, two subtotals and one grand total');
+    check((string) $rows[4]->c[7]->is->t === 'Простой, дней'
+        && (string) $rows[6]->c[7]->is->t === '', 'Keep idle days visible without rate-coverage labels');
     check((string) $rows[5]->c[0]->is->t === '26Н/26' && (string) $rows[5]->c[4]->is->t === $current['name']
         && (string) $rows[5]->c[5]->is->t === '01.08.2026–09.10.2026',
         'Office comes first with its exact designation, tenant and period');
@@ -51,6 +59,11 @@ try {
         'Office subtotal follows the office rows and includes their exact area and monthly rent');
     check((string) $rows[7]->c[0]->is->t === '1.10' && (string) $rows[7]->c[7]->is->t === '—',
         'Preserve the parking identifier and unknown days');
+    $designation = $rows[7]->c[0];
+    $designationStyle = $styles->cellXfs->xf[(int) $designation['s']];
+    check((string) $designation['t']==='inlineStr' && (string) $designationStyle['numFmtId']==='49'
+        && (string) $designationStyle->alignment['horizontal']==='left',
+        'Excel keeps the complete designation as left-aligned text');
     check((string) $rows[8]->c[3]->v === '12.5000' && (string) $rows[8]->c[6]->v === '—',
         'Parking subtotal retains area and leaves unverified rent unknown');
     check((string) $rows[9]->c[3]->v === '67.1000' && (string) $rows[9]->c[6]->v === '225225.00',
