@@ -294,6 +294,7 @@ final class AddendumController {
             'В месяц с НДС'
         ], $rows)
         . ($manual?'':'<span class="registry-ui-modal-help">ДС содержит полный новый состав условий. Обеспечение и первый арендный счёт выставляются только по добавленным помещениям и уходят вместе с ДС.</span>')
+        . self::reviewFileLink(self::reviewFile($d))
         . AddendumReviewWord::presentation($d)
         . '<div class="demo-row">'
         . RentalUI::button(self::canPreviewDraft($d) ? 'Посмотреть проект' : 'Файлы допсоглашения', '/rental/addendum-preview?id='
@@ -405,6 +406,8 @@ final class AddendumController {
             ]
         ]);
         $extra = '';
+        $legalReview=$action==='document.legal';
+        $reviewFile=$legalReview || $action==='document.packet'?self::reviewFile($d):null;
         if ($action==='document.cancel')$fields.=Controller::input('reason','Причина','','text',true);
         if ($action === 'document.handed')$fields.='<label class="registry-ui-checkbox">'
         . '<input type="checkbox" name="confirmed" value="1" required>'
@@ -427,9 +430,16 @@ final class AddendumController {
         . '" value="1" required><span>'
         . $label
         . '</span></label>';
-        if ($action === 'document.legal')$extra = AddendumReviewWord::presentation($d)
-        . AuxController::uploadForm($d, 'lawyer-file', 'Актуальный Word или PDF', 'document')
-        . self::generateForm($d);
+        if ($legalReview) {
+            $fields.='<input type="hidden" name="approval_file_id" value="'.View::e($reviewFile['id'] ?? '').'">';
+            $extra=AddendumReviewWord::presentation($d)
+                .($reviewFile?self::reviewFileLink($reviewFile):RentalUI::alert('Редакция для согласования ещё не сохранена',
+                    'Выберите исправленный Word или сформируйте его из условий ДС.'))
+                .AuxController::uploadForm($d,'lawyer-file','Выбрать исправленный Word или PDF','document')
+                .self::generateForm($d,$reviewFile!==null);
+        } elseif ($action==='document.packet') {
+            $extra=self::reviewFileLink($reviewFile);
+        }
         $fid = 'rental-ds-action';
         $body = '<form id="'
         . $fid
@@ -450,9 +460,32 @@ final class AddendumController {
         return RentalUI::modal('Проверка допсоглашения №'
         . $d['number'], $body, '<button class="btn btn-primary" type="submit" form="'
         . $fid
-        . '">Подтвердить</button>', 'approvals');
+        . '"'.($legalReview && $reviewFile===null?' disabled':'').'>Подтвердить</button>', 'approvals');
     }
-    private static function generateForm(array $d):string {
+
+    private static function isLawyerReview(array $document): bool
+    {
+        return $document['status']==='legal' || ($document['status']==='returned' && $document['return_to']==='lawyer');
+    }
+
+    private static function reviewFile(array $document): ?array
+    {
+        $db=DB::pdo();
+        $id=(int)$document['id'];
+        return self::isLawyerReview($document)
+            ? Evidence::findLatest($db,'document',$id,'lawyer-file',(int)$document['version'])
+            : Evidence::addendumApprovalFile($db,$id);
+    }
+
+    private static function reviewFileLink(?array $file): string
+    {
+        if ($file===null) return '';
+        return '<div class="registry-ui-modal-text"><strong>Редакция для согласования</strong> · '
+            .'<a href="/rental/download?id='.View::e($file['id']).'" download>'.View::e($file['filename'])
+            .'</a></div>';
+    }
+
+    private static function generateForm(array $d,bool $hasReviewFile):string {
         return '<form method="post" action="/rental/generate"><input type="hidden" name="_csrf" value="'
         . View::e(Http::csrf())
         . '"><input type="hidden" name="entity_type" value="document"><input type="hidden" name="id" value="'
@@ -460,9 +493,10 @@ final class AddendumController {
         . '"><input type="hidden" name="version" value="'
         . $d['version']
         . '">'
+        . '<input type="hidden" name="show_review" value="1">'
         . self::wordProject($d,'Скачать новый проект Word')
-        . '<button class="btn btn-secondary" name="format" value="docx">Сохранить Word для согласования</button>'
-        . '<button class="btn btn-secondary" name="format" value="pdf">Сформировать PDF</button>'
+        . (!$hasReviewFile?'<button class="btn btn-secondary" type="submit" name="format" value="docx">Сформировать Word для согласования</button>':'')
+        . '<button class="btn btn-secondary" type="submit" name="format" value="pdf">Сформировать PDF</button>'
         . '</form>';
     }
     private static function wordProject(array $document,string $label): string
@@ -510,7 +544,7 @@ final class AddendumController {
             ORDER BY upload_order DESC,created_at DESC,id DESC",[$d['id']]);
         $rows=[];
         $history=[];
-        $currentWord=null;
+        $currentWord=self::reviewFile($d);
         foreach ($files as $file) {
             $row=[
                 Controller::link('/rental/download?id='.$file['id'],$file['filename']),
@@ -519,12 +553,11 @@ final class AddendumController {
                 View::e($file['sha256']),
             ];
             if ($file['kind']==='lawyer-file') {
-                if ($currentWord!==null) {
+                if ($file['id']!==($currentWord['id'] ?? null)) {
                     $history[]=$row;
                     continue;
                 }
-                $currentWord=$file['id'];
-                $row[0].=' <span class="registry-ui-secondary">Актуальная редакция</span>';
+                $row[0].=' <span class="registry-ui-secondary">Редакция для согласования</span>';
             }
             $rows[]=$row;
         }
@@ -547,6 +580,8 @@ final class AddendumController {
                 Documents::dateText($d['effective_date'])
             ]
         ])
+        . ($currentWord===null && self::isLawyerReview($d)?RentalUI::alert('Редакция для согласования ещё не сохранена',
+            'Загрузить исправленный файл можно в окне проверки ДС.'):'')
         . Controller::table(['Файл','Версия','Добавлен','SHA-256'],$rows);
         if ($history) {
             $body.='<details class="registry-ui-form-disclosure">'
@@ -555,8 +590,8 @@ final class AddendumController {
                 .'</div></details>';
         }
         if (in_array(Auth::user()['role'],['admin','lawyer'],true)
-            && ($d['status']==='legal' || ($d['status']==='returned' && $d['return_to']==='lawyer'))) {
-            $body.=self::generateForm($d);
+            && self::isLawyerReview($d)) {
+            $body.=self::generateForm($d,$currentWord!==null);
         } elseif (Documents::canPreviewAddendum($d)) {
             $body.='<div class="demo-row">'.self::wordProject($d,'Скачать новый проект Word').'</div>';
         }

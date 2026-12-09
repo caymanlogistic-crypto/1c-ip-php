@@ -143,6 +143,17 @@ final class Evidence {
     }
     public static function latest(PDO $db, string $type, int $id, string $kind, ?int $version = null): array
     {
+        $file = self::findLatest($db,$type,$id,$kind,$version);
+        if ($file === null) {
+            if ($kind === ReturnAct::KIND) throw new RuntimeException('Сначала загрузите подписанный акт возврата.', 404);
+            throw new RuntimeException('Нужен проверенный актуальный файл: '.$kind);
+        }
+        self::integrity($file);
+        return $file;
+    }
+
+    public static function findLatest(PDO $db,string $type,int $id,string $kind,?int $version=null): ?array
+    {
         $query = $db->prepare(
             'SELECT * FROM rental_files WHERE entity_type=? AND entity_id=? AND kind=?'
             .($version !== null ? ' AND version=?' : '').' ORDER BY upload_order DESC'
@@ -153,17 +164,23 @@ final class Evidence {
         }
         $query->execute($parameters);
         $files = $query->fetchAll(PDO::FETCH_ASSOC);
-        if (!$files) {
-            if ($kind === ReturnAct::KIND) throw new RuntimeException('Сначала загрузите подписанный акт возврата.', 404);
-            throw new RuntimeException('Нужен проверенный актуальный файл: '.$kind);
-        }
+        if (!$files) return null;
         if (count($files) > 1 && array_filter($files, fn(array $file) => $file['upload_order'] === null)) {
             if ($kind === ReturnAct::KIND) throw new RuntimeException('Не подтверждён порядок сохранённых актов возврата.', 409);
             throw new RuntimeException('Не подтверждён логический порядок исторических файлов.');
         }
-        self::integrity($files[0]);
         return $files[0];
     }
+
+    public static function addendumApprovalFile(PDO $db,int $id): ?array
+    {
+        $query=$db->prepare("SELECT f.* FROM rental_approvals a JOIN rental_files f ON f.id=a.file_id
+            WHERE a.entity_type='document' AND a.entity_id=? AND a.role='lawyer'
+            AND f.entity_type=a.entity_type AND f.entity_id=a.entity_id AND f.kind='lawyer-file'");
+        $query->execute([$id]);
+        return $query->fetch() ?: null;
+    }
+
     public static function activation(PDO $p, int $id):bool {
         $c = Service::get($p, 'contracts', $id);
         if (!in_array($c['status'], [
