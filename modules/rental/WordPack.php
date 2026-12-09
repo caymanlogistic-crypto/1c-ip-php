@@ -94,7 +94,7 @@ final class WordPack
             $officeTerms=array_filter($data['terms'],static fn(array $term): bool => !in_array($term['type'],TemplateAssets::PARKING_TYPES,true));
             $plans=WordAppendixPlan::load($db,$officeTerms,$missingPlans);
             if ($missingPlans && !$forForm) {
-                $appendix=$kind==='apartment-person'?3:1;
+                $appendix=WordAppendixPlan::number($kind);
                 throw new RuntimeException('Добавьте план в карточку объекта «'.reset($missingPlans).'» для приложения № '.$appendix.'.',422);
             }
         }
@@ -343,7 +343,7 @@ final class WordPack
                 throw new RuntimeException('Не удалось сохранить поэтажный план объекта «'.$officePlan['name'].'».');
             }
             if ($extension==='pdf') Documents::validateFile($path,$extension);
-            $appendix=isset($plan['sources']['apartment-person'])?3:1;
+            $appendix=WordAppendixPlan::number(array_key_first($plan['sources']));
             $filename=mb_substr('Приложение № '.$appendix.' · поэтажный план '.$officePlan['name'].' к договору №'.$plan['contract']['number'],0,220).'.'.$extension;
             $files[]=['id'=>$id,'sha256'=>$officePlan['sha256'],'filename'=>$filename,'kind'=>'office-plan','mime'=>$officePlan['mime']];
         }

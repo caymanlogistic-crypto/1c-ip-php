@@ -39,6 +39,14 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         && str_contains(wordText($db,$pack['files'][0]),'для личного временного размещения')
         && str_contains(wordText($db,$pack['files'][1]),'в Приложении № 3'),
         'Apartment contract and handover refer to the correct plan');
+    $longPdf=Documents::renderPdf(str_repeat('<p style="page-break-after:always">План</p>',33).'<p>Последняя страница</p>');
+    $fallback=APP_ROOT.'/.local/generated/apartment-plan-fallback.docx';
+    $fallbackPlan=['bytes'=>$longPdf,'sha256'=>hash('sha256',$longPdf),'mime'=>'application/pdf'];
+    OriginalDocuments::buildSource($plan['sources']['apartment-person'],$plan['values'],$fallback,[$fallbackPlan],
+        $plan['securityWording']['phrases']);
+    $fallbackText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($fallback),'text'));
+    ok(str_contains($fallbackText,'План в PDF входит в пакет отдельным файлом приложения № 3.'),
+        'A PDF that cannot be embedded still points to the apartment plan appendix');
     foreach ($pack['files'] as $generated) {
         if (!isset($created[$generated['id']]) || $generated['kind']==='office-plan') continue;
         copy($created[$generated['id']],$out.'/'.$generated['kind'].'.docx');
