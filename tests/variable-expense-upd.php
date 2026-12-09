@@ -32,6 +32,11 @@ check(count(VariableExpenseUpd::selection($invoices,[],'five'))===5
     'Five distinct counterparties, with a reserved invoice continued through its original job.');
 check(!VariableExpenseUpd::selection($invoices,[],'one',4)
     && array_column(VariableExpenseUpd::selection($invoices,[],'one',3),'number')===['164'],'Single selection uses the same exclusions.');
+$firstKey=$invoices[0]['key'];
+check(array_column(VariableExpenseUpd::selection($invoices,[$firstKey=>['state'=>'rolled_back']],'one',1),'number')===['140'],
+    'A successfully rolled back UPD can be released again against the original payment invoice.');
+check(!VariableExpenseUpd::resumeTargets($invoices,[$firstKey=>['state'=>'failed','rollback'=>true]]),
+    'A failed rollback must not continue as a release.');
 check(VariableExpenseUpd::closingDate(['166Н/16'=>range(1,4)])==='2026-11-04'
     && VariableExpenseUpd::closingDate(['166Н/16'=>range(5,30)])==='2026-11-30'
     && VariableExpenseUpd::closingDate(['room A'=>range(1,11),'room B'=>range(5,10)])==='2026-11-11',
@@ -42,11 +47,13 @@ try {
     $db->prepare('INSERT INTO users(username,name,password_hash,role) VALUES(?,?,?,?)')
         ->execute(['test-upd-manager','Менеджер','unused','manager']);
     $_SESSION=['user_id'=>(int)$db->lastInsertId(),'auth_version'=>1];
-    try {
-        Service::command(VariableExpenseUpd::START,['month'=>'2026-11','mode'=>'mass','command_key'=>bin2hex(random_bytes(16))]);
-        throw new RuntimeException('Managers cannot reserve this queue.');
-    } catch (RuntimeException $error) {
-        check($error->getCode()===403,'Only finance roles can reserve the queue.');
+    foreach ([VariableExpenseUpd::START,VariableExpenseUpd::ROLLBACK] as $action) {
+        try {
+            Service::command($action,['month'=>'2026-11','mode'=>'mass','command_key'=>bin2hex(random_bytes(16))]);
+            throw new RuntimeException('Managers cannot reserve this queue.');
+        } catch (RuntimeException $error) {
+            check($error->getCode()===403,'Only finance roles can reserve the queue.');
+        }
     }
 
     $partyId=999990;
@@ -119,8 +126,12 @@ try {
             return [200,['value'=>$values,'odata.count'=>count($values)]];
         }
         $writes[]=[$method,$ref];
-        if (($match[3] ?? '')==='Post') {
-            $rows[$ref]['Posted']=true;
+        if (isset($match[3])) {
+            $rows[$ref]['Posted']=$match[3]==='Post';
+            return [204,null];
+        }
+        if ($method==='DELETE') {
+            unset($rows[$ref]);
             return [204,null];
         }
         if ($method==='PATCH') {
@@ -196,14 +207,20 @@ try {
     check(!file_exists($journal),'The mocked exchange requires its own empty draft journal.');
     Config::key();
     $postedDrafts=0;
+    $recycledDrafts=0;
     $message=null;
     $diadoc=YakovlevDiadocApi::local(journal:$journal,
         profile:['client_id'=>YakovlevDiadocApi::CLIENT,'client_secret'=>'fixture','refresh_token'=>'fixture'],
-        exchange:static function(string $method,string $url,array $headers,?string $body)use(&$message,&$postedDrafts):array {
+        exchange:static function(string $method,string $url,array $headers,?string $body)use(&$message,&$postedDrafts,&$recycledDrafts):array {
             $path=parse_url($url,PHP_URL_PATH);
             if ($path==='/connect/token') return [200,['token_type'=>'Bearer','access_token'=>'fixture']];
             if ($path==='/V3/GetDocuments') return [200,['Documents'=>[]]];
             if ($path==='/V6/GetMessage') return [200,$message];
+            if ($method==='POST' && $path==='/RecycleDraft') {
+                $message['DraftIsRecycled']=true;
+                $recycledDrafts++;
+                return [200,[]];
+            }
             check($method==='POST' && $path==='/V3/PostMessage','Unexpected Diadoc request.');
             $data=json_decode($body,true,flags:JSON_THROW_ON_ERROR);
             $attachment=$data['DocumentAttachments'][0];
@@ -222,10 +239,105 @@ try {
         $receipt=$diadoc->closingDraft($key,$sellerBox,$buyerBox,$xml);
         $again=$diadoc->closingDraft($key,$sellerBox,$buyerBox,$xml);
         check($receipt===$again && $postedDrafts===1,'The same release intent reuses the verified Diadoc draft.');
+        $intent['case']['sale_body']=$legacy['case']['sale_body'];
+        $intent['case']['boxes']=[$sellerBox,$buyerBox];
+        $intent['operation']=$key;
+        $intent['was_saved']=true;
+        $intent['draft']=array_reverse($receipt,true);
+        $rows[$invoice]=$source;
+        $withDiadoc=new YakovlevClosingDocuments($onec,static fn(string $month,Closure $call)=>$call($diadoc));
+        $before=count($writes);
+        $originalMessage=$message;
+        $changedLine=$rows[$sale]['Услуги'][0];
+        $rows[$sale]['Услуги'][0]['Содержание']='Другая услуга';
+        try {
+            $withDiadoc->rollback($intent,static function():void {});
+            throw new RuntimeException('A modified 1C sale must never be rolled back.');
+        } catch (RuntimeException $error) {
+            check($error->getCode()===409 && count($writes)===$before && !$recycledDrafts,'Modified 1C documents remain intact.');
+        }
+        $rows[$sale]['Услуги'][0]=$changedLine;
+        foreach (['changed','sent'] as $edit) {
+            $message=$originalMessage;
+            if ($edit==='changed') $message['Entities'][0]['Content']['Data']=base64_encode('<changed/>');
+            else $message['DraftIsTransformedToMessageIdList']=[Support::uuid()];
+            try {
+                $withDiadoc->rollback($intent,static function():void {});
+                throw new LogicException('A changed or sent UPD must never be rolled back.');
+            } catch (RuntimeException) {
+                check(count($writes)===$before && !$recycledDrafts,'Changed and sent drafts block all 1C writes.');
+            }
+        }
+        $message=$originalMessage;
+        $intent['operation']=Support::uuid();
+        try {
+            $withDiadoc->rollback($intent,static function():void {});
+            throw new LogicException('A previously confirmed draft requires its receipt.');
+        } catch (RuntimeException $error) {
+            check($error->getCode()===409 && count($writes)===$before && !$recycledDrafts,'Missing Diadoc receipt protects 1C.');
+        }
+        $intent['operation']=$key;
+        $withDiadoc->rollback($intent,static function():void {});
+        check($intent['state']==='rolled_back' && $recycledDrafts===1 && !isset($rows[$sale]) && !isset($rows[$upd]) && isset($rows[$invoice])
+            && !in_array($invoice,array_column($writes,1),true),
+            'Rollback deletes only the original draft and linked 1C closing records, including after the legacy advance correction.');
+        $before=count($writes);
+        $withDiadoc->rollback($intent,static function():void {});
+        check(count($writes)===$before && $recycledDrafts===1,'Repeating a completed rollback has no external effect.');
     } finally {
         if (is_file($journal)) unlink($journal);
     }
-    echo "Variable expense UPD: queue scopes, permissions, dates, manual 1C flow, retry, XML and unsigned draft passed.\n";
+
+    $profile=APP_ROOT.'/.local/onec-yakovlev-variable-expenses-2026-11.json';
+    check(!file_exists($profile),'The queue fixture requires an empty expense profile.');
+    file_put_contents($profile,Importer::json(['scope'=>'yakovlev-variable-expense-invoice-draft','month'=>'2026-11',
+        'invoice_header'=>Support::uuid(),'contracts'=>[],'billing'=>[1=>[],2=>[]]]));
+    try {
+        putenv('APP_STAND=ui');
+        $db->prepare('INSERT INTO users(username,name,password_hash,role) VALUES(?,?,?,?)')
+            ->execute(['test-upd-accountant','Бухгалтер','unused','accountant']);
+        $_SESSION=['user_id'=>(int)$db->lastInsertId(),'auth_version'=>1];
+        $secondKey=$invoices[1]['key'];
+        $jobs=[
+            $firstKey=>array_replace($intent,['state'=>'complete','contract_number'=>'140']),
+            $secondKey=>array_replace($intent,['state'=>'complete','contract_number'=>'162','expense_contract'=>2,'operation'=>Support::uuid()]),
+        ];
+        $queue=['key'=>Support::uuid(),'state'=>'finished','targets'=>[$secondKey],'jobs'=>$jobs];
+        $fact=$db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+            ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json)');
+        $fact->execute(['rental_variable_expense_upd','2026-11',Importer::json($queue)]);
+        $input=['month'=>'2026-11','batch'=>$queue['key'],'upd_targets'=>[$firstKey],'command_key'=>Support::uuid()];
+        $command=Service::command(VariableExpenseUpd::ROLLBACK,$input);
+        $queue=VariableExpenseUpd::current($db);
+        check($queue['rollback'] && $queue['targets']===[$firstKey] && $queue['jobs'][$firstKey]['rollback']
+            && empty($queue['jobs'][$secondKey]['rollback']) && $queue['jobs'][$secondKey]['state']==='complete',
+            'The accountant can reserve a selected UPD from an older batch, preserving unselected documents.');
+        check(Service::command(VariableExpenseUpd::ROLLBACK,$input)===$command,'The same command cannot reserve twice.');
+        $queue['state']='finished';
+        $queue['jobs'][$firstKey]['state']='rolled_back';
+        $fact->execute(['rental_variable_expense_upd','2026-11',Importer::json($queue)]);
+        $invoiceJobs=[1=>$invoices[0]+['room_days'=>['room'=>range(1,4)]],2=>$invoices[1]];
+        VariableExpenseUpd::assertCanUndoInvoices($db,$invoiceJobs,[1]);
+        try {
+            VariableExpenseUpd::assertCanUndoInvoices($db,$invoiceJobs,[2]);
+            throw new LogicException('A payment invoice with a live UPD cannot be rolled back.');
+        } catch (RuntimeException $error) {
+            check($error->getCode()===409,'Invoice rollback is blocked while its UPD exists.');
+        }
+        $fact->execute(['rental_variable_expense_issue','2026-11',Importer::json(['state'=>'finished','jobs'=>$invoiceJobs])]);
+        $oldOperation=$queue['jobs'][$firstKey]['operation'];
+        Service::command(VariableExpenseUpd::START,['month'=>'2026-11','batch'=>$queue['key'],'mode'=>'one','party'=>1,
+            'command_key'=>Support::uuid()]);
+        $queue=VariableExpenseUpd::current($db);
+        check($queue['targets']===[$firstKey] && $queue['jobs'][$firstKey]['operation']!==$oldOperation
+            && $queue['jobs'][$firstKey]['state']==='queued'
+            && (bool)$db->query("SELECT 1 FROM rental_facts WHERE namespace='rental_variable_expense_upd_history'")->fetchColumn(),
+            'Reissue starts from the same payment invoice, with new references and the previous rollback retained.');
+    } finally {
+        putenv('APP_STAND');
+        unlink($profile);
+    }
+    echo "Variable expense UPD: release, rollback, access, reissue, XML and draft checks passed.\n";
 } finally {
     unset($_SESSION);
     $db->rollBack();

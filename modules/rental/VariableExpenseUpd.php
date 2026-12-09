@@ -12,7 +12,8 @@ final class VariableExpenseUpd
 {
     public const START='invoice.variable-upd-start';
     public const RESUME='invoice.variable-upd-resume';
-    public const ACTIONS=[self::START,self::RESUME];
+    public const ROLLBACK='invoice.variable-upd-rollback';
+    public const ACTIONS=[self::START,self::RESUME,self::ROLLBACK];
     private const FACT='rental_variable_expense_upd';
     private const INDIVIDUALS=['113','154-Ф'];
 
@@ -37,7 +38,7 @@ final class VariableExpenseUpd
     public static function selection(array $invoices,array $jobs,string $mode,int $party=0): array
     {
         $ready=array_filter($invoices,static fn(array $invoice): bool=>
-            self::eligible($invoice) && !isset($jobs[$invoice['key']]));
+            self::eligible($invoice) && (!isset($jobs[$invoice['key']]) || $jobs[$invoice['key']]['state']==='rolled_back'));
         if ($mode==='mass') return $ready;
         if ($mode==='one') return array_filter($ready,static fn(array $invoice): bool=>(int)$invoice['party']===$party);
         if ($mode!=='five') throw new RuntimeException('Выберите способ выпуска УПД.',422);
@@ -45,12 +46,31 @@ final class VariableExpenseUpd
         return count($parties)===5 ? array_filter($ready,static fn(array $invoice): bool=>in_array($invoice['party'],$parties,true)) : [];
     }
 
+    public static function rollbackOptions(array $batch): array
+    {
+        return array_filter($batch['jobs'] ?? [],static fn(array $job): bool=>
+            isset($job['case']) && $job['state']!=='rolled_back');
+    }
+
+    public static function resumeTargets(array $invoices,array $jobs): array
+    {
+        $targets=[];
+        foreach ($invoices as $invoice) {
+            $key=$invoice['key'] ?? '';
+            $job=$jobs[$key] ?? [];
+            if (self::eligible($invoice) && $job && empty($job['rollback'])
+                && !in_array($job['state'],['complete','rolled_back'],true)) $targets[]=$key;
+        }
+        return $targets;
+    }
+
     public static function assertCanUndoInvoices(PDO $db,array $invoices,array $targets): void
     {
         $jobs=self::current($db)['jobs'] ?? [];
         foreach ($targets as $id) {
-            if (isset($jobs[$invoices[$id]['key'] ?? '']['case'])) {
-                throw new RuntimeException('К счёту уже начали оформлять УПД. Перед откатом сверьте связанный УПД в 1С.',409);
+            $job=$jobs[$invoices[$id]['key'] ?? ''] ?? [];
+            if (isset($job['case']) && $job['state']!=='rolled_back') {
+                throw new RuntimeException('К счёту привязан УПД. Сначала откатите его в окне «Выпуск УПД».',409);
             }
         }
     }
@@ -75,23 +95,35 @@ final class VariableExpenseUpd
         if ($action===self::START) {
             foreach (self::selection($invoices,$jobs,(string)($input['mode'] ?? ''),(int)($input['party'] ?? 0)) as $id=>$invoice) {
                 $key=$invoice['key'];
+                if (isset($jobs[$key])) {
+                    $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)')
+                        ->execute([self::FACT.'_history',$jobs[$key]['operation'],Importer::json($jobs[$key]+['source'=>$key])]);
+                }
                 $jobs[$key]=['state'=>'queued','contract_number'=>$invoice['number'],'expense_contract'=>$id,
                     'date'=>self::closingDate($invoice['room_days'] ?? []),'month'=>VariableExpenses::MONTH,
                     'sale'=>Support::uuid(),'upd'=>Support::uuid(),'operation'=>Support::uuid(),
                     'manual_pdf'=>(string)$invoice['number']==='164'];
                 $targets[]=$key;
             }
-        } else {
-            foreach ($invoices as $invoice) {
-                $key=$invoice['key'];
-                if (self::eligible($invoice) && isset($jobs[$key]) && $jobs[$key]['state']!=='complete') $targets[]=$key;
+        } elseif ($action===self::ROLLBACK) {
+            $options=self::rollbackOptions($batch);
+            $selected=$input['upd_targets'] ?? [];
+            if (!is_array($selected) || !$selected) throw new RuntimeException('Выберите УПД для отката.',422);
+            foreach ($selected as $target) {
+                if (!is_string($target) || !isset($options[$target])) {
+                    throw new RuntimeException('Список УПД изменился. Откройте откат заново.',409);
+                }
+                $jobs[$target]['rollback']=true;
             }
+            $targets=array_values(array_unique($selected));
+        } else {
+            $targets=self::resumeTargets($invoices,$jobs);
         }
         if (!$targets) throw new RuntimeException('Для выбранного режима нет выставленных счетов с доступным выпуском УПД.',409);
         $key=Support::uuid();
         self::write($db,['key'=>$key,'state'=>'starting','requested'=>time(),'actor'=>(int)$actor['id'],
-            'auth_version'=>(int)$actor['auth_version'],'jobs'=>$jobs,'targets'=>$targets]);
-        $message='Выпуск УПД запущен.';
+            'auth_version'=>(int)$actor['auth_version'],'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$action===self::ROLLBACK]);
+        $message=$action===self::ROLLBACK ? 'Откат УПД запущен.' : 'Выпуск УПД запущен.';
         Service::event($db,$actor,$action,$message,metadata:['batch'=>$key,'contracts'=>array_column(
             array_intersect_key($jobs,array_fill_keys($targets,true)),'expense_contract')]);
         return ['batch'=>$key,'message'=>$message];
@@ -148,7 +180,7 @@ final class VariableExpenseUpd
                 $settings=YakovlevSandbox::expenseSettings();
                 if (!$settings || isset($settings['trial_contract'])) throw new RuntimeException('Выпуск УПД пока недоступен.',409);
                 $invoices=array_intersect_key(VariableExpenseIssue::current($db)['jobs'] ?? [],$settings['billing']);
-                $transport=new VariableExpenseInvoice($db,$settings,$batch['actor']);
+                $transport=empty($batch['rollback']) ? new VariableExpenseInvoice($db,$settings,$batch['actor']) : null;
                 foreach ($batch['targets'] as $source) {
                     RegularInvoice::requireAccess(2);
                     Auth::requirePermission('rental.read');
@@ -166,10 +198,11 @@ final class VariableExpenseUpd
         }
     }
 
-    private static function process(PDO $db,array &$batch,string $source,array $invoices,array $settings,VariableExpenseInvoice $transport): void
+    private static function process(PDO $db,array &$batch,string $source,array $invoices,array $settings,?VariableExpenseInvoice $transport): void
     {
         $job=$batch['jobs'][$source];
-        if ($job['state']==='complete') return;
+        $rollback=!empty($batch['rollback']);
+        if ($job['state']===($rollback ? 'rolled_back' : 'complete')) return;
         $invoice=$invoices[$job['expense_contract']] ?? [];
         $save=static function()use($db,&$batch,&$job,$source):void {
             $batch['jobs'][$source]=$job;
@@ -185,6 +218,15 @@ final class VariableExpenseUpd
             $save();
         });
         try {
+            $job['actor']=$batch['actor'];
+            $persist=static function(array $state)use(&$job,$save):void {
+                $job=$state;
+                $save();
+            };
+            if ($rollback) {
+                self::documents($job,$progress)->rollback($job,$persist);
+                return;
+            }
             if (!self::eligible($invoice) || $invoice['key']!==$source
                 || (DirectoryDetails::read($db,'parties',(int)$invoice['party'])['party_type'] ?? '')==='person') {
                 throw new RuntimeException('УПД требует действующего счёта 1С на организацию.',409);
@@ -192,11 +234,7 @@ final class VariableExpenseUpd
             $transport->reportProgress($progress);
             $row=$transport->updSource($invoice);
             $job['basis']=self::basis($row,$job['basis'] ?? null);
-            $job['actor']=$batch['actor'];
-            $client=YakovlevSandbox::configuredExpenseUpd($job);
-            $client->reportProgress($progress);
-            $documents=new YakovlevClosingDocuments($client,
-                fn(string $month,\Closure $work)=>YakovlevDiadocApi::expenseUpd($job['expense_contract'],$month,$work,$progress),$progress);
+            $documents=self::documents($job,$progress);
             if (!isset($job['case'])) {
                 $contracts=array_values($settings['contracts'] ?? []);
                 foreach ($invoices as $other) {
@@ -205,10 +243,7 @@ final class VariableExpenseUpd
                 $job['case']=$documents->prepareExpense($job,$row,(int)$invoice['party'],$invoice['payee'],$contracts);
                 $save();
             }
-            $documents->issue($job,[],static function(array $state)use(&$job,$save):void {
-                $job=$state;
-                $save();
-            });
+            $documents->issue($job,[],$persist);
             $job['result']=$job['state'];
             $job['state']='complete';
         } catch (\Throwable $error) {
@@ -216,6 +251,14 @@ final class VariableExpenseUpd
             $job['error']=VariableExpenseIssue::error($error,true);
         }
         $save();
+    }
+
+    private static function documents(array $job,YakovlevTestProgress $progress): YakovlevClosingDocuments
+    {
+        $client=YakovlevSandbox::configuredExpenseUpd($job);
+        $client->reportProgress($progress);
+        return new YakovlevClosingDocuments($client,
+            fn(string $month,\Closure $work)=>YakovlevDiadocApi::expenseUpd($job['expense_contract'],$month,$work,$progress),$progress);
     }
 
     private static function write(PDO $db,array $batch): void

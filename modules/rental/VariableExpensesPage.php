@@ -85,6 +85,11 @@ final class VariableExpensesPage
                     array_intersect_key($jobs,$settings['billing'] ?? []),$updBatch,$updBusy,$busy,$updEnabled),
                 'updProgress'=>self::singleProgress($updBatch,$updBusy,true)]);
         }
+        if (($_GET['upd_rollback_review'] ?? null)==='1') {
+            if (!$canManage || !$updEnabled) throw new RuntimeException('Откат УПД недоступен.',403);
+            if ($busy || $updBusy) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
+            return self::updRollbackReview($month,$flag,$updBatch,$registry['groups']);
+        }
         if (($_GET['upd'] ?? null)==='1') {
             if (!$canManage || !$updEnabled) throw new RuntimeException('Выпуск УПД недоступен.',403);
             $queue=self::updQueue($month,$flag,$registry['groups'],array_intersect_key($jobs,$settings['billing']),
@@ -508,7 +513,7 @@ final class VariableExpensesPage
         $working=array_filter($jobs,static fn(array $job): bool=>$job['state']==='running');
         $done=count(array_filter($jobs,static fn(array $job): bool=>in_array($job['state'],['complete','rolled_back','failed'],true)));
         $waiting=count($targets)-$done-count($working);
-        $status=($upd ? 'Выпуск УПД' : (!empty($batch['rollback']) ? 'Откат' : 'Выпуск счетов'))
+        $status=($upd ? (!empty($batch['rollback']) ? 'Откат УПД' : 'Выпуск УПД') : (!empty($batch['rollback']) ? 'Откат' : 'Выпуск счетов'))
             .' · обработано '.$done.' из '.count($targets).' · в очереди '.$waiting;
         if ($working) $status.=' · в работе договор № '.reset($working)[$upd ? 'contract_number' : 'number'];
         return RentalUI::alert($status,'Окно и страницу можно закрыть. ERP продолжит работу.',filled:true);
@@ -531,9 +536,11 @@ final class VariableExpensesPage
             },
             'failed'=>$job['error'],
             'rolled_back'=>'Откат завершён.',
-            default=>$busy ? 'Ожидаем начала операции…' : ($batch['notice'] ?? 'Очередь остановилась. Выпуск можно продолжить.'),
+            default=>$busy ? 'Ожидаем начала операции…' : ($batch['notice'] ?? 'Очередь остановилась. Операцию можно повторить.'),
         };
-        return ['batch'=>$batch['key'],'title'=>($upd ? 'Выпуск УПД' : (!empty($batch['rollback']) ? 'Откат счёта' : 'Выпуск счёта'))
+        $title=$upd ? (!empty($batch['rollback']) ? 'Откат УПД' : 'Выпуск УПД')
+            : (!empty($batch['rollback']) ? 'Откат счёта' : 'Выпуск счёта');
+        return ['batch'=>$batch['key'],'title'=>$title
                 .' · договор № '.$job[$upd ? 'contract_number' : 'number'],
             'events'=>$events,'elapsedMs'=>$elapsed,'running'=>$busy,'message'=>$message,
             'failed'=>!$busy && in_array($job['state'],['failed','queued','running'],true)];
@@ -605,11 +612,34 @@ final class VariableExpensesPage
     {
         $fields=['_csrf'=>Http::csrf(),'command_key'=>bin2hex(random_bytes(16)),'action'=>$action,
             'month'=>$month,'flag'=>$flag,'batch'=>$batch['key'] ?? '','mode'=>$mode,'issue_dialog'=>'1'];
-        $form=$action===VariableExpenseUpd::START ? 'expense-upd-one' : 'expense-issue-one';
-        $html='<form method="post" action="/rental/action"'.($mode==='one' ? ' id="'.$form.'"' : '').'>';
+        $form=match (true) {
+            $action===VariableExpenseUpd::ROLLBACK=>'expense-upd-rollback',
+            $mode==='one'=>$action===VariableExpenseUpd::START ? 'expense-upd-one' : 'expense-issue-one',
+            default=>null,
+        };
+        $html='<form method="post" action="/rental/action"'.($form ? ' id="'.$form.'"' : '').'>';
         foreach ($fields as $name=>$value) $html .= '<input type="hidden" name="'.$name.'" value="'.View::e((string)$value).'">';
-        $style=$action===VariableExpenseIssue::ROLLBACK ? 'btn-danger' : 'btn-success-solid';
+        $style=in_array($action,[VariableExpenseIssue::ROLLBACK,VariableExpenseUpd::ROLLBACK],true) ? 'btn-danger' : 'btn-success-solid';
         return $html.'<button type="submit" class="btn '.$style.'"'.($disabled ? ' disabled' : '').'>'.View::e($label).'</button></form>';
+    }
+
+    private static function updRollbackReview(string $month,string $flag,array $batch,array $groups): string
+    {
+        $options=VariableExpenseUpd::rollbackOptions($batch);
+        if (!$options) throw new RuntimeException('Нет УПД, доступных для отката.',409);
+        $rows='';
+        foreach ($options as $key=>$job) {
+            $tenant=$groups[$job['expense_contract']]['contract']['tenant'] ?? '';
+            $label=($tenant!=='' ? $tenant.' · договор' : 'Договор').' № '.$job['contract_number'];
+            if (!empty($job['number'])) $label.=' · УПД № '.$job['number'];
+            $rows.='<div><label class="registry-ui-checkbox"><input type="checkbox" name="upd_targets[]" form="expense-upd-rollback" value="'
+                .View::e($key).'"'.(count($options)===1 ? ' checked' : '').'> '.View::e($label).'</label></div>';
+        }
+        return RentalUI::reviewModal('Откат УПД за ноябрь',
+            '<p>Выберите документы. ERP удалит их черновики Диадока и отменит оформление связанных УПД и реализаций в 1С. Счета на оплату сохранятся.</p>'
+            .$rows.'<p>Для отправленных или изменённых документов потребуется сверка. Если передали УПД вручную, согласуйте отмену с бухгалтером.</p>',
+            self::issueForm($month,$flag,$batch,VariableExpenseUpd::ROLLBACK,'Откатить выбранные УПД'),
+            DocumentSchedulePage::MENU_KEY,closeLabel:'Отмена',returnUrl:self::route($month,$flag).'&upd=1');
     }
 
     private static function updQueue(string $month,string $flag,array $groups,array $invoices,array $batch,
@@ -618,7 +648,6 @@ final class VariableExpensesPage
         $jobs=$batch['jobs'] ?? [];
         $ready=VariableExpenseUpd::selection($invoices,$jobs,'mass');
         $rows=$choices=[];
-        $retry=false;
         $blocked=$busy || $invoiceBusy || !$enabled;
         foreach (array_keys($groups+$invoices) as $id) {
             $invoice=$invoices[$id] ?? [];
@@ -633,12 +662,13 @@ final class VariableExpensesPage
                 $name='<label class="radio-item"><input form="expense-upd-one" type="radio" name="party" value="'.$party
                     .'" required'.($blocked ? ' disabled' : '').'><span class="radio-mark" aria-hidden="true"></span><span>'.$name.'</span></label>';
             }
-            if ($eligible && $job && $job['state']!=='complete') $retry=true;
+            $running=$busy && in_array($invoice['key'] ?? '',$batch['targets'] ?? [],true);
             $status=match (true) {
                 VariableExpenseUpd::individualContract((string)$contract['number'])=> 'Физлицу УПД не оформляется',
                 !$eligible=>'Нужен выставленный счёт в 1С',
-                (bool)$job=>self::updRowStatus($invoice,$batch,$busy),
+                $job && ($job['state']!=='rolled_back' || $running)=>self::updRowStatus($invoice,$batch,$busy),
                 default=>'<span class="registry-ui-success">Готов к выпуску</span>'
+                    .($job ? '<div>Предыдущий УПД откачен.</div>' : '')
                     .((string)$contract['number']==='164' ? '<div>PDF из 1С передать вручную.</div>' : ''),
             };
             $issued=($invoice['state'] ?? '')!=='rolled_back' && isset($invoice['invoice']);
@@ -655,7 +685,13 @@ final class VariableExpensesPage
             .self::issueForm($month,$flag,$batch,VariableExpenseUpd::START,'Пробный выпуск на 5 контрагентов','five',
                 $blocked || !VariableExpenseUpd::selection($invoices,$jobs,'five'))
             .self::issueForm($month,$flag,$batch,VariableExpenseUpd::START,'Выпустить все готовые УПД','mass',$blocked || !$ready);
-        if (!$blocked && $retry) $actions.=self::issueForm($month,$flag,$batch,VariableExpenseUpd::RESUME,'Продолжить очередь');
+        if (!$blocked && VariableExpenseUpd::resumeTargets($invoices,$jobs)) {
+            $actions.=self::issueForm($month,$flag,$batch,VariableExpenseUpd::RESUME,'Продолжить очередь');
+        }
+        $url=View::e(self::route($month,$flag).'&upd_rollback_review=1');
+        $actions.=!$blocked && VariableExpenseUpd::rollbackOptions($batch)
+            ? '<a class="btn btn-danger" data-rental-open="'.$url.'" href="'.$url.'">Откатить УПД</a>'
+            : '<button type="button" class="btn btn-danger" disabled>Откатить УПД</button>';
         return ['body'=>($notice!=='' ? '<p class="registry-ui-modal-help" role="status">'.View::e($notice).'</p>' : '').$table,
             'actions'=>$actions,'footer'=>self::batchStatus($batch,$busy,true),
             'version'=>hash('sha256',serialize([$notice,$rows,$batch,$blocked]))];
@@ -678,9 +714,14 @@ final class VariableExpensesPage
             'complete'=>'<div class="registry-ui-success">УПД № '.View::e($job['number']).' от '.self::dateText($job['date'])
                 .'. '.View::e($job['edo_reason'] ?? 'Сохранён в черновиках Диадока.').'</div>',
             'failed'=>'<div class="registry-ui-danger">'.View::e($job['error']).'</div>',
+            'rolled_back'=>'<div class="registry-ui-success">УПД откачен.</div>',
             default=>'<div class="'.($busy ? 'registry-ui-status registry-ui-info' : 'registry-ui-info').'">'
-                .View::e(!$busy ? 'Выпуск УПД ожидает продолжения.'
-                : ($job['state']==='queued' ? 'УПД в очереди' : 'Оформляется УПД · '.($job['stage'] ?? 'сверка счёта'))).'</div>',
+                .View::e(!empty($job['rollback']) ? match (true) {
+                    !$busy=>'Откат УПД ожидает продолжения.',
+                    $job['state']==='queued'=>'УПД в очереди на откат',
+                    default=>'Откат УПД · '.($job['stage'] ?? 'сверка документов'),
+                } : (!$busy ? 'Выпуск УПД ожидает продолжения.'
+                    : ($job['state']==='queued' ? 'УПД в очереди' : 'Оформляется УПД · '.($job['stage'] ?? 'сверка счёта')))).'</div>',
         };
     }
 
