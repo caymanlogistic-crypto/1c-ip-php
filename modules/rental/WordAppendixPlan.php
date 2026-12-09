@@ -48,7 +48,12 @@ final class WordAppendixPlan
         return $plans;
     }
 
-    public static function append(DOMDocument $doc,DOMElement $slot,ZipArchive $zip,array $plans): void
+    public static function number(string $kind): int
+    {
+        return $kind==='apartment-person'?3:1;
+    }
+
+    public static function append(DOMDocument $doc,DOMElement $slot,ZipArchive $zip,array $plans,int $appendix): void
     {
         $relationships=new DOMDocument();
         if (!$relationships->loadXML($zip->getFromName(self::REL_PATH)?:'<Relationships xmlns="'.self::REL.'"/>',LIBXML_NONET)) {
@@ -81,7 +86,7 @@ final class WordAppendixPlan
             $w=$slot->namespaceURI;
             $paragraph=$doc->createElementNS($w,'w:p');
             $run=$paragraph->appendChild($doc->createElementNS($w,'w:r'));
-            $run->appendChild($doc->createElementNS($w,'w:t','План в PDF входит в пакет отдельным файлом приложения № 1.'));
+            $run->appendChild($doc->createElementNS($w,'w:t','План в PDF входит в пакет отдельным файлом приложения № '.$appendix.'.'));
             $slot->parentNode->insertBefore($paragraph,$slot);
         }
         $slot->parentNode->removeChild($slot);

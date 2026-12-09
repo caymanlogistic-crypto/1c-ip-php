@@ -31,12 +31,14 @@ final class Documents {
             'addendum',
             ParkingIndexationWord::KIND,
             ParkingIndexationWord::RENEWAL_KIND,
+            ParkingIndexationWord::EXTENSION_KIND,
+            ApartmentWord::RENEWAL,
         ], true))throw new RuntimeException('Неизвестный шаблон Word.');
         $source = __DIR__
         . '/templates/'
         . $type
         . '.docx';
-        $required=ParkingIndexationWord::fields($type);
+        $required=$type===ApartmentWord::RENEWAL?ApartmentWord::FIELDS:ParkingIndexationWord::fields($type);
         DocxTemplate::build($approvedSource ?? $source,$values,$type,$target,$required,phrases:$phrases);
     }
     public static function renderPdf(string $html):string {
@@ -422,7 +424,7 @@ final class Documents {
         WordSecurityTerms::remember($p,$c,$hash,$security);
         Audit::record('document.generate',$entity,$id,null,[
             'file'=>$fid,'template'=>$template['id'],'templateVersion'=>$template['version'],'sha256'=>$hash,
-            ...(ParkingIndexationWord::fields($templateType)!==null?[
+            ...(ParkingIndexationWord::fields($templateType)!==null || $templateType===ApartmentWord::RENEWAL?[
                 'templateKind'=>$templateType,'templateSha256'=>$template['asset']['sha256'],
             ]:[]),
         ]);
@@ -463,7 +465,7 @@ final class Documents {
         $org = $p->query('SELECT * FROM organization WHERE id=1')->fetch();
         $templateType=$entity==='document' ? 'addendum' : TemplateAssets::contractKind($p,$c);
         if ($entity === 'document') {
-            $q = $p->prepare('SELECT o.name,o.type,o.area,o.floor,t.start_date,t.end_date,t.amount FROM document_terms t JOIN rental_objects o ON o.id=t.object_id WHERE t.document_id=? ORDER BY o.id');
+            $q = $p->prepare('SELECT t.object_id,o.name,o.type,o.area,o.floor,t.start_date,t.end_date,t.amount FROM document_terms t JOIN rental_objects o ON o.id=t.object_id WHERE t.document_id=? ORDER BY o.id');
             $q->execute([
                 $id
             ]);
@@ -497,9 +499,10 @@ final class Documents {
                 throw new RuntimeException(!empty($term['billing_part'])?'Укажите подтверждённую цену каждой части перед формированием Word.':'Укажите подтверждённую цену каждого помещения перед формированием Word.');
             }
         }
-        if ($entity==='document' && $party && $org
-            && ($parking=ParkingIndexationWord::prepare($p,$record,$c,$terms,$party,$org))) {
-            return [$c,$parking['kind'],$parking['template'],$parking['values'],null,[]];
+        if ($entity==='document' && $party && $org) {
+            $special=ParkingIndexationWord::prepare($p,$record,$c,$terms,$party,$org)
+                ?? ApartmentWord::renewal($p,$record,$c,$terms,$party,$org);
+            if ($special!==null) return [$c,$special['kind'],$special['template'],$special['values'],null,[]];
         }
         $template=TemplateAssets::active($p,$templateType);
         $lines = [

@@ -19,6 +19,8 @@ final class OwnerWordTemplates
         'handover'=>['number','act_date_words','party_act_intro','party_act_signature','room_numbers'],
         'room-change'=>['number','addendum_date_words','party_full_name','building_room_numbers','clause_reference'],
         'parking-handover'=>['number','act_date_words','party_act_intro','party_act_signature','room_numbers'],
+        'apartment-person'=>['number','date_words','party_full_name','room_numbers','rent_net','office_plan','security_clause'],
+        'apartment-handover'=>['number','act_date_words','party_full_name','room_numbers'],
     ];
 
     public static function digest(PDO $db,string $kind): string
@@ -105,12 +107,12 @@ final class OwnerWordTemplates
         if ($missing) {
             throw new RuntimeException('В шаблоне не хватает полей: '.implode(', ',array_map(static fn(string $field): string=>'{{'.$field.'}}',$missing)).'.',422);
         }
-        if ($clause!==null) {
-            $layout=DocxTemplate::ownerLayout($path,$clause);
-            if ($kind==='office' && !$layout['plan']) {
+        if ($clause!==null || $kind==='apartment-person') {
+            $layout=DocxTemplate::ownerLayout($path,$clause ?? '{{security_clause}}');
+            if (in_array($kind,['office','apartment-person'],true) && !$layout['plan']) {
                 throw new RuntimeException('Поместите {{office_plan}} в отдельный абзац приложения к договору.',422);
             }
-            if ($layout['security_fields']+$layout['security_clauses']!==1 || $layout['security_outside_body']) {
+            if ($layout['security_fields']+($clause===null?0:$layout['security_clauses'])!==1 || $layout['security_outside_body']) {
                 throw new RuntimeException('Оставьте действующий абзац об обеспечительном платеже или поставьте поле {{security_clause}} на его месте.',422);
             }
             return ['fields'=>$fields,'owner_security_literal'=>$layout['security_clauses']===1];

@@ -15,6 +15,7 @@ final class OriginalDocuments
         'room-change'=>'Допсоглашение о смене номера помещения',
         'parking-handover'=>'Акт приёма-передачи машино-места',
         'apartment-person'=>'Договор аренды апартаментов · физическое лицо',
+        'apartment-handover'=>'Акт приёма-передачи апартаментов',
         'office-person'=>'Договор аренды помещений · физическое лицо',
         'parking-person'=>'Договор аренды машино-места · физическое лицо',
     ];
@@ -73,7 +74,7 @@ final class OriginalDocuments
 
     public static function fieldsForKind(string $path,string $kind): array
     {
-        return DocxTemplate::fields($path,str_ends_with($kind,'-person'));
+        return DocxTemplate::fields($path,$kind!=='apartment-person' && str_ends_with($kind,'-person'));
     }
 
     public static function buildSource(array $source,array $values,string $target,array $plans=[],array $phrases=[]): void
@@ -129,7 +130,7 @@ final class OriginalDocuments
             'party_requisites'=>'Реквизиты арендатора', 'party_inn'=>'ИНН арендатора', 'party_kpp'=>'КПП арендатора (или «не применяется»)',
             'party_ogrn'=>'ОГРН / ОГРНИП арендатора', 'party_bank_line'=>'Расчётный счёт и банк арендатора',
             'party_correspondent'=>'Корреспондентский счёт арендатора', 'party_bik'=>'БИК банка арендатора',
-            'vat'=>'Ставка НДС, %', 'rent_net'=>'Аренда без НДС, целые рубли', 'rent_net_words'=>'Аренда без НДС прописью',
+            'vat'=>'Ставка НДС, %', 'vat_reference'=>'Основание ставки НДС', 'rent_net'=>'Аренда без НДС, целые рубли', 'rent_net_words'=>'Аренда без НДС прописью',
             'rent_net_kopecks'=>'Аренда без НДС, копейки', 'rent_vat'=>'Сумма НДС аренды',
             'rent_object_rates'=>'Месячные ставки по объектам с НДС',
             'office_subjects'=>'Перечень помещений с площадями, этажами и реквизитами ЕГРН',
