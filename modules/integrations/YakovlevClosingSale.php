@@ -9,6 +9,8 @@ use RuntimeException;
 final class YakovlevClosingSale
 {
     public const WITHOUT_VAT='ДокументБезНДС';
+    public const ADVANCE_METHOD='СпособЗачетаАвансов';
+    public const DO_NOT_OFFSET_ADVANCES='НеЗачитывать';
     private const HEADER=['СчетУчетаРасчетовСКонтрагентом_Key','СчетУчетаРасчетовПоАвансам_Key'];
     private const ACCOUNTS=['СчетДоходов_Key','СчетРасходов_Key','Субконто','СчетУчетаНДСПоРеализации_Key'];
 
@@ -20,7 +22,8 @@ final class YakovlevClosingSale
             'ВалютаДокумента_Key'=>$currency,'СчетНаОплатуПокупателю_Key'=>$basis['ref'],
             self::WITHOUT_VAT=>false,'СуммаВключаетНДС'=>$basis['includesTax'],'СуммаДокумента'=>new OnecNumber($basis['amount']),
             'КурсВзаиморасчетов'=>new OnecNumber('1'),'КратностьВзаиморасчетов'=>new OnecNumber('1'),
-            'СпособЗачетаАвансов'=>'Автоматически','Услуги'=>[]];
+            self::ADVANCE_METHOD=>!empty($intent['expense_contract']) ? self::DO_NOT_OFFSET_ADVANCES : 'Автоматически',
+            'Услуги'=>[]];
         foreach ($basis['lines'] as $index=>$line) {
             $sample=$samples[$line['item']] ?? [];
             $templates=self::accountingTemplates($sample,$line['item'],$currency);
@@ -69,7 +72,7 @@ final class YakovlevClosingSale
         if (($row['DeletionMark'] ?? null)!==false || !is_bool($row['Posted'] ?? null) || empty($row['Number'])
             || !is_array($row['Услуги'] ?? null) || count($row['Услуги'])!==count($expected['Услуги'])) return false;
         foreach (['Ref_Key','Организация_Key','СчетНаОплатуПокупателю_Key','Контрагент_Key','ДоговорКонтрагента_Key',
-            'ВалютаДокумента_Key','ВидОперации','СуммаВключаетНДС','СпособЗачетаАвансов',...self::HEADER] as $field) {
+            'ВалютаДокумента_Key','ВидОперации','СуммаВключаетНДС',self::ADVANCE_METHOD,...self::HEADER] as $field) {
             if (($row[$field] ?? null)!==$expected[$field]) return false;
         }
         if (substr($row['Date'] ?? '',0,10)!==substr($expected['Date'],0,10)

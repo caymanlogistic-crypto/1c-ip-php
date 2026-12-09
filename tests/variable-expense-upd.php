@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Integrations\{Config,OnecMapping,Support,YakovlevClosingDocuments,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
+use Modules\Integrations\{Config,OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
 use Modules\Rental\{Importer,Service,VariableExpenseUpd};
 
 function check(bool $ok,string $message): void
@@ -143,6 +143,17 @@ try {
         'basis'=>VariableExpenseUpd::basis($source)];
     $intent['case']=$documents->prepareExpense($intent,$source,$partyId,$payee,[]);
     check(!$writes,'Preparation only reads source records and accounting templates.');
+    $method=YakovlevClosingSale::ADVANCE_METHOD;
+    $prepared=Support::decode($intent['case']['sale_body']);
+    check($prepared[$method]==='НеЗачитывать','Variable-expense sales never offset advances.');
+    $ordinaryIntent=$intent;
+    unset($ordinaryIntent['expense_contract']);
+    $ordinary=YakovlevClosingSale::body($ordinaryIntent,$intent['basis'],$source,[$item=>$rows[$sample],$second=>$rows[$sample]]);
+    check($ordinary[$method]==='Автоматически','Fixed rent keeps automatic offset of advances.');
+
+    $prepared[$method]='Автоматически';
+    $intent['case']['sale_body']=Support::json($prepared);
+    $legacy=$intent;
     $documents->issue($intent,[],static function():void {});
     check($intent['state']==='onec_only' && !isset($intent['draft']) && $rows[$sale]['Posted'] && $rows[$upd]['Posted']
         && $rows[$sale]['СчетНаОплатуПокупателю_Key']===$invoice && $rows[$upd]['ДокументОснование']===$sale,
@@ -150,7 +161,18 @@ try {
     check(count($rows[$sale]['Услуги'])===2 && $rows[$sale]['Услуги'][0]['Количество']==='0.483'
         && $rows[$sale]['Услуги'][0]['Цена']==='3374.46' && $rows[$upd]['СуммаДокумента']==='2041.11',
         'The issued invoice lines, quantity, tariff and total survive the 1C write and read-back.');
+    check($rows[$sale][$method]==='НеЗачитывать' && Support::decode($intent['case']['sale_body'])[$method]==='НеЗачитывать',
+        'An older queued plan is corrected before creating the sale and the exact setting survives 1C read-back.');
     $count=count($writes);
+    $rows[$sale][$method]='Автоматически';
+    try {
+        $documents->issue($legacy,[],static function():void {});
+        throw new RuntimeException('Existing sale with an automatic offset must be blocked.');
+    } catch (RuntimeException $error) {
+        check($error->getCode()===409 && str_contains($error->getMessage(),'Аванс не зачитывается') && count($writes)===$count,
+            'An existing sale with the old mode requires correction in 1C without a write or a duplicate.');
+    }
+    $rows[$sale][$method]='НеЗачитывать';
     $documents->issue($intent,[],static function():void {});
     check(count($writes)===$count,'Repeat with existing posted 1C references performs no write.');
 

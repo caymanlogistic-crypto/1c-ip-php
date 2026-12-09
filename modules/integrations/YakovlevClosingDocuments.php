@@ -31,6 +31,13 @@ final class YakovlevClosingDocuments
         $expected=self::saleBody($case['sale_body']);
         $expected[YakovlevClosingSale::WITHOUT_VAT]=false;
         $sale=$this->onec->get('sale',$intent['sale']);
+        if (!empty($intent['expense_contract'])
+            && ($expected[YakovlevClosingSale::ADVANCE_METHOD] ?? null)!==YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES) {
+            $expected[YakovlevClosingSale::ADVANCE_METHOD]=YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES;
+            if ($sale) $this->verifiedSale($sale,$expected);
+            $intent['case']['sale_body']=OnecMapping::json($expected);
+            $persist($intent);
+        }
         if (!$sale) {
             foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month']) as $existing) {
                 if (YakovlevClosingSale::duplicate($existing,$basis,exactInvoice:!empty($intent['expense_contract']))) {
@@ -277,6 +284,10 @@ final class YakovlevClosingDocuments
 
     private function verifiedSale(?array $row,array $expected): array
     {
+        if ($row && ($expected[YakovlevClosingSale::ADVANCE_METHOD] ?? null)===YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES
+            && ($row[YakovlevClosingSale::ADVANCE_METHOD] ?? null)!==YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES) {
+            throw new RuntimeException('В реализации по переменной части в 1С выберите «Аванс не зачитывается». Затем продолжите выпуск.',409);
+        }
         if (!$row || !YakovlevClosingSale::verify($row,$expected)) throw new RuntimeException('1С вернула другую реализацию. Сверьте её перед продолжением.',409);
         if (array_key_exists(YakovlevClosingSale::WITHOUT_VAT,$expected)
             && ($row[YakovlevClosingSale::WITHOUT_VAT] ?? null)!==$expected[YakovlevClosingSale::WITHOUT_VAT]) {
