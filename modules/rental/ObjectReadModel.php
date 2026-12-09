@@ -30,9 +30,7 @@ final class ObjectReadModel
             ." AND r.status='active' AND r.until_date>=? ORDER BY r.id DESC",[$today]) as $row) {
             $id=$row['object_id'];unset($row['object_id']);$this->bookings[$id][]=$row;
         }
-        foreach (Controller::query('SELECT t.object_id,p.name,t.end_date FROM contract_terms t JOIN contracts c ON c.id=t.contract_id JOIN parties p ON p.id=c.party_id '
-            .'LEFT JOIN contract_objects co ON co.contract_id=c.id AND co.object_id=t.object_id '
-            .'WHERE '.ContractOccupancy::contractPredicate('co','t')." AND c.status IN ('active','reconciling','closed','ended') AND t.end_date<=? ORDER BY t.end_date DESC,c.id DESC",[$today]) as $row) $this->previous[$row['object_id']]??=$row;
+        foreach (self::previousTerms($today) as $row) $this->previous[$row['object_id']]??=$row;
         foreach (Controller::query("SELECT source_key,fact_json FROM rental_facts WHERE namespace='zero_point_data' AND source_key LIKE 'last_occupant:%'") as $row)
             $this->historical[(int)substr($row['source_key'],strlen('last_occupant:'))]=json_decode($row['fact_json'],true);
         foreach (Controller::query("SELECT contract_id,DATE(MIN(created_at)) at FROM rental_events WHERE id>? AND action IN ('contract.sign','contract.activated') GROUP BY contract_id",[ZeroPoint::eventFloor(\App\DB::pdo())]) as $row) $this->events[$row['contract_id']]=$row['at'];
@@ -47,6 +45,20 @@ final class ObjectReadModel
     public static function parent(array $object): array
     {
         return ['number'=>$object['cadastral'],'type'=>$object['parent_type'],'area'=>$object['parent_area'],'rentable'=>$object['parent_rentable'],'source_json'=>$object['parent_source']];
+    }
+
+    public static function previousTerms(string $today,?int $id=null): array
+    {
+        $end="LEAST(t.end_date,COALESCE(t.superseded_on,t.end_date))";
+        $start="COALESCE(t.effective_date,t.start_date,c.start_date)";
+        $scope=$id===null?'':' AND t.object_id=?';
+        return Controller::query("SELECT t.object_id,p.name,$end end_date,COALESCE(t.start_date,c.start_date) start_date,t.amount,c.id contract_id "
+            .'FROM contract_terms t JOIN contracts c ON c.id=t.contract_id JOIN parties p ON p.id=c.party_id '
+            .'LEFT JOIN contract_objects co ON co.contract_id=c.id AND co.object_id=t.object_id '
+            .'WHERE '.ContractOccupancy::contractPredicate('co','t')
+            ." AND c.status IN ('active','reconciling','closed','ended') AND $end<=? AND $start<=$end".$scope
+            ." ORDER BY end_date DESC,c.id DESC,$start DESC,t.id DESC".($id===null?'':' LIMIT 1'),
+            $id===null?[$today]:[$today,$id]);
     }
 
     public static function pendingWork(?int $id=null): array
@@ -68,7 +80,11 @@ final class ObjectReadModel
     public function lease(int $id): ?array {return $this->leases[$id] ?? null;}
     public function booking(int $id): ?array {return $this->bookings[$id][0] ?? null;}
     public function bookings(int $id): array {return $this->bookings[$id] ?? [];}
-    public function previous(int $id): ?string {return ObjectFacts::previousTenant($this->previous[$id] ?? null,$this->historical[$id] ?? null,$this->today);}
+    public function previous(int $id): ?string {return $this->previousRental($id)['tenant'];}
+    public function previousRental(int $id): array
+    {
+        return ObjectFacts::previousRental($this->previous[$id] ?? null,$this->historical[$id] ?? null,$this->today);
+    }
     public function event(int $id): ?string {return $this->events[$id] ?? null;}
     public function applied(int $id): array {return $this->applied[$id] ?? [];}
     public function document(int $contract,int $object): ?array {return $this->documents[$contract.':'.$object] ?? null;}
