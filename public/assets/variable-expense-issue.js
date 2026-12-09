@@ -38,7 +38,8 @@
 
     function updateProgress(root, snapshot) {
         if (!root || !snapshot || root.dataset.expenseOpenProgress !== snapshot.batch) return;
-        const dialog = root.closest('dialog').querySelector('#variable-expense-progress');
+        const dialog = root.closest('dialog').querySelector(root.hasAttribute('data-expense-upd')
+            ? '#variable-expense-upd-progress' : '#variable-expense-progress');
         let view = progressViews.get(dialog);
         if (!view) {
             view = {display: window.PlanexOperationProgress.open(dialog, snapshot.title, snapshot.message, snapshot.elapsedMs),
@@ -68,8 +69,10 @@
                         if (response.ok) {
                             const data = await response.json();
                             updateRegistry(data);
-                            updateQueue(activeQueue(), data.queue);
-                            updateProgress(activeQueue(), data.progress);
+                            const root = activeQueue();
+                            const upd = root?.hasAttribute('data-expense-upd');
+                            updateQueue(root, upd ? data.updQueue : data.queue);
+                            updateProgress(root, upd ? data.updProgress : data.progress);
                         }
                     } catch {
                         // The server queue continues if a refresh fails.

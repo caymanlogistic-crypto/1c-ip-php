@@ -15,7 +15,7 @@ final class VariableExpenseIssue
     public const ROLLBACK='invoice.variable-expenses-rollback';
     public const ACTIONS=[self::START,self::RESUME,self::ROLLBACK];
     private const FACT='rental_variable_expense_issue';
-    private const LOCK='rental-variable-expense-issue';
+    public const LOCK='rental-variable-expense-issue';
 
     public static function current(PDO $db): array
     {
@@ -63,7 +63,9 @@ final class VariableExpenseIssue
             throw new RuntimeException('Подключение для выставления счетов за ноябрь пока не настроено.',409);
         }
         $batch=self::current($db);
-        if (self::busy($db,$batch)) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
+        if (self::busy($db,$batch) || self::busy($db,VariableExpenseUpd::current($db))) {
+            throw new RuntimeException('Выпуск или откат уже выполняется.',409);
+        }
         if (($input['batch'] ?? '')!==($batch['key'] ?? '')) {
             throw new RuntimeException('Очередь уже изменилась. Откройте расчёт заново.',409);
         }
@@ -93,6 +95,7 @@ final class VariableExpenseIssue
                 $job['state'],['complete','rolled_back'],true)));
         }
         if (!$targets) throw new RuntimeException('Нет счетов для продолжения операции.',409);
+        if ($rollback) VariableExpenseUpd::assertCanUndoInvoices($db,$jobs,$targets);
         $key=Support::uuid();
         $next=['key'=>$key,'state'=>'starting','requested'=>time(),'actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
             'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$rollback];
@@ -102,14 +105,14 @@ final class VariableExpenseIssue
         return ['batch'=>$key,'message'=>$message];
     }
 
-    public static function launch(string $key): void
+    public static function launch(string $key,bool $upd=false): void
     {
         $php=PHP_BINDIR.'/php';
         $script=APP_ROOT.'/bin/variable-expense-issue.php';
         if (!is_executable($php) || !is_readable($script) || !function_exists('proc_open')) {
             throw new RuntimeException('Сервер не запустил очередь. Повторите запуск после проверки.',409);
         }
-        $process=proc_open(['/bin/sh','-c','"$@" </dev/null >/dev/null 2>&1 &','variable-expense',$php,$script,$key],[],$pipes,APP_ROOT);
+        $process=proc_open(['/bin/sh','-c','"$@" </dev/null >/dev/null 2>&1 &','variable-expense',$php,$script,$key,$upd?'upd':'invoice'],[],$pipes,APP_ROOT);
         if (!is_resource($process) || proc_close($process)!==0) throw new RuntimeException('Сервер не запустил очередь.',409);
     }
 
@@ -122,6 +125,7 @@ final class VariableExpenseIssue
         try {
             $batch=self::current($db);
             if (($batch['key'] ?? '')!==$key || !in_array($batch['state'],['starting','running'],true)) return;
+            if ($batch['rollback']) VariableExpenseUpd::assertCanUndoInvoices($db,$batch['jobs'],$batch['targets']);
             $_SESSION=['user_id'=>$batch['actor'],'auth_version'=>$batch['auth_version']];
             $batch['state']='running';
             self::write($db,$batch);
@@ -210,14 +214,15 @@ final class VariableExpenseIssue
         $save($job);
     }
 
-    private static function error(\Throwable $error): string
+    public static function error(\Throwable $error,bool $upd=false): string
     {
         if ($error instanceof YakovlevOnecHttpError) {
             $detail=$error->details['messages'][0] ?? '';
             return '1С вернула ошибку HTTP '.$error->details['http'].'.'.($detail!=='' ? ' '.$detail : '');
         }
         if ($error->getMessage()==='ONEC_SANDBOX_NETWORK_28') {
-            return '1С не ответила вовремя. При продолжении ERP сначала сверит состояние того же счёта.';
+            return $upd ? '1С не ответила вовремя. ERP сверит те же документы при продолжении.'
+                : '1С не ответила вовремя. При продолжении ERP сначала сверит состояние того же счёта.';
         }
         if ($error instanceof RuntimeException && str_starts_with($error->getMessage(),'DIADOC_LOCAL_')) {
             return match ($error->getMessage()) {

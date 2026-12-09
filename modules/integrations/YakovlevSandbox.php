@@ -253,6 +253,22 @@ final class YakovlevSandbox
         return $sample===null ? null : $this->get('sale',$sample);
     }
 
+    public static function configuredExpenseUpd(array $intent): self
+    {
+        $profile=self::expenseSettings();
+        $billing=$profile['billing'][$intent['expense_contract']] ?? null;
+        if (!$billing || ($profile['month'] ?? null)!==$intent['month']
+            || !str_starts_with($intent['date'],$intent['month'].'-')) {
+            throw new \RuntimeException('Для этого договора не настроен выпуск УПД по переменным расходам.',409);
+        }
+        $base=self::configuredProduction();
+        if (!$base) throw new \RuntimeException('Подключение для записи в 1С не настроено.',409);
+        return new self($base->profile,$base->item,$intent['actor'],reference:$base->reference,production:true,closing:[
+            'sale'=>OnecMapping::guid($intent['sale']),'upd'=>OnecMapping::guid($intent['upd']),
+            'samples'=>$billing['upd_samples'] ?? [],
+        ]);
+    }
+
     public function closingDocuments(string $group,string $contract,string $month): array
     {
         $allowed=isset($this->closing['invoice']) ? ['invoice'] : ['sale','upd'];

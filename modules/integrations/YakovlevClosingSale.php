@@ -23,27 +23,45 @@ final class YakovlevClosingSale
             'СпособЗачетаАвансов'=>'Автоматически','Услуги'=>[]];
         foreach ($basis['lines'] as $index=>$line) {
             $sample=$samples[$line['item']] ?? [];
-            $template=array_values(array_filter($sample['Услуги'] ?? [],static fn(array $item): bool=>
-                ($item['Номенклатура_Key'] ?? null)===$line['item'] && ($item['СтавкаНДС'] ?? null)==='НДС5'));
-            if (($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
-                || ($sample['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION || ($sample['ВалютаДокумента_Key'] ?? null)!==$currency
-                || ($sample['ВидОперации'] ?? null)!=='Услуги' || !$template
-                || ($template[0]['Субконто_Type'] ?? null)!=='StandardODATA.Catalog_НоменклатурныеГруппы') {
-                throw new RuntimeException('Не подтверждены счета учёта услуги по проведённой реализации 1С.',409);
+            $templates=self::accountingTemplates($sample,$line['item'],$currency);
+            if (count($templates)!==1) {
+                throw new RuntimeException('Не подтверждены счета учёта услуги по проведённой реализации 1С. '.$line['description'],409);
             }
+            $template=reset($templates);
             foreach (self::HEADER as $field) {
-                $expected=OnecMapping::guid($sample[$field] ?? null);
+                $expected=$template[$field];
                 if (($body[$field] ?? $expected)!==$expected) throw new RuntimeException('Строки аренды используют разные счета расчётов 1С.',409);
                 $body[$field]=$expected;
             }
             $service=['LineNumber'=>(string)($index+1),'Номенклатура_Key'=>$line['item'],'Содержание'=>$line['description'],
-                'СтавкаНДС'=>'НДС5','СчетНаОплатуПокупателю_Key'=>$basis['ref'],'Субконто_Type'=>$template[0]['Субконто_Type'],
+                'СтавкаНДС'=>'НДС5','СчетНаОплатуПокупателю_Key'=>$basis['ref'],'Субконто_Type'=>$template['Субконто_Type'],
                 'Количество'=>new OnecNumber($line['quantity']),'Цена'=>new OnecNumber($line['price']),
                 'Сумма'=>new OnecNumber($basis['includesTax'] ? $line['gross'] : $line['net']),'СуммаНДС'=>new OnecNumber($line['tax'])];
-            foreach (self::ACCOUNTS as $field) $service[$field]=OnecMapping::guid($template[0][$field] ?? null);
+            foreach (self::ACCOUNTS as $field) $service[$field]=$template[$field];
             $body['Услуги'][]=$service;
         }
         return $body;
+    }
+
+    public static function accountingTemplates(array $sale,string $item,string $currency): array
+    {
+        if (($sale['Posted'] ?? null)!==true || ($sale['DeletionMark'] ?? null)!==false
+            || ($sale['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION || ($sale['ВалютаДокумента_Key'] ?? null)!==$currency
+            || ($sale['ВидОперации'] ?? null)!=='Услуги') return [];
+        $templates=[];
+        foreach ($sale['Услуги'] ?? [] as $line) {
+            if (($line['Номенклатура_Key'] ?? null)!==$item || ($line['СтавкаНДС'] ?? null)!=='НДС5'
+                || ($line['Субконто_Type'] ?? null)!=='StandardODATA.Catalog_НоменклатурныеГруппы') continue;
+            $template=['Субконто_Type'=>$line['Субконто_Type']];
+            try {
+                foreach (self::HEADER as $field) $template[$field]=OnecMapping::guid($sale[$field] ?? null);
+                foreach (self::ACCOUNTS as $field) $template[$field]=OnecMapping::guid($line[$field] ?? null);
+            } catch (\InvalidArgumentException) {
+                continue;
+            }
+            $templates[json_encode($template,JSON_THROW_ON_ERROR)]=$template;
+        }
+        return $templates;
     }
 
     public static function verify(array $row,array $expected): bool
@@ -68,14 +86,15 @@ final class YakovlevClosingSale
         return true;
     }
 
-    public static function duplicate(array $sale,array $basis): bool
+    public static function duplicate(array $sale,array $basis,bool $exactInvoice=false): bool
     {
         $headerLinked=($sale['СчетНаОплатуПокупателю_Key'] ?? null)===$basis['ref'];
-        if ($headerLinked && empty($sale['Услуги'])) return true;
+        if ($headerLinked && ($exactInvoice || empty($sale['Услуги']))) return true;
         $items=array_column($basis['lines'],'item');
         foreach ($sale['Услуги'] ?? [] as $line) {
             $link=$line['СчетНаОплатуПокупателю_Key'] ?? $sale['СчетНаОплатуПокупателю_Key'] ?? '';
             $linked=$link===$basis['ref'] || $headerLinked;
+            if ($exactInvoice && $linked) return true;
             if (!$linked && (!in_array($line['Номенклатура_Key'] ?? null,$items,true)
                 || (is_string($link) && $link!=='' && $link!=='00000000-0000-0000-0000-000000000000'))) continue;
             try {
