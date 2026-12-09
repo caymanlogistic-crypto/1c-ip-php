@@ -90,14 +90,13 @@ final class WordPack
         }
         $plans=[];$missingPlans=[];
         if (in_array($kind,['office','mixed','apartment-person'],true)) {
-            $officeTerms=array_filter($data['terms'],static fn(array $term): bool => !in_array($term['type'],TemplateAssets::PARKING_TYPES,true));
-            $plans=WordAppendixPlan::load($db,$officeTerms,$missingPlans);
+            $plans=WordAppendixPlan::load($db,self::roomsWithPlan($data['terms']),$missingPlans);
             if ($missingPlans && !$forForm) {
                 $appendix=WordAppendixPlan::number($kind);
                 throw new RuntimeException('Добавьте план в карточку объекта «'.reset($missingPlans).'» для приложения № '.$appendix.'.',422);
             }
         }
-        $planProof=array_map(static fn($plan)=>$plan['sha256'],$plans);
+        $planProof=self::planFingerprints($plans);
         $sources=[$kind=>$source];
         $acts=$auxiliary?[]:WordHandoverDrafts::plan($db,$data['terms'],$kind==='apartment-person');
         $fields=array_values(array_unique([...$fields,...WordHandoverDrafts::commonFields($acts)]));
@@ -364,20 +363,35 @@ final class WordPack
         return array_intersect_key($source,array_flip(['template_id','template_version','sha256']));
     }
 
-    private static function ownerSourcesMatch(PDO $db,array $contract,array $pack): bool
+    private static function roomsWithPlan(array $terms): array
+    {
+        return array_filter($terms,static fn(array $term): bool => !in_array($term['type'],TemplateAssets::PARKING_TYPES,true));
+    }
+
+    private static function planFingerprints(array $plans): array
+    {
+        return array_map(static fn(array $plan): string => $plan['sha256'],$plans);
+    }
+
+    private static function archiveSourcesMatch(PDO $db,array $contract,array $pack): bool
     {
         if (!$pack) return false;
         $kind=$pack['files'][0]['kind'];
         $owners=OriginalDocuments::ownerKinds();
         if (isset($owners[$kind]) && ($pack['sources'][$kind]['sha256']??null)!==OwnerWordTemplates::digest($db,$kind)) return false;
         $apartment=$kind==='apartment-person';
+        $terms=BillableTerms::forContract($db,(int)$contract['id']);
         $digests=[];
-        foreach (array_column(BillableTerms::forContract($db,(int)$contract['id']),null,'object_id') as $id=>$object) {
-            $kind=WordHandoverDrafts::kind($object,$apartment);
-            $digests[$kind]??=OwnerWordTemplates::digest($db,$kind);
-            if (($pack['sources']['act-'.$id]['sha256']??null)!==$digests[$kind]) return false;
+        foreach (array_column($terms,null,'object_id') as $id=>$object) {
+            $actKind=WordHandoverDrafts::kind($object,$apartment);
+            $digests[$actKind]??=OwnerWordTemplates::digest($db,$actKind);
+            if (($pack['sources']['act-'.$id]['sha256']??null)!==$digests[$actKind]) return false;
         }
-        return true;
+        if (!in_array($kind,['office','mixed','apartment-person'],true)) return true;
+        $missing=[];
+        $plans=WordAppendixPlan::load($db,self::roomsWithPlan($terms),$missing);
+        return !$missing && Importer::canonicalJson($pack['plan_sources']??[])
+            ===Importer::canonicalJson(self::planFingerprints($plans));
     }
 
     private static function attach(PDO $db,string $fileId,string $entity,int $id,int $version,string $kind,string $filename,string $path,string $hash,string $mime): void
@@ -464,7 +478,7 @@ final class WordPack
                     $blankOfficeDeadline=$kind==='office'
                         && ($pack['values']['handover_deadline_words']??null)==='«___» ____________ 20___ года';
                     if (!$dated || $oldLayout || $blankOfficeDeadline || !WordSecurityTerms::matches($security,$pack['security']??null)
-                        || !self::ownerSourcesMatch($db,$contract,$pack)) {
+                        || !self::archiveSourcesMatch($db,$contract,$pack)) {
                         $pack=self::prepareArchive($db,$contract,(string)($_POST['request_key']??''),$created);
                     }
                     return [$contract,$pack];
@@ -480,8 +494,8 @@ final class WordPack
             if ($pack && !WordSecurityTerms::matches($security,$pack['security']??null)) {
                 throw new RuntimeException('Кратность обеспечения изменилась. Скачайте заполненные шаблоны заново из карточки договора.',409);
             }
-            if ($pack && !self::ownerSourcesMatch($db,$contract,$pack)) {
-                throw new RuntimeException('Шаблоны изменились. Скачайте заполненные шаблоны заново из карточки договора.',409);
+            if ($pack && !self::archiveSourcesMatch($db,$contract,$pack)) {
+                throw new RuntimeException('Шаблон или план помещения изменился. Скачайте заполненные документы заново из карточки договора.',409);
             }
         }
         if (!$pack || ($pack['entity']??null)!=='contract' || $pack['entity_id']!==(int)$contract['id']
