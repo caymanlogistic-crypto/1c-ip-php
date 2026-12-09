@@ -9,14 +9,16 @@ use RuntimeException;
 
 final class VariableExpenseInvoiceLines
 {
-    private const EXACT_NOVEMBER_CONTRACTS=[
-        1048=>['154-Ф',1030,'112Н/12'],
-        1049=>['140',1031,'166Н/16'],
-        970436=>['162',1010,'166Н/16'],
-        1033=>['125',1004,'409'],
-        1053=>['158',1004,'409'],
-        1040=>['141',1027,'406'],
-        1032=>['142',1025,'414'],
+    private const NOVEMBER_ROUNDING_RULES=[
+        1045=>['144',1028,null,'4.00'],
+        1046=>['157',1011,null,'4.00'],
+        1048=>['154-Ф',1030,'112Н/12','0.00'],
+        1049=>['140',1031,'166Н/16','4.00'],
+        970436=>['162',1010,'166Н/16','4.00'],
+        1033=>['125',1004,'409','0.00'],
+        1053=>['158',1004,'409','0.00'],
+        1040=>['141',1027,'406','0.00'],
+        1032=>['142',1025,'414','0.00'],
     ];
     private const SERVICE_LABELS=[
         'maintenance'=>'Переменная часть арендной платы (содержание помещения)',
@@ -60,15 +62,14 @@ final class VariableExpenseInvoiceLines
 
     public static function roundingLimit(array $contract,array $rooms): string
     {
-        $id=(int)($contract['id'] ?? 0);
-        if ($id===1046 && (string)($contract['number'] ?? '')==='157' && (int)($contract['party_id'] ?? 0)===1011) return '4.00';
-        $identity=self::EXACT_NOVEMBER_CONTRACTS[$id] ?? null;
-        if ($identity===null) return '2.00';
-        [$number,$party,$room]=$identity;
-        if ((string)$contract['number']!==$number || (int)$contract['party_id']!==$party || !isset($rooms[$room])) {
-            throw new RuntimeException('Сверьте договор и помещение, для которых нужны подтверждающие документы.',409);
+        $rule=self::NOVEMBER_ROUNDING_RULES[(int)($contract['id'] ?? 0)] ?? null;
+        if ($rule===null) return '2.00';
+        [$number,$party,$room,$limit]=$rule;
+        if ((string)($contract['number'] ?? '')!==$number || (int)($contract['party_id'] ?? 0)!==$party
+            || ($room!==null && !isset($rooms[$room]))) {
+            throw new RuntimeException('Сверьте договор, контрагента и помещение для расчёта счёта.',409);
         }
-        return '0.00';
+        return $limit;
     }
 
     public static function assessRounding(string $expected,string $total,string $limit): array
