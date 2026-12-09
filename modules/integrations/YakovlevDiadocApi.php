@@ -294,21 +294,28 @@ final class YakovlevDiadocApi
         throw new RuntimeException('Диадок не подтвердил однозначную связь с черновиком. Обновите статус после сверки документа.',409);
     }
 
-    public function rollbackClosingDraft(string $key,array $seller,array $buyer): void
+    public function rollbackClosingDraft(string $key,array $seller,array $buyer,array $expected=[],bool $requireReceipt=false): void
     {
         $this->assertClosing();
         $state=$this->receipts();
         $receipt=$state['drafts'][$key] ?? [];
+        if (($requireReceipt && !$receipt) || ($expected && (($receipt['message'] ?? null)!==($expected['message'] ?? null)
+            || ($receipt['entity'] ?? null)!==($expected['entity'] ?? null) || ($receipt['sha256'] ?? null)!==($expected['sha256'] ?? null)))) {
+            throw new RuntimeException('ERP не может подтвердить, какой черновик нужно удалить. Сверьте УПД в Диадоке.',409);
+        }
         if (!$receipt || !empty($receipt['removed'])) return;
-        if (empty($receipt['message'])) throw new RuntimeException('Сначала повторите сверку сохранения черновика Диадока.',409);
+        if (empty($receipt['message'])) throw new RuntimeException('Диадок не подтвердил, был ли создан черновик. Документы в 1С сохранены.',409);
         $query=['boxId'=>$seller['box'],'messageId'=>$receipt['message'],'entityId'=>$receipt['entity'],'injectEntityContent'=>'true'];
         $checked=$this->readDraft($query);
+        if (!empty($checked['DraftIsTransformedToMessageIdList'])) {
+            throw new RuntimeException('УПД уже отправлен из Диадока. Документы в 1С сохранены.',409);
+        }
         if (!$this->absentDraft($checked)) {
             $this->assertClosingReceipt($checked,$receipt,$seller,$buyer);
-        } elseif (!$checked || !empty($checked['DraftIsTransformedToMessageIdList'])) {
+        } elseif (!$checked) {
             throw new RuntimeException('Диадок не подтвердил, что черновик был удалён без отправки.',409);
         }
-        $deleted=$this->removeDraft($state,$seller,$buyer,$receipt['message'],$key);
+        $deleted=$this->removeDraft($state,$seller,$buyer,$receipt['message'],$key,strict:true);
         if (empty($deleted['removed'])) throw new RuntimeException('Удаление черновика пока не подтверждено.',409);
     }
 

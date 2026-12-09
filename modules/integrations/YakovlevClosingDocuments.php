@@ -112,13 +112,19 @@ final class YakovlevClosingDocuments
             // Rollback verifies the original document without relying on VAT mode.
             unset($expected[YakovlevClosingSale::WITHOUT_VAT]);
             $sale=$this->onec->get('sale',$intent['sale']);
+            if (!empty($intent['expense_contract'])
+                && ($expected[YakovlevClosingSale::ADVANCE_METHOD] ?? null)==='Автоматически'
+                && ($sale[YakovlevClosingSale::ADVANCE_METHOD] ?? null)===YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES) {
+                $expected[YakovlevClosingSale::ADVANCE_METHOD]=YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES;
+            }
             if ($sale) $sale=$this->verifiedSale($sale,$expected);
             $record=$this->issued($intent);
-            if (isset($intent['xml_path'])) {
+            if (isset($intent['xml_path']) || !empty($intent['was_saved'])) {
                 self::stage($intent,$persist,'Удаление черновика Диадока');
                 [$seller,$buyer]=$intent['case']['boxes'];
                 $this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api)=>
-                    $api->rollbackClosingDraft($intent['operation'],$seller,$buyer));
+                    $api->rollbackClosingDraft($intent['operation'],$seller,$buyer,$intent['draft'] ?? [],
+                        requireReceipt:!empty($intent['was_saved'])));
             }
             if ($sale && !empty($sale['ЭтоУниверсальныйДокумент'])) {
                 self::stage($intent,$persist,'Снятие признака УПД');
@@ -142,7 +148,7 @@ final class YakovlevClosingDocuments
             }
         }
         $intent['state']='rolled_back';
-        self::stage($intent,$persist,'Пробный выпуск откачен');
+        self::stage($intent,$persist,!empty($intent['expense_contract']) ? 'УПД откачен' : 'Пробный выпуск откачен');
     }
 
     private function preflight(array $intent,array $invoice): array
