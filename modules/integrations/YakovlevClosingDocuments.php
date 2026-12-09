@@ -22,8 +22,9 @@ final class YakovlevClosingDocuments
     public function issue(array &$intent,array $invoice,Closure $persist): void
     {
         $basis=$intent['basis'];
+        $variableExpense=!empty($intent['expense_contract']);
         if (!isset($intent['case'])) {
-            if (!empty($intent['expense_contract'])) throw new \InvalidArgumentException('ONEC_EXPENSE_UPD_CASE');
+            if ($variableExpense) throw new \InvalidArgumentException('ONEC_EXPENSE_UPD_CASE');
             $intent['case']=$this->preflight($intent,$invoice);
             $persist($intent);
         }
@@ -31,16 +32,16 @@ final class YakovlevClosingDocuments
         $expected=self::saleBody($case['sale_body']);
         $expected[YakovlevClosingSale::WITHOUT_VAT]=false;
         $sale=$this->onec->get('sale',$intent['sale']);
-        if (!empty($intent['expense_contract'])
+        if ($variableExpense
             && ($expected[YakovlevClosingSale::ADVANCE_METHOD] ?? null)!==YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES) {
             $expected[YakovlevClosingSale::ADVANCE_METHOD]=YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES;
-            if ($sale) $this->verifiedSale($sale,$expected);
+            if ($sale) $this->verifiedSale($sale,$expected,$variableExpense);
             $intent['case']['sale_body']=OnecMapping::json($expected);
             $persist($intent);
         }
         if (!$sale) {
             foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month']) as $existing) {
-                if (YakovlevClosingSale::duplicate($existing,$basis,exactInvoice:!empty($intent['expense_contract']))) {
+                if (YakovlevClosingSale::duplicate($existing,$basis,exactInvoice:$variableExpense)) {
                     throw new RuntimeException('В 1С уже есть реализация по этому счёту или месяцу. Сверьте её перед выпуском.',409);
                 }
             }
@@ -48,17 +49,17 @@ final class YakovlevClosingDocuments
             $this->onec->create('sale',$expected);
             $sale=$this->onec->get('sale',$intent['sale']);
         }
-        $sale=$this->verifiedSale($sale,$expected);
+        $sale=$this->verifiedSale($sale,$expected,$variableExpense);
         if (!$sale['Posted']) {
             self::stage($intent,$persist,'Проведение реализации');
             $this->onec->setSalePosted($intent['sale'],true);
-            $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+            $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected,$variableExpense);
         }
         if (!$sale['Posted']) throw new RuntimeException('1С не подтвердила проведение реализации.',409);
         if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==true) {
             self::stage($intent,$persist,'Признак УПД в 1С');
             $this->onec->setUniversal($intent['sale'],$sale['DataVersion'] ?? '',true);
-            $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+            $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected,$variableExpense);
         }
         if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==true || !$sale['Posted']) throw new RuntimeException('1С не подтвердила режим УПД.',409);
 
@@ -107,17 +108,18 @@ final class YakovlevClosingDocuments
 
     public function rollback(array &$intent,Closure $persist): void
     {
+        $variableExpense=!empty($intent['expense_contract']);
         if (isset($intent['case'])) {
             $expected=self::saleBody($intent['case']['sale_body']);
             // Rollback verifies the original document without relying on VAT mode.
             unset($expected[YakovlevClosingSale::WITHOUT_VAT]);
             $sale=$this->onec->get('sale',$intent['sale']);
-            if (!empty($intent['expense_contract'])
+            if ($variableExpense
                 && ($expected[YakovlevClosingSale::ADVANCE_METHOD] ?? null)==='Автоматически'
                 && ($sale[YakovlevClosingSale::ADVANCE_METHOD] ?? null)===YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES) {
                 $expected[YakovlevClosingSale::ADVANCE_METHOD]=YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES;
             }
-            if ($sale) $sale=$this->verifiedSale($sale,$expected);
+            if ($sale) $sale=$this->verifiedSale($sale,$expected,$variableExpense);
             $record=$this->issued($intent);
             if (isset($intent['xml_path']) || !empty($intent['was_saved'])) {
                 self::stage($intent,$persist,'Удаление черновика Диадока');
@@ -129,7 +131,7 @@ final class YakovlevClosingDocuments
             if ($sale && !empty($sale['ЭтоУниверсальныйДокумент'])) {
                 self::stage($intent,$persist,'Снятие признака УПД');
                 $this->onec->setUniversal($intent['sale'],$sale['DataVersion'] ?? '',false);
-                $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+                $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected,$variableExpense);
                 if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==false) throw new RuntimeException('1С не подтвердила снятие признака УПД.',409);
             }
             if ($record=$this->issued($intent)) {
@@ -142,13 +144,13 @@ final class YakovlevClosingDocuments
             if ($sale) {
                 self::stage($intent,$persist,'Удаление реализации 1С');
                 if ($sale['Posted']) $this->onec->setSalePosted($intent['sale'],false);
-                $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected);
+                $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected,$variableExpense);
                 if ($sale['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения реализации.',409);
                 $this->onec->delete('sale',$intent['sale'],$sale['DataVersion'] ?? '');
             }
         }
         $intent['state']='rolled_back';
-        self::stage($intent,$persist,!empty($intent['expense_contract']) ? 'УПД откачен' : 'Пробный выпуск откачен');
+        self::stage($intent,$persist,$variableExpense ? 'УПД откачен' : 'Пробный выпуск откачен');
     }
 
     private function preflight(array $intent,array $invoice): array
@@ -288,13 +290,13 @@ final class YakovlevClosingDocuments
         return $body;
     }
 
-    private function verifiedSale(?array $row,array $expected): array
+    private function verifiedSale(?array $row,array $expected,bool $variableExpense): array
     {
         if ($row && ($expected[YakovlevClosingSale::ADVANCE_METHOD] ?? null)===YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES
             && ($row[YakovlevClosingSale::ADVANCE_METHOD] ?? null)!==YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES) {
             throw new RuntimeException('В реализации по переменной части в 1С выберите «Аванс не зачитывается». Затем продолжите выпуск.',409);
         }
-        if (!$row || !YakovlevClosingSale::verify($row,$expected)) throw new RuntimeException('1С вернула другую реализацию. Сверьте её перед продолжением.',409);
+        if (!$row || !YakovlevClosingSale::verify($row,$expected,$variableExpense)) throw new RuntimeException('Данные реализации в 1С отличаются от сохранённых в ERP. Проверьте реализацию перед продолжением.',409);
         if (array_key_exists(YakovlevClosingSale::WITHOUT_VAT,$expected)
             && ($row[YakovlevClosingSale::WITHOUT_VAT] ?? null)!==$expected[YakovlevClosingSale::WITHOUT_VAT]) {
             throw new RuntimeException('1С не подтвердила учёт НДС в реализации. Проверьте режим НДС в 1С.',409);

@@ -187,6 +187,24 @@ try {
     $documents->issue($intent,[],static function():void {});
     check(count($writes)===$count,'Repeat with existing posted 1C references performs no write.');
 
+    $link='СчетНаОплатуПокупателю_Key';
+    foreach ($rows[$sale]['Услуги'] as &$service) $service[$link]='00000000-0000-0000-0000-000000000000';
+    unset($service);
+    $expected=(new ReflectionMethod(YakovlevClosingDocuments::class,'saleBody'))->invoke(null,$intent['case']['sale_body']);
+    $mixed=$rows[$sale];
+    $mixed['Услуги'][0][$link]=$invoice;
+    $wrongLine=$rows[$sale];
+    $wrongLine['Услуги'][0][$link]=Support::uuid();
+    $wrongHeader=array_replace($rows[$sale],[$link=>Support::uuid()]);
+    check(YakovlevClosingSale::verify($rows[$sale],$expected,variableExpense:true)
+        && !YakovlevClosingSale::verify($rows[$sale],$expected)
+        && !YakovlevClosingSale::verify($mixed,$expected,variableExpense:true)
+        && !YakovlevClosingSale::verify($wrongLine,$expected,variableExpense:true)
+        && !YakovlevClosingSale::verify($wrongHeader,$expected,variableExpense:true),
+        'Only variable expenses without advance offset accept the expected invoice solely in the header.');
+    $documents->issue($intent,[],static function():void {});
+    check(count($writes)===$count,'Reading the invoice link in the header does not recreate posted documents.');
+
     $intent['formed']='2026-12-09T15:00:00+03:00';
     $details=$intent['case'];
     $details['reference']['rent']['buyer']['edo']='2BM-1234567890-123456789-202601110000000000001';
@@ -280,7 +298,7 @@ try {
         $withDiadoc->rollback($intent,static function():void {});
         check($intent['state']==='rolled_back' && $recycledDrafts===1 && !isset($rows[$sale]) && !isset($rows[$upd]) && isset($rows[$invoice])
             && !in_array($invoice,array_column($writes,1),true),
-            'Rollback deletes only the original draft and linked 1C closing records, including after the legacy advance correction.');
+            'Rollback deletes only the original draft and linked 1C closing records after the legacy advance correction clears service invoice links.');
         $before=count($writes);
         $withDiadoc->rollback($intent,static function():void {});
         check(count($writes)===$before && $recycledDrafts===1,'Repeating a completed rollback has no external effect.');
