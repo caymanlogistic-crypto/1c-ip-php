@@ -48,7 +48,7 @@ final class VariableExpenses
 
     public static function registry(PDO $db,string $month): array
     {
-        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_amount'=>0,'needs_sources'=>0,'needs_pricing'=>0,'not_billed'=>0,
+        $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_sources'=>0,'needs_pricing'=>0,'not_billed'=>0,
             'approved_total'=>'0.00','noncompensated_total'=>'0.00','onec'=>0,'sent'=>0,'drafts'=>0,'without_edo'=>0];
         $rooms = $groups = $compensations = $accountShares = $adjustments = [];
         if ($month !== self::MONTH) return compact('summary','rooms','groups','accountShares');
@@ -169,19 +169,13 @@ final class VariableExpenses
             }
             unset($basisRoom);
             $basis = [$month,$basisRooms,$group['conflicts']];
-            $group['requires_review'] = false;
             foreach ($group['rooms'] as $room) {
                 if (count($room['days'])===$monthDays) continue;
-                // Ask for fresh approval of partial-month amounts decided before proration.
-                $group['requires_review'] = true;
                 $basis[] = 'calendar-day-proration';
                 break;
             }
             $group['saved'] = Importer::decodeExact($facts[$month.':'.$id] ?? '{}');
             if (isset($adjustments[$id])) {
-                if (!$group['requires_review'] && ($group['saved']['amount'] ?? null)==='0.00') {
-                    $group['previous_basis'] = hash('sha256',Importer::canonicalJson($basis));
-                }
                 $basis['positive_adjustments'] = $adjustments[$id];
                 $group['amount_with_adjustments'] = $group['compensation_total'];
             }
@@ -289,11 +283,7 @@ final class VariableExpenses
         $amount = self::confirmedAmount($group);
         if ($amount===null) {
             if (empty($saved['invoice_number'])) {
-                $counter=match (true) {
-                    !$group['ready']=>'needs_sources',
-                    self::pricingUnavailable($group)=>'needs_pricing',
-                    default=>'needs_amount',
-                };
+                $counter=$group['ready'] ? 'needs_pricing' : 'needs_sources';
                 $summary[$counter]++;
             }
         } elseif (bccomp($amount,'0',2)>0) {
@@ -317,21 +307,16 @@ final class VariableExpenses
     public static function confirmedAmount(array $group): ?string
     {
         $saved = $group['saved'];
-        $current = self::currentConfirmation($group);
-        if (isset($saved['invoice_number'])) return $current ? $saved['amount'] : null;
+        if (isset($saved['invoice_number'])) return self::currentConfirmation($group) ? $saved['amount'] : null;
         if (!$group['ready']) return null;
-        if (($saved['amount'] ?? null)==='0.00'
-            && ($current || (isset($group['previous_basis']) && $group['previous_basis']===($saved['basis'] ?? null)))) return '0.00';
+        if (($saved['amount'] ?? null)==='0.00') return '0.00';
         if (self::pricingUnavailable($group)) return null;
-        if (($group['requires_review'] ?? true)===false) {
-            return self::expectedAmount($group) ?? $group['compensation_total'];
-        }
-        return $current ? $saved['amount'] : null;
+        return self::expectedAmount($group) ?? $group['compensation_total'];
     }
 
     public static function canWithdraw(array $group,array $job): bool
     {
-        return ($group['requires_review'] ?? false) && isset($group['saved']['amount'])
+        return ($group['saved']['amount'] ?? null)==='0.00'
             && !isset($group['saved']['invoice_number']) && (!$job || $job['state']==='rolled_back');
     }
 
@@ -504,35 +489,13 @@ final class VariableExpenses
         $event=[];
         if ($action===self::WITHDRAW) {
             if (!self::canWithdraw($group,$job)) {
-                throw new RuntimeException('Снять подтверждение можно до оформления счёта в 1С.',409);
+                throw new RuntimeException('Снять исключение можно до оформления счёта в 1С.',409);
             }
             $event['previous_amount']=$saved['amount'];
             $saved=['basis'=>$group['basis']];
-            $message='Подтверждение суммы снято.';
+            $message='Исключение из выпуска снято.';
         } elseif ($action===self::REVIEW) {
-            if (!$group['ready'] || isset($saved['invoice_number'])) {
-                throw new RuntimeException('Подтвердить сумму можно после сверки квитанций и до создания счёта в 1С.',409);
-            }
-            if (!$group['requires_review']) {
-                throw new RuntimeException('За полный месяц сумма рассчитывается автоматически.',409);
-            }
-            $amount = trim((string)($input['amount'] ?? ''));
-            if (preg_match('/^\d{1,3}(?:[ \x{00A0}\x{202F}]\d{3})+(?:[,.]\d{1,2})?$/uD',$amount)) {
-                $amount = preg_replace('/[ \x{00A0}\x{202F}]/u','',$amount);
-            }
-            $amount = Service::money(str_replace(',','.',$amount));
-            if ($amount!=='0.00') {
-                if (self::pricingUnavailable($group)) {
-                    throw new RuntimeException('Проверьте объёмы и тарифы в строках счёта.',409);
-                }
-                $expected = self::expectedAmount($group);
-                if ($expected!==null && $amount!==$expected) {
-                    throw new RuntimeException('Подтвердите рассчитанную сумму счёта — '.Controller::money($expected).'.',409);
-                }
-            }
-            $saved = ['basis'=>$group['basis'],'amount'=>$amount,'contract'=>$group['contract'],'rooms'=>$group['rooms'],
-                'reviewed_by'=>(int)$actor['id']];
-            $message = bccomp($amount,'0',2)>0 ? 'Сумма счёта подтверждена.' : 'Счёт по договору не требуется.';
+            throw new RuntimeException('Сумма счёта рассчитывается автоматически.',409);
         } else {
             if (!isset($saved['invoice_number'])) {
                 $amount = self::confirmedAmount($group);

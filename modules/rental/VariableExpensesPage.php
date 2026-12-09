@@ -28,7 +28,6 @@ final class VariableExpensesPage
             .($summary['check'] ? '<div>Нужно проверить занятость <strong>'.$summary['check'].'</strong></div>' : '')
             .($summary['needs_sources'] ? '<div>Нужно уточнить данные по договорам <strong>'.$summary['needs_sources'].'</strong></div>' : '')
             .($summary['needs_pricing'] ? '<div>Договоров на сверке строк счёта <strong>'.$summary['needs_pricing'].'</strong></div>' : '')
-            .($summary['needs_amount'] ? '<div>Квитанции и даты сверены, нужно подтвердить суммы по договорам <strong>'.$summary['needs_amount'].'</strong></div>' : '')
             .($summary['approved'] ? '<div>Рассчитано счетов <strong>'.$summary['approved'].'</strong></div>' : '')
             .($summary['onec'] ? '<div>Оформлено в 1С <strong>'.$summary['onec'].'</strong> · черновики Диадока <strong>'
                 .$summary['drafts'].'</strong> · отправлено в ЭДО <strong>'.$summary['sent'].'</strong></div>' : '');
@@ -139,7 +138,6 @@ final class VariableExpensesPage
                 .Controller::money($summary['approved_total']).'</strong></span>'
             .($summary['needs_sources'] ? '<span>Договоров с неполными данными <strong>'.$summary['needs_sources'].'</strong></span>' : '')
             .($summary['needs_pricing'] ? '<span>Договоров на сверке строк счёта <strong>'.$summary['needs_pricing'].'</strong></span>' : '')
-            .($summary['needs_amount'] ? '<span>Договоров к подтверждению суммы <strong>'.$summary['needs_amount'].'</strong></span>' : '')
             .'<span>Расходы за дни без аренды <strong>'.Controller::money($summary['noncompensated_total']).'</strong></span>'
             .($summary['not_billed'] ? '<span>Договоров без счёта <strong>'.$summary['not_billed'].'</strong></span>' : '')
             .'</div></div>';
@@ -192,7 +190,7 @@ final class VariableExpensesPage
     private static function detailsLink(string $month,string $flag,int $id): string
     {
         $url = View::e(self::route($month,$flag).'&contract='.$id);
-        return '<a class="btn btn-secondary" href="'.$url.'" data-rental-open="'.$url.'">Расчёт</a>';
+        return '<a class="btn btn-secondary" href="'.$url.'" data-rental-open="'.$url.'">Подробнее</a>';
     }
 
     private static function rowAction(string $month,string $flag,array $group,array $job,array $previewSettings,
@@ -201,14 +199,13 @@ final class VariableExpensesPage
         $id=(int)$group['contract']['id'];
         if ($canManage && VariableExpenses::canWithdraw($group,$job)) {
             return self::form(null,VariableExpenses::WITHDRAW,$group,$month,$flag,
-                '<button class="btn btn-danger" type="submit">Снять подтверждение</button>');
+                '<button class="btn btn-danger" type="submit">Снять исключение</button>');
         }
         $previewKind=self::previewKind($group,$previewSettings,$canUseIssueProfile);
-        if ($canManage && $previewKind!==null && self::canPreview($group,$job,$previewKind)
-            && (!$group['requires_review'] || VariableExpenses::confirmedAmount($group)!==null)) {
+        if ($canManage && $previewKind!==null && self::canPreview($group,$job,$previewKind)) {
             return self::previewLink($month,$flag,$id);
         }
-        if ($canManage && VariableExpenses::confirmedAmount($group)==='0.00' && !$group['requires_review']
+        if ($canManage && VariableExpenses::confirmedAmount($group)==='0.00'
             && !isset($group['saved']['invoice_number']) && (!$job || $job['state']==='rolled_back')) return '';
         return self::detailsLink($month,$flag,$id);
     }
@@ -327,14 +324,11 @@ final class VariableExpensesPage
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
         }
         if ($amount!==null) {
-            $label = $group['requires_review'] ? 'Сумма подтверждена.' : 'Сумма рассчитана автоматически.';
-            return '<strong class="registry-ui-success">'.$label.'</strong>'
+            return '<strong class="registry-ui-success">Сумма рассчитана автоматически.</strong>'
                 .(!empty($group['invoice_profile_stale']) || !empty($group['preview_calculation_failed'])
                     ? '<div>Счёт пока недоступен. Требуется сверка строк для 1С.</div>' : '');
         }
-        if (isset($saved['amount'])) return '<span class="registry-ui-error">Данные расчёта изменились. Подтвердите сумму ещё раз.</span>';
-        if ($room['contract']['status']==='reconciling') return 'Договор на финальной сверке. Нужно подтвердить сумму счёта.';
-        return 'Доля за дни аренды рассчитана. Подтвердите сумму счёта.';
+        return 'Сумма счёта пока недоступна.';
     }
 
     private static function dateText(string $date): string
@@ -398,12 +392,6 @@ final class VariableExpensesPage
             } elseif (!$recorded && $group['ready'] && $confirmedAmount!=='0.00' && bccomp($group['compensation_total'],'0',2)>0) {
                 $body .= RentalUI::alert(self::previewProblem($group),'','warning');
             }
-            if (!$recorded && $group['ready'] && $group['requires_review'] && !VariableExpenses::pricingUnavailable($group)) {
-                $amount = $confirmedAmount ?? $group['invoice_total'] ?? $group['preview_total'] ?? $group['compensation_total'];
-                $body .= self::form('variable-review',VariableExpenses::REVIEW,$group,$month,$flag,
-                    Controller::input('amount','Сумма счёта, ₽ · 0, если счёт не нужен',$amount));
-                $actions .= self::submit('variable-review',$confirmedAmount!==null ? 'Обновить сумму' : 'Подтвердить сумму');
-            }
             if ($recorded && ($saved['edo'] ?? '')!=='sent') {
                 $fields = DirectoryUi::select('edo','Отправка счёта',[
                     ''=>'Ожидает отправки','sent'=>'Отправлен в Диадоке','no_exchange'=>'Нет активного обмена',
@@ -411,11 +399,8 @@ final class VariableExpensesPage
                 $body .= self::form('variable-record',VariableExpenses::RECORD,$group,$month,$flag,$fields);
                 $actions .= self::submit('variable-record','Сохранить отметку об ЭДО');
             }
-            if (!$recorded && bccomp($confirmedAmount ?? '0','0',2)>0) {
-                if (!isset($group['preview_total']) || $group['requires_review']) {
-                    $body .= '<p>'.($group['requires_review'] ? 'Подтверждено ' : 'Рассчитано автоматически ')
-                        .Controller::money($confirmedAmount).'.</p>';
-                }
+            if (!$recorded && bccomp($confirmedAmount ?? '0','0',2)>0 && !isset($group['preview_total'])) {
+                $body .= '<p>Рассчитано автоматически '.Controller::money($confirmedAmount).'.</p>';
             }
         }
         return RentalUI::reviewModal('Расчёт счёта',$body,$actions,DocumentSchedulePage::MENU_KEY,
@@ -551,7 +536,7 @@ final class VariableExpensesPage
                 !$group['ready']=>'Нужно сверить данные',
                 ($rounding['allowed'] ?? true)===false && $amount!=='0.00'=>View::e(self::roundingProblem($rounding)),
                 VariableExpenses::pricingUnavailable($group) && $amount!=='0.00'=>'Нужно сверить строки квитанций и услуги в 1С',
-                $amount===null=>'Нужно подтвердить сумму',
+                $amount===null=>'Сумма счёта пока недоступна',
                 $amount==='0.00'=>'Счёт не требуется',
                 $trialContract!==null=>'В текущую пробу не входит',
                 default=>'Выпуск по договору пока недоступен',
