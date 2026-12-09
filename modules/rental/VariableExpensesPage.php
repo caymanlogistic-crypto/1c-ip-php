@@ -678,7 +678,8 @@ final class VariableExpensesPage
             'complete'=>'<div class="registry-ui-success">УПД № '.View::e($job['number']).' от '.self::dateText($job['date'])
                 .'. '.View::e($job['edo_reason'] ?? 'Сохранён в черновиках Диадока.').'</div>',
             'failed'=>'<div class="registry-ui-danger">'.View::e($job['error']).'</div>',
-            default=>'<div class="registry-ui-info">'.View::e(!$busy ? 'Выпуск УПД ожидает продолжения.'
+            default=>'<div class="'.($busy ? 'registry-ui-status registry-ui-info' : 'registry-ui-info').'">'
+                .View::e(!$busy ? 'Выпуск УПД ожидает продолжения.'
                 : ($job['state']==='queued' ? 'УПД в очереди' : 'Оформляется УПД · '.($job['stage'] ?? 'сверка счёта'))).'</div>',
         };
     }
