@@ -42,8 +42,15 @@ try {
     check((string) $workbook->definedNames->definedName[0] === "'Свободные площади'!\$A\$1:\$H\$10"
         && (string) $workbook->definedNames->definedName[1] === "'Свободные площади'!\$1:\$5",
         'Print range includes the data and the heading repeats');
+    $hiddenColumns = [];
+    foreach ($sheet->cols->col as $column) {
+        if ((string) $column['hidden'] === '1') $hiddenColumns[] = (int) $column['min'];
+    }
+    check($hiddenColumns === [5, 6], 'Hide only the tenant and lease period columns');
     $rows = $sheet->sheetData->row;
     check(count($rows) === 10, 'Two objects, two subtotals and one grand total');
+    check((string) $rows[4]->c[7]->is->t === 'Простой, дней'
+        && (string) $rows[6]->c[7]->is->t === '', 'Keep idle days visible without rate-coverage labels');
     check((string) $rows[5]->c[0]->is->t === '26Н/26' && (string) $rows[5]->c[4]->is->t === $current['name']
         && (string) $rows[5]->c[5]->is->t === '01.08.2026–09.10.2026',
         'Office comes first with its exact designation, tenant and period');

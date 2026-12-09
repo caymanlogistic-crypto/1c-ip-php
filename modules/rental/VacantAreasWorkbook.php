@@ -82,9 +82,10 @@ final class VacantAreasWorkbook
             .'<sheetViews><sheetView workbookViewId="0" showGridLines="0">'
             .'<pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
             .'<sheetFormatPr defaultRowHeight="16"/><cols>';
-        foreach ([17, 17, 7, 14, 29, 23, 24, 15] as $index => $width) {
+        foreach ([23, 23, 10, 20, 29, 23, 32, 19] as $index => $width) {
             $column = $index + 1;
-            $xml .= '<col min="'.$column.'" max="'.$column.'" width="'.$width.'" customWidth="1"/>';
+            $hidden = in_array($column, [5, 6], true) ? ' hidden="1"' : '';
+            $xml .= '<col min="'.$column.'" max="'.$column.'" width="'.$width.'" customWidth="1"'.$hidden.'/>';
         }
         $xml .= '</cols><sheetData>'
             .'<row r="1" ht="26" customHeight="1">'.self::textCell('A1', self::SHEET, 1).'</row>'
@@ -149,7 +150,7 @@ final class VacantAreasWorkbook
                 ? self::date($item['previous_start']).'–'.self::date($item['previous_end'])
                 : 'до '.self::date($item['previous_end']);
         }
-        $height = max(1, (int) ceil(mb_strlen($name) / 15), (int) ceil(mb_strlen($tenant) / 25)) * 13 + 3;
+        $height = max(1, (int) ceil(mb_strlen($name) / 20)) * 13 + 3;
         return '<row r="'.$row.'" ht="'.min($height, 409).'" customHeight="1">'
             .self::textCell('A'.$row, $name, $style)
             .self::textCell('B'.$row, self::typeLabel($object['type']), $style)
@@ -190,7 +191,7 @@ final class VacantAreasWorkbook
             .self::textCell('B'.$row, '', 3)
             .self::textCell('C'.$row, '', 3)
             .self::formulaCell('D'.$row, 'IF(COUNT('.$areaCells.')=0,"—",SUM('.$areaCells.'))', $withArea ? $area : null, 9)
-            .self::textCell('E'.$row, 'Ставок: '.$priced.' из '.$count, 3)
+            .self::textCell('E'.$row, '', 3)
             .self::textCell('F'.$row, '', 3)
             .self::formulaCell('G'.$row, 'IF(COUNT('.$amountCells.')=0,"—",SUM('.$amountCells.'))', $priced ? $amount : null, 9)
             .self::textCell('H'.$row, '', 3).'</row>';
