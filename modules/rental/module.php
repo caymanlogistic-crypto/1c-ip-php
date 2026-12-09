@@ -29,6 +29,7 @@ $routes['/rental/initial-invoice']=[\Modules\Rental\InitialInvoiceCard::class,'c
 $routes[\Modules\Rental\InitialInvoicePreview::URL]=[\Modules\Rental\InitialInvoicePreview::class,'archive'];
 $routes[\Modules\Rental\OnecRequest::URL]=[\Modules\Rental\OnecRequestCard::class,'page'];
 $routes['/rental/payment-terms']=[\Modules\Rental\LeasePaymentTermsCard::class,'card'];
+$routes[\Modules\Rental\ClosingWord::URL]=[\Modules\Rental\ClosingWord::class,'download'];
 $routes['/rental/expiry-notice']=[\Modules\Rental\ExpiryNoticeCard::class,'page'];
 $routes['/rental/acts']=[\Modules\Rental\PremisesActsCard::class,'card'];
 $routes['/rental/services']=[\Modules\Rental\RentalServicesCard::class,'listing'];

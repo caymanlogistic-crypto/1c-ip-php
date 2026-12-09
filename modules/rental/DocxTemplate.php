@@ -349,7 +349,7 @@ final class DocxTemplate
             try {
                 if ($planSlot!==null) {
                     $document=$documents['word/document.xml'];
-                    WordAppendixPlan::append($document,$planSlot,$out,$plans);
+                    WordAppendixPlan::append($document,$planSlot,$out,$plans,WordAppendixPlan::number($kind));
                     $changed['word/document.xml']=$document->saveXML();
                 }
                 foreach ($changed as $name=>$bytes) if (!$out->addFromString($name,$bytes)) throw new RuntimeException('Не удалось сохранить поля Word.');

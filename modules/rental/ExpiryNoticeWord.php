@@ -1,0 +1,71 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Rental;
+
+use PDO;
+use RuntimeException;
+
+final class ExpiryNoticeWord
+{
+    private const TEMPLATES=[
+        'D26'=>['expiry-d26.docx','d67660ccebb6e6378c56838b1dd229908b34a1d9d27e78031ae472296001ec43'],
+        'D27'=>['expiry-d27.docx','61c7c3b66667b11f6eafd038ccfb28aeebca4f540ae04d44ef010d429151e18c'],
+    ];
+
+    public static function build(PDO $db,array $offer,string $target): void
+    {
+        [$name,$sha]=self::TEMPLATES[$offer['template']] ?? throw new RuntimeException('Неизвестный шаблон уведомления.',422);
+        $path=__DIR__.'/templates/'.$name;
+        if (!is_file($path) || !hash_equals($sha,hash_file('sha256',$path))) {
+            throw new RuntimeException('Исходник уведомления изменился.',409);
+        }
+        $vat=$offer['vat'] ?? $db->query('SELECT vat FROM organization WHERE id=1')->fetchColumn();
+        $vat=$vat!==false && $vat!==null ? rtrim(rtrim(bcadd((string)$vat,'0',4),'0'),'.') : '';
+        $reference=match ($vat) {
+            '5','7'=>'п. 8 ст. 164 НК',
+            '22'=>'п. 3 ст. 164 НК',
+            default=>'',
+        };
+        $values=array_intersect_key($offer,array_flip(DocxTemplate::fields($path)));
+        $values['landlord']=preg_replace('/^ИП\s+/u','Индивидуальный предприниматель ',$offer['landlord']);
+        $values['party']=$offer['party_document_name'] ?? $offer['party'];
+        // The channel recipient is retained for delivery, but the letter uses the party and its confirmed signer.
+        $values['recipient_name']=$offer['recipient_name'] ?? '';
+        foreach (['notice_date','contract_date','old_end','new_start','new_end','response_due'] as $field) {
+            $values[$field]=Documents::dateText($offer[$field]);
+        }
+        $vatClause=$reference==='' ? '' : ' (в т. ч. НДС '.$vat.' % ('.$reference.'))';
+        $defaults=[
+            'recipient_title'=>'Руководителю',
+            'renewal_basis'=>'В соответствии с п. 2.3 указанного Договора, Арендатор обладает преимущественным правом на заключение договора аренды на новый срок на условиях, соответствующих сложившейся рыночной ситуации.',
+            'notice_basis'=>'Пунктом 5.2.20. Договора установлено, что за месяц до истечения срока действия Договора Арендатор обязан письменно уведомить Арендодателя о желании заключить Договор на новый срок, в случае наличия такого желания.',
+            'utilities_terms'=>'Порядок оплаты коммунальных и эксплуатационных услуг: пропорционально занимаемой площади Помещения, оплата коммунальных платежей в размере, указанном в Счете Арендодателя'.$vatClause.', в срок, не позднее 5 (пяти) банковских дней с момента их получения.',
+            'index_terms'=>'Индексация арендной платы не чаще одного раза в год, и не более чем на 10 (десять) %, установленной за предыдущий период.',
+        ];
+        if ($offer['template']==='D26') {
+            $values['unchanged_terms']='Размер постоянной арендной платы и обеспечительного платежа остаются без изменения.';
+        } else {
+            $values['new_amount']=self::amount($offer['new_amount'],$vat,$reference);
+            $defaults['payment_terms']='Порядок оплаты: Арендная плата вносится ежемесячно, не позднее 25-го числа текущего месяца за следующий месяц.';
+            $security=$offer['security_amount'] ?? null;
+            $defaults['security_terms']='Обеспечительный платеж: '.($security===null
+                ? '____________________'
+                : self::amount($security,$vat,$reference)).'.';
+        }
+        foreach ($defaults as $field=>$text) {
+            if (trim((string)($values[$field] ?? ''))==='') $values[$field]=$text;
+        }
+        DocxTemplate::build($path,$values,'expiry',$target,[
+            'landlord','number','notice_date','party','contract_number','contract_date','old_end','new_start','new_end','response_due','signer',
+        ]);
+    }
+
+    private static function amount(string $gross,string $vat,string $reference): string
+    {
+        if ($reference==='' || bccomp($gross,'0',2)===0) return Documents::amountText($gross).' руб.';
+        $split=WordGenerationData::moneyFields($gross,$vat,'amount');
+        return explode(',',Documents::amountText($split['amount_net']))[0].' ('.$split['amount_net_words'].') руб. '
+            .$split['amount_net_kopecks'].' коп., кроме того НДС по ставке '.$vat.'% в размере '.$split['amount_vat'].' руб. ('.$reference.')';
+    }
+}

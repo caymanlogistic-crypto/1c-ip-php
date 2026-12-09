@@ -10,19 +10,20 @@ final class WordHandoverDrafts
 {
     private const PER_OBJECT=['area','room_numbers','floor','floor_words','cadastre_numbers','passes_count'];
 
-    public static function plan(PDO $db,array $terms): array
+    public static function plan(PDO $db,array $terms,bool $apartment=false): array
     {
         $acts=[];$sources=[];
         foreach (array_column($terms,null,'object_id') as $id=>$object) {
-            $kind=self::kind($object);
+            $kind=self::kind($object,$apartment);
             $sources[$kind]??=OriginalDocuments::resolve($db,$kind,0);
             $acts[$id]=['object'=>$object,'source'=>$sources[$kind]];
         }
         return $acts;
     }
 
-    public static function kind(array $object): string
+    public static function kind(array $object,bool $apartment=false): string
     {
+        if ($apartment) return 'apartment-handover';
         return in_array($object['type'],TemplateAssets::PARKING_TYPES,true)?'parking-handover':'handover';
     }
 

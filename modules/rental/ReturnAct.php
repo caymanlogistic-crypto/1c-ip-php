@@ -208,6 +208,7 @@ final class ReturnAct
         }
         $body = self::summary($state).self::history(DB::pdo(),(int)$contract['id']);
         if ($state['confirmed'] || !empty($state['not_applicable'])) return RentalUI::modal('Акт возврата помещения', $body, '', 'reconciliation');
+        $body.=ClosingWord::links($contract,true);
         $token = View::e(Http::csrf());
         $common = '<input type="hidden" name="_csrf" value="'.$token.'">'
             .'<input type="hidden" name="id" value="'.(int)$contract['id'].'">'
