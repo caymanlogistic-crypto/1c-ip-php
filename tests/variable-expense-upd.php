@@ -4,8 +4,8 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
-use Modules\Rental\{Service,VariableExpenseUpd};
+use Modules\Integrations\{Config,OnecMapping,Support,YakovlevClosingDocuments,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox};
+use Modules\Rental\{Importer,Service,VariableExpenseUpd};
 
 function check(bool $ok,string $message): void
 {
@@ -90,6 +90,24 @@ try {
             ['Номенклатура'=>$second,'Содержание'=>'Водоснабжение · 1–4 ноября','Количество'=>'2.000','Цена'=>'157.03',
                 'Сумма'=>'314.06','СуммаНДС'=>'15.70','СтавкаНДС'=>'НДС5'],
         ]];
+    $current=VariableExpenseUpd::basis($source);
+    $readback=$db->prepare("SELECT JSON_EXTRACT(?,'$')");
+    $readback->execute([Importer::json($current)]);
+    $saved=json_decode($readback->fetchColumn(),true,flags:JSON_THROW_ON_ERROR);
+    check($saved!==$current && VariableExpenseUpd::basis($source,$saved)===$current,
+        'Retry accepts the same invoice after MySQL reorders JSON object keys.');
+    $changedQuantity=$source;
+    $changedQuantity['Товары'][0]['Количество']='0.484';
+    $changedOrder=$source;
+    $changedOrder['Товары']=array_reverse($source['Товары']);
+    foreach ([$changedQuantity,$changedOrder] as $changed) {
+        try {
+            VariableExpenseUpd::basis($changed,$saved);
+            throw new RuntimeException('Retry must reject changed quantities and order of lines.');
+        } catch (RuntimeException $error) {
+            check($error->getCode()===409,'Invoice changes must remain blocked.');
+        }
+    }
     $writes=[];
     $attempt=static function(string $method,string $url,array $headers,?array $body)use(&$rows,&$writes,$sample,$active):array {
         $path=rawurldecode(parse_url($url,PHP_URL_PATH));
@@ -154,6 +172,7 @@ try {
     $buyerBox=['box'=>Support::uuid(),'inn'=>'1234567890','kpp'=>'123456789','edo'=>$details['reference']['rent']['buyer']['edo']];
     $journal=APP_ROOT.'/private/integrations/yakovlev-expense-upd-drafts.json';
     check(!file_exists($journal),'The mocked exchange requires its own empty draft journal.');
+    Config::key();
     $postedDrafts=0;
     $message=null;
     $diadoc=YakovlevDiadocApi::local(journal:$journal,

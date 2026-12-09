@@ -104,7 +104,7 @@ final class VariableExpenseUpd
         return sprintf('%s-%02d',VariableExpenses::MONTH,$day);
     }
 
-    public static function basis(array $source): array
+    public static function basis(array $source,?array $saved=null): array
     {
         if (($source['СуммаВключаетНДС'] ?? null)!==false || empty($source['Товары'])) {
             throw new RuntimeException('1С не подтвердила состав услуг и режим НДС в счёте.',409);
@@ -123,9 +123,13 @@ final class VariableExpenseUpd
                 'quantity'=>(string)$row['Количество'],'price'=>(string)$row['Цена'],'net'=>$net,'tax'=>$vat,'gross'=>$amount];
         }
         if (bccomp($gross,(string)$source['СуммаДокумента'],2)!==0) throw new RuntimeException('Итог строк не совпал с итогом счёта 1С.',409);
-        return ['ref'=>OnecMapping::guid($source['Ref_Key']),'party'=>OnecMapping::guid($source['Контрагент_Key']),
+        $basis=['ref'=>OnecMapping::guid($source['Ref_Key']),'party'=>OnecMapping::guid($source['Контрагент_Key']),
             'contract'=>OnecMapping::guid($source['ДоговорКонтрагента_Key']),'month'=>VariableExpenses::MONTH,
             'includesTax'=>false,'amount'=>$gross,'tax'=>$tax,'lines'=>$lines];
+        if ($saved!==null && Importer::canonicalJson($saved)!==Importer::canonicalJson($basis)) {
+            throw new RuntimeException('Строки счёта изменились. Сверьте УПД.',409);
+        }
+        return $basis;
     }
 
     public static function work(string $key): void
@@ -187,9 +191,7 @@ final class VariableExpenseUpd
             }
             $transport->reportProgress($progress);
             $row=$transport->updSource($invoice);
-            $basis=self::basis($row);
-            if (isset($job['basis']) && $job['basis']!==$basis) throw new RuntimeException('Строки счёта изменились. Сверьте УПД.',409);
-            $job['basis']=$basis;
+            $job['basis']=self::basis($row,$job['basis'] ?? null);
             $job['actor']=$batch['actor'];
             $client=YakovlevSandbox::configuredExpenseUpd($job);
             $client->reportProgress($progress);
