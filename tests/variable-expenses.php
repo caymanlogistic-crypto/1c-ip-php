@@ -196,6 +196,19 @@ try {
             'date'=>'2026-12-06','prices_include_vat'=>false,'total'=>'157.50','lines'=>$lines],
     ];
     $transport=new VariableExpenseInvoice($db,[],0);
+    $matchByInvoice=new ReflectionMethod(VariableExpenseInvoice::class,'buyerMatchesInvoice');
+    $identityInvoice=['Posted'=>true,'DeletionMark'=>false,'Организация_Key'=>OnecMapping::ORGANIZATION,
+        'Контрагент_Key'=>$buyer['key'],'ДоговорКонтрагента_Key'=>$plan['data']['contract']['key']];
+    $match=static fn(array $document, string $name='Иванова Анна Петровна'): bool=>
+        $matchByInvoice->invoke(null,$name,'ИВАНОВА  АННА ПЕТРОВНА',$buyer['key'],$plan['data']['contract']['key'],$document);
+    verify($match($identityInvoice)
+        && !$match($identityInvoice,'Иванова Алла Петровна')
+        && !$match(['Posted'=>false]+$identityInvoice)
+        && !$match(['DeletionMark'=>true]+$identityInvoice)
+        && !$match(['Организация_Key'=>Support::uuid()]+$identityInvoice)
+        && !$match(['Контрагент_Key'=>Support::uuid()]+$identityInvoice)
+        && !$match(['ДоговорКонтрагента_Key'=>Support::uuid()]+$identityInvoice),
+        'Buyer identity without an INN must be supported by a posted invoice for the exact buyer, seller and contract');
     $bodyMethod=new ReflectionMethod(VariableExpenseInvoice::class,'body');
     $body=$bodyMethod->invoke($transport,$plan);
     $readOnlyClient=new YakovlevSandbox([],$itemA,0,
