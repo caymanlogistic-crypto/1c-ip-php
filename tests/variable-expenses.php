@@ -472,17 +472,21 @@ try {
     verify(!$strict['invoice_rounding']['allowed'] && $strict['invoice_rounding']['limit']==='0.00'
         && isset($strict['invoice_lines']) && VariableExpenseIssue::selection([1048=>$strict],[],'mass')===[],
         'Exact-document contract remains on review and keeps calculable invoice lines for the PDF');
-    verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>1049,'number'=>'140','party_id'=>1031],['166Н/16'=>[]])==='0.00'
-        && VariableExpenseInvoiceLines::roundingLimit(['id'=>970436,'number'=>'162','party_id'=>1010],['166Н/16'=>[]])==='0.00'
-        && VariableExpenseInvoiceLines::roundingLimit(['id'=>1004,'number'=>'24','party_id'=>1004],['2.3'=>[]])==='2.00',
-        'Both TTK contracts are exact; a different contract on the same counterparty does not inherit the rule');
-    $foxiLimit=VariableExpenseInvoiceLines::roundingLimit(['id'=>1046,'number'=>'157','party_id'=>1011],[]);
-    verify($foxiLimit==='4.00'
-        && VariableExpenseInvoiceLines::assessRounding('34315.97','34318.48',$foxiLimit)['allowed']
-        && !VariableExpenseInvoiceLines::assessRounding('100.00','104.01',$foxiLimit)['allowed']
-        && VariableExpenseInvoiceLines::roundingLimit(['id'=>999991,'number'=>'157','party_id'=>1011],[])==='2.00'
-        && !VariableExpenseInvoiceLines::assessRounding('24383.59','24380.61','2.00')['allowed'],
-        'The approved limit applies only to the exact Foxi contract and leaves the Sport limit unchanged');
+    foreach ([
+        [1045,'144',1028,[],'24383.59','24380.61'],
+        [1046,'157',1011,[],'34315.97','34318.48'],
+        [1049,'140',1031,['166Н/16'=>[]],'2398.32','2397.14'],
+        [970436,'162',1010,['166Н/16'=>[]],'15589.07','15590.31'],
+    ] as [$id,$number,$party,$rooms,$expected,$total]) {
+        $limit=VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],$rooms);
+        verify($limit==='4.00' && VariableExpenseInvoiceLines::assessRounding($expected,$total,$limit)['allowed']
+            && !VariableExpenseInvoiceLines::assessRounding('100.00','104.01',$limit)['allowed'],
+            'The selected November contract accepts the allotted difference and rejects amounts above the limit');
+    }
+    verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>999991,'number'=>'157','party_id'=>1011],[])==='2.00',
+        'Other contracts keep the base limit');
+    rejected(static fn()=>VariableExpenseInvoiceLines::roundingLimit(['id'=>1049,'number'=>'140','party_id'=>1010],
+        ['166Н/16'=>[]]),409);
     foreach ([[1033,'125',1004,'409'],[1053,'158',1004,'409'],[1040,'141',1027,'406'],[1032,'142',1025,'414']] as [$id,$number,$party,$office]) {
         verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],[$office=>[]])==='0.00',
             'The documented office contracts have an exact total requirement');
