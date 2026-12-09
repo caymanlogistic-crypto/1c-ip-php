@@ -62,16 +62,16 @@ verify(MosvodokanalReceiptAmounts::fromLayout("Итого к оплате: 1 230
 
 $ready=[];
 foreach ([11,11,12,13,14,15,16,17,18,19] as $i=>$party) {
-    $ready[$i+1]=['ready'=>true,'basis'=>'november','contract'=>['party_id'=>$party],
+    $ready[$i+1]=['ready'=>true,'basis'=>'november','compensation_total'=>'100.00','contract'=>['party_id'=>$party],
         'saved'=>['basis'=>'november','amount'=>'100.00']];
 }
 $ready[8]['saved']['invoice_number']='Уже оформлен';
-$ready[9]['saved']['basis']='old';
+$ready[9]['ready']=false;
 $ready[10]['saved']['amount']='0.00';
 $jobs=[4=>['state'=>'complete'],5=>['state'=>'rolled_back']];
 verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'one',11))===[1,2],'Single recipient includes each ready contract');
 verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'five'))===[1,2,3,5,6,7],
-    'Five eligible distinct recipients, excluding already issued and unconfirmed results');
+    'Five eligible distinct recipients, excluding issued, unavailable and omitted results');
 verify(VariableExpenseIssue::selection(array_slice($ready,0,4,true),[],'five')===[],
     'A five-recipient trial requires five distinct recipients');
 verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'one',11,2))===[2]
@@ -82,12 +82,9 @@ verify(array_keys(VariableExpenseIssue::selection($ready,$jobs,'one',11,2))===[2
 $repriced=$ready;
 $repriced[2]['invoice_total']='101.05';
 verify(!VariableExpenses::currentConfirmation($repriced[2])
-    && VariableExpenseIssue::selection($repriced,$jobs,'one',11,2)===[],
-    'An approval for the previous amount cannot be issued');
-$repriced[2]['saved']['amount']='101.05';
-verify(VariableExpenses::currentConfirmation($repriced[2])
+    && VariableExpenses::confirmedAmount($repriced[2])==='101.05'
     && array_keys(VariableExpenseIssue::selection($repriced,$jobs,'one',11,2))===[2],
-    'The newly confirmed amount can be issued');
+    'Release uses the current automatic amount when a previous manual approval differs');
 
 function rejected(callable $run,int $code): void
 {
@@ -367,10 +364,12 @@ try {
     verify($registry['rooms']['3Н/5']['days']===range(16,30),'Chargeable dates by month');
     $group = $registry['groups'][999991];
     verify(count($group['rooms'])===2 && $group['ready'],'One invoice group for both premises on the same contract');
-    verify($group['supplier_total']==='2047.30' && $registry['summary']['needs_amount']===1
-        && $registry['summary']['needs_sources']===0,'A complete set of sources provides charges, not an approved invoice amount');
-    verify($group['compensation_total']==='1036.16' && $group['requires_review']
-        && VariableExpenses::confirmedAmount($group)===null,'Prorate the positive correction and require partial-month approval');
+    verify($group['supplier_total']==='2047.30' && $registry['summary']['approved_total']==='1036.16'
+        && $registry['summary']['needs_sources']===0,'A complete set of sources provides the prorated invoice amount');
+    verify($group['compensation_total']==='1036.16' && $group['saved']===[]
+        && VariableExpenses::confirmedAmount($group)==='1036.16'
+        && array_keys(VariableExpenseIssue::selection($registry['groups'],[],'mass'))===[999991],
+        'Prorate the positive correction and make the partial-month invoice eligible without manual approval');
     $accountShares = $registry['accountShares'][999991];
     verify($accountShares['3Н/5']['pik']===['account'=>'100505600033','amount'=>'500.10']
         && $accountShares['3Н/5']['mosvodokanal']===['account'=>'90271853','amount'=>'11.73']
@@ -414,7 +413,7 @@ try {
         if ($prorated) $basis[] = 'calendar-day-proration';
         return hash('sha256',Importer::canonicalJson($basis));
     };
-    verify($group['basis']!==$priorBasis($group),'Old partial-month approval requires another confirmation');
+    verify($group['basis']!==$priorBasis($group),'The current invoice basis records calendar-day proration');
     verify($group['basis']!==$priorBasis($group,true),'A newly billable correction invalidates approval for the old amount');
 
     $db->exec("UPDATE contracts SET start_date='2026-11-01',return_confirmed='2026-11-15' WHERE id=999991");
@@ -425,8 +424,8 @@ try {
     $fullMonth = VariableExpenses::registry($db,$month);
     $fullGroup = $fullMonth['groups'][999991];
     verify($fullGroup['compensation_total']==='2072.30' && $fullMonth['summary']['noncompensated_total']==='1023.65'
-        && !$fullGroup['requires_review'] && $fullGroup['saved']===[] && $fullMonth['summary']['approved_total']==='2072.30'
-        && $fullMonth['summary']['needs_amount']===0 && VariableExpenses::confirmedAmount($fullGroup)==='2072.30'
+        && $fullGroup['saved']===[] && $fullMonth['summary']['approved_total']==='2072.30'
+        && VariableExpenses::confirmedAmount($fullGroup)==='2072.30'
         && array_keys(VariableExpenseIssue::selection($fullMonth['groups'],[],'mass'))===[999991],
         'Full-month amounts include the positive correction and enter the ready list without a saved approval');
     $pdfLines="Виды услуг\nОтопление\n  0,5446 Гкал 3374,46 1837,65 0,00 0,00 290,22\nВсего к оплате за Услуги";
@@ -492,8 +491,9 @@ try {
         VALUES(999991,999991,'2026-11-16','2026-11-16','{}')");
     $mixed = VariableExpenses::registry($db,$month)['groups'][999991];
     verify(count($mixed['rooms']['15Н/5']['days'])===30 && count($mixed['rooms']['3Н/5']['days'])===15
-        && $mixed['requires_review'] && VariableExpenses::confirmedAmount($mixed)===null,
-        'A partial office requires approval for the entire contract even when another office has a full month');
+        && VariableExpenses::confirmedAmount($mixed)===$mixed['compensation_total']
+        && array_keys(VariableExpenseIssue::selection([999991=>$mixed],[],'mass'))===[999991],
+        'A contract with one partial office also uses the automatic amount');
     $db->exec('DELETE FROM contract_terms WHERE contract_id=999991');
     $writeFact = $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative)
         VALUES('rental_variable_expenses_part_one',?,?,1)");
@@ -509,7 +509,8 @@ try {
     $missing = VariableExpenses::registry($db,$month);
     verify($missing['groups'][999991]['supplier_total']===null && $missing['groups'][999991]['compensation_total']===null
         && $missing['summary']['needs_sources']===1
-        && $missing['summary']['needs_amount']===0,'Incomplete sources are kept out of the invoice amount counter');
+        && VariableExpenses::confirmedAmount($missing['groups'][999991])===null,
+        'Incomplete sources are kept out of the calculated amount');
     $pdfMime->execute(['application/pdf',$offices[0][4]]);
     $input = ['id'=>999991,'month'=>$month,'version'=>0,'basis'=>$group['basis'],'amount'=>'1036,16',
         'command_key'=>bin2hex(random_bytes(16))];
@@ -570,31 +571,40 @@ try {
         && !str_contains($link,'data-rental-open'),'The ready row opens the PDF directly and keeps the selected filter');
     verify(str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],[],true,true),'invoice_preview=1'),
         'The row still opens a preview when issuance is available from the separate dialog');
-    verify(str_contains($rowAction->invoke(null,$month,'all',$fullGroup,[],[],true,false),'Расчёт')
-        && str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false),'Расчёт'),
+    verify(str_contains($rowAction->invoke(null,$month,'all',$fullGroup,[],[],true,false),'Подробнее')
+        && str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false),'Подробнее'),
         'Unavailable preview opens the calculation and its reason even for an automatic amount');
+    $partialPreview=['preview_total'=>'1036.16']+$group;
+    verify(str_contains($rowAction->invoke(null,$month,'all',$partialPreview,[],[],true,false),'invoice_preview=1')
+        && !str_contains($renderContract->invoke(null,$month,'all',$partialPreview,[],true),'Подтвердить сумму'),
+        'The partial-month row opens the PDF directly and its detail view has no approval form');
+    $blockedPartial=['preview_rounding'=>['allowed'=>false,'difference'=>'1.24','limit'=>'0.00'],
+        'preview_calculation_failed'=>true]+$partialPreview;
+    verify(str_contains($rowAction->invoke(null,$month,'all',$blockedPartial,[],[],true,false),'invoice_preview=1')
+        && VariableExpenseIssue::selection([999991=>$blockedPartial],[],'mass')===[],
+        'Keep a partial-month PDF available while the exact amount check prevents issuance');
     foreach ([
-        [['preview_total'=>'2175.92']+$group,[],[],true,false],
         [$previewReady,['state'=>'complete'],[],true,false],
         [$previewReady,[],[],false,false],
     ] as $arguments) {
         $link = $rowAction->invoke(null,$month,'all',...$arguments);
-        verify(str_contains($link,'Расчёт') && !str_contains($link,'invoice_preview=1'),
-            'Keep calculation access for partial months, prior releases and roles with read access');
+        verify(str_contains($link,'Подробнее') && !str_contains($link,'invoice_preview=1'),
+            'Keep detail access for prior releases and roles with read access');
     }
     $db->exec("UPDATE contracts SET start_date='2026-11-01' WHERE id=999991");
     rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['basis'=>$fullGroup['basis'],'amount'=>'2072,30',
         'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $db->exec("UPDATE contracts SET start_date='2026-11-16' WHERE id=999991");
-    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['amount'=>'1023,66',
-        'command_key'=>bin2hex(random_bytes(16))]+$input),409);
-    $result = Service::command(VariableExpenses::REVIEW,$input);
-    verify(Service::command(VariableExpenses::REVIEW,$input)==$result,'Command replay');
-    $confirmed=VariableExpenses::registry($db,$month)['groups'][999991];
-    $withdrawButton=$rowAction->invoke(null,$month,'rented',$confirmed,[],[],true,false);
+    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,$input),409);
+    $writeFact->execute([$month.':999991',Importer::json(['basis'=>$priorBasis($group,true),'amount'=>'0.00'])]);
+    $excludedPartial=VariableExpenses::registry($db,$month)['groups'][999991];
+    verify(VariableExpenses::confirmedAmount($excludedPartial)==='0.00'
+        && VariableExpenseIssue::selection([999991=>$excludedPartial],[],'mass')===[],
+        'Preserve an explicit exclusion for a partial-month contract');
+    $withdrawButton=$rowAction->invoke(null,$month,'rented',$excludedPartial,[],[],true,false);
     verify(str_contains($withdrawButton,'btn-danger') && str_contains($withdrawButton,VariableExpenses::WITHDRAW)
-        && !str_contains($withdrawButton,'Предпросмотр счёта'),'A manual confirmation exposes the withdrawal in its row');
-    $withdraw=['version'=>1,'command_key'=>bin2hex(random_bytes(16))]+$input;
+        && str_contains($withdrawButton,'Снять исключение'),'An existing exclusion can be withdrawn from its row');
+    $withdraw=['command_key'=>bin2hex(random_bytes(16))]+$input;
     $_SESSION=['user_id'=>$manager,'auth_version'=>1];
     rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,$withdraw),403);
     $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
@@ -602,12 +612,10 @@ try {
     verify(Service::command(VariableExpenses::WITHDRAW,$withdraw)==$withdrawResult,'Withdrawal is idempotent');
     $withdrawn=VariableExpenses::registry($db,$month);
     $withdrawnGroup=$withdrawn['groups'][999991];
-    verify(VariableExpenses::confirmedAmount($withdrawnGroup)===null && $withdrawnGroup['saved']['version']===2
-        && $withdrawn['summary']['needs_amount']===1 && !$withdrawn['summary']['not_billed']
-        && VariableExpenseIssue::selection([999991=>$withdrawnGroup],[],'mass')===[],
-        'Withdrawal restores confirmation for the whole contract and takes it out of the issue queue');
-    rejected(static fn()=>Service::command(VariableExpenses::REVIEW,['version'=>1,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
-    Service::command(VariableExpenses::REVIEW,['version'=>2,'command_key'=>bin2hex(random_bytes(16))]+$input);
+    verify(VariableExpenses::confirmedAmount($withdrawnGroup)==='1036.16' && $withdrawnGroup['saved']['version']===1
+        && !$withdrawn['summary']['not_billed']
+        && array_keys(VariableExpenseIssue::selection([999991=>$withdrawnGroup],[],'mass'))===[999991],
+        'Withdrawal restores the automatic amount and eligibility for the whole contract');
     $fakeTransport=new class extends VariableExpenseInvoice {
         public array $calls=[];
         public bool $failDraft=true;
@@ -664,27 +672,27 @@ try {
     verify($fakeTransport->calls===['prepare','issue','draft','draft'],'Retry and replay do not create a second invoice');
     $summary=VariableExpenses::registry($db,$month)['summary'];
     verify($summary['onec']===1 && $summary['drafts']===1 && $summary['sent']===0,'A draft counts as an invoice and draft only');
-    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>3,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
+    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>1,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $batch['rollback']=true;
     $run();
     $run();
     verify($batch['jobs'][999991]['state']==='rolled_back' && count($fakeTransport->calls)===5,
         'Rollback is recorded once and does not change the approved amount');
-    $record = ['version'=>3,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
+    $record = ['version'=>1,'command_key'=>bin2hex(random_bytes(16)),'invoice_number'=>'ТЕСТ-ВЕ-1',
         'invoice_date'=>$month.'-30','edo'=>'sent']+$input;
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,$record),422);
     $record['edo'] = 'no_exchange';
     Service::command(VariableExpenses::RECORD,$record);
-    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>4,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
+    rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>2,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $afterRecord = VariableExpenses::registry($db,$month);
     $oldInvoice = $renderContract->invoke(null,$month,'all',$afterRecord['groups'][999991],[],false);
     verify(str_contains($oldInvoice,'ТЕСТ-ВЕ-1') && str_contains($oldInvoice,'Сохранить отметку об ЭДО')
         && !str_contains($oldInvoice,'Выпустить для контрагента'),'An existing manual invoice can still receive an EDO status');
     $summary = $afterRecord['summary'];
     verify($summary['approved_total']==='1036.16' && $summary['onec']===1 && $summary['sent']===0
-        && $summary['without_edo']===1 && $summary['needs_amount']===0,'The invoice amount and separate EDO state are preserved');
+        && $summary['without_edo']===1,'The invoice amount and separate EDO state are preserved');
     rejected(static fn()=>Service::command(VariableExpenses::RECORD,['command_key'=>bin2hex(random_bytes(16))]+$record),409);
-    Service::command(VariableExpenses::RECORD,['version'=>4,'command_key'=>bin2hex(random_bytes(16)),
+    Service::command(VariableExpenses::RECORD,['version'=>2,'command_key'=>bin2hex(random_bytes(16)),
         'edo'=>'sent','edo_reference'=>'проверка-отправки-1']+$record);
     verify(VariableExpenses::registry($db,$month)['summary']['sent']===1,'EDO submission needs an explicit record');
     $db->exec("DELETE FROM contract_objects WHERE contract_id=999991");
