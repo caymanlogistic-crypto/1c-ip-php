@@ -6,8 +6,8 @@ set_exception_handler(static function(Throwable $error): void {
     exit(1);
 });
 
-use App\{Auth, DB};
-use Modules\Rental\{ContractReviewFiles, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PartyLegalReview, Service, SourceCards, WorkflowEvents};
+use App\{Auth, DB, PagePolicy};
+use Modules\Rental\{AccountantReviewCard, ContractReviewFiles, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PartyLegalReview, Service, SourceCards, WorkflowEvents};
 
 // Run only against a verified, separately restored local worktree copy.
 $db=DB::pdo();
@@ -164,7 +164,14 @@ try {
     check(Service::command('contract.legal',$input)===$r,'Idempotent receipt');
     check((int)$db->query('SELECT COUNT(*) FROM rental_events')->fetchColumn()===$count,'No duplicate event');
     denied(fn()=>command('contract.legal',approveInput($id)),'Договор не у юриста');
-    actor('accountant');command('contract.return',['id'=>$id,'version'=>record($id)['version'],'reason'=>'Уточнить текст оплаты']);
+    actor('manager');
+    denied(fn()=>AccountantReviewCard::decision($id,'return'),'Действие доступно бухгалтерии',403);
+    actor('accountant');
+    PagePolicy::guard('/rental/accountant-decision','GET');
+    $returnForm=AccountantReviewCard::decision($id,'return');
+    check(str_contains($returnForm,'name="reason"') && str_contains($returnForm,'value="contract.return"'),
+        'The accountant can open the return form from the approvals card');
+    command('contract.return',['id'=>$id,'version'=>record($id)['version'],'reason'=>'Уточнить текст оплаты']);
     actor('lawyer');$c=record($id);check(LegalReview::assigned($c),'Returned to lawyer');
     actor('manager');denied(fn()=>command('contract.edit',['id'=>$id,'version'=>$c['version'],'number'=>$c['number']]),'Исправление назначено юристу',409);
     actor('lawyer');

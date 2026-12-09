@@ -284,6 +284,7 @@ final class PagePolicy {
                 throw new \RuntimeException('Недостаточно прав для контекста формы или справочника.', 403);
             }
             $fixed = [
+                'accountant-decision' => 'approvals',
                 'onec-work'=>'onec-work',
                 'party' => 'parties',
                 'party-review' => 'parties',
