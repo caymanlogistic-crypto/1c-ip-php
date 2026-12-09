@@ -105,7 +105,11 @@ final class ContractForm {
         . '</select>'
         . '<button class="btn btn-secondary" type="button" data-rental-open="/rental/edit-party" data-rental-create-party>Создать контрагента</button>'
         . '</div>'
-        . '</div></section>'
+        . '</div>'
+        . DirectoryUi::select('apartment_lease','Форма договора',[
+            0=>'По типу объекта',1=>'Аренда апартаментов физлицом',
+        ],(string)(int)ApartmentLease::marked($c))
+        . '</section>'
         . '<section class="registry-ui-modal-grid registry-ui-modal-grid--reading registry-ui-review-section"'.$section('dates').'>'
         . '<div class="registry-ui-modal-preview"><h3 class="modal-title">Номер и даты</h3></div>'
         . $field('number','<label class="field">'

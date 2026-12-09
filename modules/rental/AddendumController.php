@@ -460,10 +460,17 @@ final class AddendumController {
         . '"><input type="hidden" name="version" value="'
         . $d['version']
         . '">'
-        . '<button class="btn btn-secondary" name="format" value="docx">Сформировать Word ДС</button>'
+        . self::wordProject($d,'Скачать новый проект Word')
+        . '<button class="btn btn-secondary" name="format" value="docx">Сохранить Word для согласования</button>'
         . '<button class="btn btn-secondary" name="format" value="pdf">Сформировать PDF</button>'
         . '</form>';
     }
+    private static function wordProject(array $document,string $label): string
+    {
+        $url='/rental/addendum-preview?'.http_build_query(['id'=>$document['id'],'word'=>1,'version'=>$document['version']]);
+        return '<a class="btn btn-secondary" href="'.View::e($url).'" download>'.View::e($label).'</a>';
+    }
+
     private static function canPreviewDraft(array $d): bool
     {
         return in_array(Auth::user()['role'],['manager','admin'],true)
@@ -491,7 +498,7 @@ final class AddendumController {
                         ? '<h3 class="registry-ui-modal-summary">'.View::e($block['text']).'</h3>'
                         : '<p>'.View::e($block['text']).'</p>';
                 }
-                $actions .= '<a class="btn btn-secondary" href="/rental/addendum-preview?id='.$d['id'].'&amp;word=1&amp;version='.$d['version'].'">Скачать проект Word</a>';
+                $actions .= self::wordProject($d,'Скачать проект Word');
             } catch (RuntimeException $error) {
                 if ($error instanceof \PDOException) throw $error;
                 $body = '<p class="field-msg is-error" role="alert">'.View::e($error->getMessage()).'</p>';
@@ -547,10 +554,12 @@ final class AddendumController {
                 .'<div class="registry-ui-form-section">'.Controller::table(['Файл','Версия','Добавлен','SHA-256'],$history)
                 .'</div></details>';
         }
-        if (in_array(Auth::user()['role'], [
-            'admin',
-            'lawyer'
-        ], true) && ($d['status'] === 'legal' || ($d['status'] === 'returned' && $d['return_to'] === 'lawyer')))$body.=self::generateForm($d);
+        if (in_array(Auth::user()['role'],['admin','lawyer'],true)
+            && ($d['status']==='legal' || ($d['status']==='returned' && $d['return_to']==='lawyer'))) {
+            $body.=self::generateForm($d);
+        } elseif (Documents::canPreviewAddendum($d)) {
+            $body.='<div class="demo-row">'.self::wordProject($d,'Скачать новый проект Word').'</div>';
+        }
         return RentalUI::modal('Допсоглашение · '
         . $d['base_number'], $body, RentalUI::button('Вернуться к карточке', '/rental/document?id='
         . $d['id']), 'approvals');

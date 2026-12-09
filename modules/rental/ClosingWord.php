@@ -39,6 +39,8 @@ final class ClosingWord
     private static function subjectKind(PDO $db,array $contract,array $objects): ?string
     {
         if (!$objects) return null;
+        $partyType=DirectoryDetails::read($db,'parties',(int)$contract['party_id'])['party_type'] ?? '';
+        if (ApartmentLease::applies($contract,array_column($objects,'type'))) return $partyType==='person'?'apartment':null;
         $first=null;
         foreach ($objects as $object) {
             $type=$object['type'];
@@ -47,8 +49,7 @@ final class ClosingWord
             if ($first!==null && $kind!==$first) return null;
             $first=$kind;
         }
-        $partyType=DirectoryDetails::read($db,'parties',(int)$contract['party_id'])['party_type'] ?? '';
-        if ($first==='apartment') return $partyType==='person'?'apartment':null;
+        if ($first==='apartment') return null;
         return in_array($partyType,['','company','entrepreneur'],true)?'office':null;
     }
 

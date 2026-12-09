@@ -437,6 +437,8 @@ final class Service {
                         throw new RuntimeException('Резервирование относится к другому клиенту.',422);
                 }
                 $exceptions=OccupiedBilling::prepare($p,$in,$old,array_map('intval',$ids),$start,$end,$u);
+                $apartment=isset($in['apartment_lease']) ? (string)$in['apartment_lease']==='1' : ApartmentLease::marked($old);
+                ApartmentLease::validate($p,$apartment,$party,$types,!$exceptions && bccomp($partTotal,'0',2)===0);
                 $physicalIds=array_values(array_filter($ids,static function($oid) use($priorRelations,$exceptions): bool {
                     $relation=$priorRelations[(int)$oid] ?? [];
                     unset($relation['billing_exception']);
@@ -495,7 +497,8 @@ final class Service {
                     $id
                 ]);
                 if ($booking) CustomerBookings::bind($p,$booking,$id,$party);
-                $p->prepare("UPDATE contracts SET source_json=JSON_REMOVE(source_json,'$.draft_input') WHERE id=?")->execute([$id]);
+                $p->prepare("UPDATE contracts SET source_json=JSON_REMOVE(JSON_SET(source_json,'$.apartment_lease',CAST(? AS JSON)),'$.draft_input') WHERE id=?")
+                    ->execute([$apartment?'true':'false',$id]);
                 if (($in['intent'] ?? '') === 'submit')$p->prepare("UPDATE contracts SET status='legal',return_to=NULL,reason=NULL WHERE id=?")->execute([
                     $id
                 ]);

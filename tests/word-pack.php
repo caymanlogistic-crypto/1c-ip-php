@@ -32,8 +32,19 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         ok(str_contains($text,$mode==='D26'?'остаются без изменения':'НДС по ставке 5% в размере 500,00'),
             'Both expiry forms use their own terms');
     }
-    $id=fixture('Апартаменты',partyType:'person',documentDate:'2026-11-18');
+    $path=$out.'/notice-d27-existing.docx';
+    $legacy=array_replace($offer,['template'=>'D27','payment_terms'=>'в Договоре аренды','security_terms'=>'в Договоре аренды','security_amount'=>null]);
+    ExpiryNoticeWord::build($db,$legacy,$path);
+    $legacyText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+    ok(str_contains($legacyText,'Порядок оплаты: Арендная плата вносится ежемесячно, не позднее 25-го числа')
+        && str_contains($legacyText,'Обеспечительный платеж: размер будет указан в проекте нового договора.')
+        && !str_contains($legacyText,'в Договоре аренды в Договоре аренды'),
+        'A saved notice prints its payment terms and leaves an unknown deposit for the new contract');
+
+    $id=fixture('Офис',partyType:'person',documentDate:'2026-11-18',asApartment:true);
     $contract=Service::get($db,'contracts',$id);
+    ok(\Modules\Rental\ApartmentLease::marked($contract),'The contract retains the apartment form without changing the property type');
+    ok(array_keys(\Modules\Rental\LeasePaymentTerms::allowedForms($db,$contract))===['D03'],'Payment facts use the selected form');
     $plan=WordPack::plan($db,'contract',$id,(int)$contract['version'],automatic:true);
     $pack=WordPack::produce($db,'contract',$id,(int)$contract['version'],[],[],hashes($plan),
         bin2hex(random_bytes(16)),$created,automatic:true);
@@ -100,7 +111,7 @@ function actor(string $role):void{$q=DB::pdo()->prepare('SELECT u.id,u.auth_vers
 function reject(callable $f,string $part):void{try{$f();}catch(RuntimeException $e){ok(str_contains($e->getMessage(),$part),'Unexpected rejection: '.$e->getMessage());return;}throw new RuntimeException('Expected rejection '.$part);}
 function command(string $action,array $input):array{return Service::command($action,$input+['command_key'=>bin2hex(random_bytes(16))]);}
 function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],string $partyType='company',array $planFormats=[],
-    bool $confirmSecurity=true,?string $documentDate=null,bool $draft=false):int{
+    bool $confirmSecurity=true,?string $documentDate=null,bool $draft=false,bool $asApartment=false):int{
     $db=DB::pdo();actor('manager');
     $pid=(int)$db->query('SELECT MAX(id)+1 FROM parties')->fetchColumn();
     $oid=(int)$db->query('SELECT MAX(id)+1 FROM rental_objects')->fetchColumn();
@@ -118,7 +129,7 @@ function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],stri
     foreach ($rates as $index=>$rate) {
         $db->prepare("INSERT INTO cadastre(id,number,area,type,source_json) VALUES(?,?,20,?,'{}')")->execute([$cid,'77:01:000000:'.$cid,$type]);
         $db->prepare("INSERT INTO rental_objects(id,name,type,area,cadastre_id,source_json) VALUES(?,?,?,20,?,'{}')")->execute([$oid,$type.' '.$oid,$type,$cid]);
-        if ($type==='Апартаменты') $db->prepare("UPDATE rental_objects SET floor='2' WHERE id=?")->execute([$oid]);
+        if ($type==='Апартаменты' || $asApartment) $db->prepare("UPDATE rental_objects SET floor='2' WHERE id=?")->execute([$oid]);
         if (in_array($type,['Офис','Апартаменты'],true) && $withPlan) {
             $format=$planFormats[$index]??'pdf';
             $bytes=match ($format) {
@@ -139,7 +150,7 @@ function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],stri
     }
     $r=command('contract.create',['party_id'=>$pid,'start_date'=>'2026-12-01','end_date'=>'2027-11-30','amount'=>$sum,
         'objects'=>array_keys($objects),'term_amount'=>$objects,'intent'=>$draft?'draft':'submit']
-        +($documentDate===null?[]:['document_date'=>$documentDate]));
+        +($asApartment?['apartment_lease'=>'1']:[])+($documentDate===null?[]:['document_date'=>$documentDate]));
     $id=(int)$r['id'];
     if (!$draft) {
         actor('lawyer');
@@ -584,6 +595,17 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
         command('document.legal',['id'=>$renewalId,'version'=>$review['version']]);
         actor('accountant');
         $accounting=Service::get($db,'rental_documents',$renewalId);
+        $files=$db->prepare("SELECT id,sha256 FROM rental_files WHERE entity_type='document' AND entity_id=? ORDER BY upload_order");
+        $files->execute([$renewalId]);
+        $before=$files->fetchAll();
+        reject(fn()=>Documents::draftAddendum($renewalId,(int)$accounting['version'],true),'Предпросмотр проекта недоступен');
+        actor('lawyer');
+        $download=Documents::draftAddendum($renewalId,(int)$accounting['version'],true);
+        ok(str_starts_with($download,'PK'),'Lawyer can download the new draft while reviewing an existing accounting-stage addendum');
+        $files->execute([$renewalId]);
+        ok($files->fetchAll()===$before && Service::get($db,'rental_documents',$renewalId)===$accounting,
+            'Preview does not replace the approved file or change the workflow status');
+        actor('accountant');
         command('document.return',['id'=>$renewalId,'version'=>$accounting['version'],'reason'=>'Учебная проверка срока оплаты']);
         actor('lawyer');
         $returned=Service::get($db,'rental_documents',$renewalId);

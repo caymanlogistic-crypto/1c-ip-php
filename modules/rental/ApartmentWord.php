@@ -31,9 +31,10 @@ final class ApartmentWord
     public static function renewal(PDO $db,array $document,array $contract,array $terms,array $party,array $org): ?array
     {
         if ($document['kind']!=='renewal' || !$contract['end_date'] || $document['end_date']<=$contract['end_date'] || !$terms) return null;
+        if (!ApartmentLease::applies($contract,array_column($terms,'type'))) return null;
         foreach ($terms as $term) {
-            if (!empty($term['billing_part']) || !preg_match('/^апартамент/iu',$term['type'] ?? '')
-                || $term['start_date']!==$document['start_date'] || $term['end_date']!==$document['end_date']) return null;
+            if (!empty($term['billing_part']) || $term['start_date']!==$document['start_date']
+                || $term['end_date']!==$document['end_date']) return null;
         }
         $details=DirectoryDetails::read($db,'parties',(int)$party['id']);
         $choice=AddendumIndexation::selection([],$document);
