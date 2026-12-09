@@ -74,6 +74,13 @@ def activate(root, receipt):
         run('/usr/local/sbin/ipphp-onec-network', stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if (root/'data/local/dadata-network.json').is_file():
         run('/usr/local/sbin/ipphp-dadata-network', stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    diadoc_admission = root/'data/local/yakovlev-diadoc-api-network.json'
+    if diadoc_admission.is_file() and not diadoc_admission.is_symlink():
+        result = run('/usr/local/sbin/ipphp-cabinet-network',
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        hosts = json.loads(result.stdout)['cabinet_hosts']
+        if not {'identity.kontur.ru', 'diadoc-api.kontur.ru'}.issubset(hosts):
+            raise RuntimeError('DIADOC_NETWORK_ROUTES_MISSING')
     import time
     error=None
     for _ in range(40):

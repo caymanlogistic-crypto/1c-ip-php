@@ -54,6 +54,8 @@ Workflow публикует образ только для main (push или wor
 
 Первый запуск заполняет registry/cache; на последующих сервер получает только новые слои. `delivery.pull_seconds`, `layers_downloaded` и `layers_already_present` позволяют проверить это фактически. Ошибка загрузки/проверки digest не переключает работающий app. Пересоздаётся только app (`--no-deps`), DB и data mounts сохраняются; SQL/миграции не выполняются.
 
+При release и rollback receiver сразу после пересоздания app вызывает штатный `ipphp-cabinet-network`, если включён отдельный допуск `yakovlev-diadoc-api-network.json`. Выкладка проверяет, что helper восстановил маршруты к `identity.kontur.ru` и `diadoc-api.kontur.ru`, до проверки готовности приложения. Допуски по-прежнему проверяет сетевой helper.
+
 ## Выполненный одноразовый переход
 
 Выполнено 17.11.2026 по «выкладывай»: GitHub PR #1, main 3a77e2dae48069279a3d1b4df885501fc060b567, успешный workflow 44126518499. /_ops.php и docker inspect подтвердили image_id sha256:d04e94389c87cea2d902e36b8a3afbafb6da7d02fce86242fe36c873983b5e8f; manager/admin вход, форма и реестр проверены. Резерв настроек и проверка сохранности второго экземпляра — /srv/1c-ip-php/transition-main-20261117. Ниже сохранён выполненный порядок, повторять его для обычной задачи не нужно:
