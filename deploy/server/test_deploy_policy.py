@@ -1,7 +1,12 @@
 """Exercise the actual receiver policy without root, Linux fcntl, Docker or network."""
 import ast
+import json
 import pathlib
+import subprocess
+import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 def load_policy():
@@ -55,6 +60,58 @@ class ReleasePolicyTest(unittest.TestCase):
                     altered[key] = value
                 with self.subTest(claim=key, value=value), self.assertRaisesRegex(RuntimeError, 'OIDC_SCOPE_REJECTED'):
                     self.validate(altered, self.sha, self.run_id)
+
+
+class ActivationNetworkTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        (self.root/'data/local').mkdir(parents=True)
+        (self.root/'state').mkdir()
+        (self.root/'stack.env').write_text('APP_IP=127.0.0.1\nAPP_IMAGE=old\n')
+        self.receipt = dict(commit='a'*40, image_id='sha256:'+'b'*64)
+        self.hosts = ['identity.kontur.ru', 'diadoc-api.kontur.ru']
+        self.calls = []
+        tree = ast.parse(pathlib.Path(__file__).with_name('deploy.py').read_text(encoding='utf-8'))
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'activate']
+        scope = dict(json=json, subprocess=subprocess, write_json=lambda path,value: path.write_text(json.dumps(value)),
+                     compose=self.compose, run=self.run_helper)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'receiver-activation', 'exec'), scope)
+        self.activate = scope['activate']
+
+    def compose(self, root, *args):
+        self.assertEqual(root, self.root)
+        self.calls.append(args[0])
+        return SimpleNamespace(stdout=json.dumps(self.receipt))
+
+    def run_helper(self, command, **kwargs):
+        self.calls.append(command)
+        return SimpleNamespace(stdout=json.dumps({'cabinet_hosts': self.hosts}))
+
+    def admit(self):
+        (self.root/'data/local/yakovlev-diadoc-api-network.json').write_text('{"scope":"yakovlev-diadoc-api"}')
+
+    def test_release_and_rollback_restore_routes_before_readiness(self):
+        self.admit()
+        with patch('urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value.status = 200
+            for operation in ('release', 'rollback-image-only'):
+                self.activate(self.root, self.receipt | {'operation': operation})
+        self.assertEqual(self.calls, ['up', '/usr/local/sbin/ipphp-cabinet-network', 'exec']*2)
+
+    def test_without_admission_does_not_run_the_helper(self):
+        with patch('urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value.status = 200
+            self.activate(self.root, self.receipt)
+        self.assertEqual(self.calls, ['up', 'exec'])
+
+    def test_missing_diadoc_route_blocks_readiness(self):
+        self.admit()
+        self.hosts = ['identity.kontur.ru']
+        with self.assertRaisesRegex(RuntimeError, 'DIADOC_NETWORK_ROUTES_MISSING'):
+            self.activate(self.root, self.receipt)
+        self.assertEqual(self.calls, ['up', '/usr/local/sbin/ipphp-cabinet-network'])
 
 
 if __name__ == '__main__':
