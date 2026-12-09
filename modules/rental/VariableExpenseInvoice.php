@@ -110,7 +110,7 @@ class VariableExpenseInvoice
             'payment_recipient'=>$organization['Ref_Key'],
             'payer'=>array_replace($party,['name'=>$buyerName]),
             'payee'=>self::payee($client,$payment,$organization,$currency['Ref_Key']),
-            'description'=>$description];
+            'description'=>$description,'manual_pdf'=>($billing['manual_pdf'] ?? false)===true];
         try {
             $body=$this->body($plan);
         } catch (\InvalidArgumentException $error) {
@@ -388,6 +388,7 @@ class VariableExpenseInvoice
                 throw new RuntimeException('Счёт в 1С изменился после выпуска. Проверьте его перед созданием черновика.',409);
             }
         });
+        if (!empty($job['manual_pdf'])) return $job+['edo'=>'manual_pdf'];
         return YakovlevDiadocApi::expenses(function(YakovlevDiadocApi $api) use ($job,$save): array {
             if (!isset($job['exchange'])) {
                 $exchange=$api->expenseExchange($job['payer']['inn'],(string)$job['payer']['kpp'],VariableExpenses::MONTH);

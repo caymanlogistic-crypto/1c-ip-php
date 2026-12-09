@@ -211,6 +211,7 @@ final class VariableExpenses
     private static function invoiceProfile(array &$group,array $billing,array $catalog,VariableExpenseInvoiceLines $calculator,
         array $shares,array $adjustments,string $kind): void
     {
+        if ($kind==='invoice' && ($billing['manual_pdf'] ?? false)===true) $group['manual_pdf']=true;
         $calculate=(bool)VariableExpenseInvoiceLines::templates($billing);
         if (!$calculate && ($billing['basis'] ?? null)!==$group['basis']) {
             if ($kind==='invoice') $group['invoice_profile_stale']=true;
