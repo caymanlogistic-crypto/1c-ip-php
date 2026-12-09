@@ -8,11 +8,6 @@ use RuntimeException;
 
 final class ExpiryNoticeCard
 {
-    private const TEMPLATES=[
-        'D26'=>['expiry-d26.docx','14d894b3f2f7f8c3e12b95288268d784454b74573175b4b00f5b783d5362b067'],
-        'D27'=>['expiry-d27.docx','a709e4316fe71e5a1166c1ff3331cae7cdd0add783d805d78f808290d3d16c6f'],
-    ];
-
     public static function route(int $id,string $end=''): string
     {
         return '/rental/expiry-notice?'.http_build_query(array_filter(['id'=>$id,'end'=>$end]));
@@ -230,20 +225,10 @@ final class ExpiryNoticeCard
     private static function download(array $notice): never
     {
         $offer=$notice['offer'];
-        [$name,$sha]=self::TEMPLATES[$offer['template']];
-        $path=__DIR__.'/templates/'.$name;
-        if (!hash_equals($sha,hash_file('sha256',$path))) throw new RuntimeException('Исходник уведомления изменился.',409);
-        $values=array_intersect_key($offer,array_flip(DocxTemplate::fields($path)));
-        foreach (['notice_date','contract_date','old_end','new_start','new_end','response_due'] as $field) {
-            $values[$field]=Documents::dateText($offer[$field]);
-        }
-        $values['new_amount']=Documents::amountText($offer['new_amount']).' ₽';
-        if (isset($values['price_basis']) && $offer['percent']!==null)
-            $values['price_basis']='Согласованное изменение '.$offer['percent'].' %. '.$values['price_basis'];
         $target=tempnam(APP_ROOT.'/runtime/tmp','expiry-');
         if ($target===false) throw new RuntimeException('Не удалось подготовить Word.');
         try {
-            DocxTemplate::build($path,$values,'expiry',$target,['landlord','number','notice_date','party','contract_number','old_end','new_start','new_end','new_amount','signer']);
+            ExpiryNoticeWord::build(DB::pdo(),$offer,$target);
             header('Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document');
             header('Content-Disposition: attachment; filename="notice-'.$offer['template'].'.docx"');
             header('Cache-Control: private, no-store');

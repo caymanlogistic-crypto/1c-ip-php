@@ -62,7 +62,8 @@ final class FinalSettlementCard
         $file=$files[$agreement['id'] ?? ''] ?? null;
         $body.='<h3 class="registry-ui-modal-summary">Юридическое основание завершения</h3>'
             .RentalUI::pairs([['Итоговое соглашение',FinalSettlement::AGREEMENT_STATES[$mode]],
-                ['Основание решения',($agreement['reason'] ?? '') ?: '—']]);
+                ['Основание решения',($agreement['reason'] ?? '') ?: '—']])
+            .ClosingWord::links($contract,false);
         if ($file) {
             if ($mode==='signed') $body.=RentalUI::pairs([['Подписано',Documents::dateText($agreement['signed_on'])]]);
             $body.='<div class="demo-row">'.Controller::link('/rental/download?id='.$file['id'],$file['filename']).'</div>';

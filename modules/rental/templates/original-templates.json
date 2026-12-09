@@ -200,5 +200,61 @@
     "tables": 2,
     "source_pages": 1,
     "version": 2
+  },
+  "apartment-person": {
+    "filename": "original-apartment-person.docx",
+    "source_sha256": "fb129cdcd7e9d710343348eb4ce609a8da43ef1d60b56d042c862b7c629f7daa",
+    "sha256": "20709f28dd7c4cfd497adf8de7e6656d8a2591653e31177794533e2795ecd85e",
+    "fields": [
+      "area",
+      "cadastre_numbers",
+      "date",
+      "date_words",
+      "end_date_words",
+      "floor",
+      "number",
+      "office_plan",
+      "organization_account",
+      "organization_address",
+      "organization_bank",
+      "organization_bik",
+      "organization_correspondent",
+      "organization_full_name",
+      "organization_inn",
+      "organization_ogrnip",
+      "organization_short_name",
+      "organization_signer_short",
+      "party_full_name",
+      "party_passport",
+      "premises_address",
+      "rent_net",
+      "rent_net_kopecks",
+      "rent_net_words",
+      "rent_vat",
+      "room_numbers",
+      "security_clause",
+      "start_date_words",
+      "vat",
+      "vat_reference"
+    ]
+  },
+  "apartment-handover": {
+    "filename": "original-apartment-handover.docx",
+    "source_sha256": "3bfbcf9b5873fa9c4dd6ee7e94b2fe5087f122fe4f025047edbff58ef1fa0c88",
+    "sha256": "db475ccdc230963aa287761aa93accfb73b42b1e80912a8e574e772926dcb1b8",
+    "fields": [
+      "act_date_words",
+      "area",
+      "cadastre_numbers",
+      "date_words",
+      "floor",
+      "number",
+      "organization_full_name",
+      "organization_ogrnip",
+      "organization_signer_short",
+      "party_full_name",
+      "premises_address",
+      "room_numbers"
+    ]
   }
 }

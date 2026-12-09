@@ -88,6 +88,26 @@ final class AddendumIndexation
         }
     }
 
+    public static function rateChange(PDO $db,array $document,array $contract,array $terms): ?string
+    {
+        try {
+            $basis=self::quote($db,$contract,$document['effective_date'],'0')['rates'];
+        } catch (RuntimeException $error) {
+            if ($error->getCode()!==422) throw $error;
+            return null;
+        }
+        if (count($basis)!==count($terms)) return null;
+        $higher=false;
+        foreach ($terms as $term) {
+            $old=$basis[(int)$term['object_id']]['base'] ?? null;
+            if ($old===null) return null;
+            $change=bccomp($term['amount'],$old,2);
+            if ($change<0) return null;
+            $higher=$higher || $change>0;
+        }
+        return $higher?'higher':'same';
+    }
+
     public static function saveSelection(PDO $db, int $id, array $selection): void
     {
         if ($selection['scope'] === '') return;

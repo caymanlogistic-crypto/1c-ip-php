@@ -8,16 +8,33 @@ use RuntimeException;
 
 final class TemplateController
 {
+    private const WORKFLOW_TEMPLATES=[
+        ParkingIndexationWord::EXTENSION_KIND=>'ДС по паркингу · продление',
+        ParkingIndexationWord::KIND=>'ДС по паркингу · индексация',
+        ParkingIndexationWord::RENEWAL_KIND=>'ДС по паркингу · продление и индексация',
+        'expiry-d26'=>'Уведомление об окончании аренды · без индексации',
+        'expiry-d27'=>'Уведомление об окончании аренды · с индексацией',
+        'office-return'=>'Акт возврата офиса',
+        'office-termination'=>'Соглашение о расторжении аренды офиса',
+        'office-termination-penalty'=>'Соглашение о расторжении аренды офиса · со штрафом',
+        'office-termination-recontract'=>'Соглашение о расторжении аренды офиса · при перезаключении',
+        ApartmentWord::RENEWAL=>'ДС о продлении аренды апартаментов',
+        'apartment-return'=>'Акт возврата апартаментов',
+        'apartment-termination'=>'Соглашение о расторжении аренды апартаментов',
+        'apartment-termination-penalty'=>'Соглашение о расторжении аренды апартаментов · со штрафом',
+    ];
+
     public static function listing(): string
     {
         self::access();
         $query=trim((string)($_GET['q']??''));
         $rows=[];
         $editable=self::editable();
-        foreach (OriginalDocuments::ownerKinds() as $kind=>$title) {
+        $ownerKinds=OriginalDocuments::ownerKinds();
+        foreach ($ownerKinds+self::WORKFLOW_TEMPLATES as $kind=>$title) {
             if (!WorkRegistry::matches($query,[$title,'исходник владельца'])) continue;
             $row=[View::e($title),self::download($kind)];
-            if ($editable) $row[]=self::editButton($kind);
+            if ($editable) $row[]=isset($ownerKinds[$kind])?self::editButton($kind):'';
             $rows[]=$row;
         }
         $headers=$editable?['Шаблон','Текущий файл','Действия']:['Шаблон','Текущий файл'];
@@ -136,9 +153,13 @@ final class TemplateController
     {
         self::access();
         $kind=(string)($_GET['original']??'');
-        self::title($kind);
-        $source=OriginalDocuments::source($kind,DB::pdo());
-        $bytes=$source['bytes']??file_get_contents($source['path']);
+        if (isset(self::WORKFLOW_TEMPLATES[$kind])) {
+            $bytes=file_get_contents(__DIR__.'/templates/'.$kind.'.docx');
+        } else {
+            self::title($kind);
+            $source=OriginalDocuments::source($kind,DB::pdo());
+            $bytes=$source['bytes']??file_get_contents($source['path']);
+        }
         if ($bytes===false) throw new RuntimeException('Текущий Word-шаблон недоступен.',409);
         header('Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document');
         header('Content-Disposition: attachment; filename="original-'.$kind.'.docx"');

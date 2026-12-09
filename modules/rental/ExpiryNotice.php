@@ -283,20 +283,27 @@ final class ExpiryNotice
         $responseDue=Service::date((string)($input['response_due'] ?? ''));
         if ($newEnd<$newStart || $noticeDate<$contract['document_date'] || $responseDue<$noticeDate)
             throw new RuntimeException('Проверьте даты уведомления, ответа и нового срока.',422);
-        $sender=$db->query('SELECT name,inn,address FROM organization WHERE id=1')->fetch();
+        $sender=$db->query('SELECT name,inn,address,ogrnip,vat FROM organization WHERE id=1')->fetch();
         if (!$sender || !$sender['name'] || !$contract['document_date'])
             throw new RuntimeException('Подтвердите отправителя и дату договора.',422);
         $texts=[];
         foreach (['recipient_title','renewal_basis','notice_basis','payment_terms','security_terms','utilities_terms','index_terms'] as $field) {
             $texts[$field]=DirectoryDetails::text($input,$field,600);
         }
+        $details=DirectoryDetails::read($db,'parties',(int)$party['id']);
+        $securityMultiple=InitialInvoice::legalSecurityMultiple($db,$contract);
         return $texts+[
+            'party_document_name'=>DirectoryRules::partyDocumentName($party,$details),
+            'recipient_name'=>$details['signer'] ?? '',
+            'vat'=>$sender['vat'],
+            'security_amount'=>$securityMultiple===null ? null : InitialInvoice::securityAmount($amount,$securityMultiple),
             'contract_id'=>(int)$contract['id'],'party_id'=>(int)$party['id'],'party'=>$party['name'],'channel'=>$channel,'recipient'=>$recipient,
             'number'=>$number,'signer'=>$signer,'notice_date'=>$noticeDate,'response_due'=>$responseDue,
             'contract_number'=>$contract['number'],'contract_date'=>$contract['document_date'],'old_start'=>$contract['start_date'],
             'old_end'=>$contract['end_date'],'new_start'=>$newStart,'new_end'=>$newEnd,'old_amount'=>$oldAmount,
             'new_amount'=>$amount,'percent'=>$percent,'price_basis'=>$priceBasis,'price_mode'=>$mode,'template'=>$mode==='same'?'D26':'D27',
-            'landlord'=>$sender['name'],'landlord_ids'=>$sender['inn']?'ИНН '.$sender['inn']:'','landlord_address'=>$sender['address'] ?? '',
+            'landlord'=>$sender['name'],'landlord_ids'=>trim(($sender['ogrnip']?'ОГРНИП '.$sender['ogrnip'].' ':'')
+                .($sender['inn']?'ИНН '.$sender['inn']:'')),'landlord_address'=>$sender['address'] ?? '',
             'terms'=>self::terms($db,$contract),
         ];
     }

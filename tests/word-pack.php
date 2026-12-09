@@ -2,11 +2,88 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 use App\{DB,Http,PagePolicy};
-use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms};
+use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms,ClosingWord,ExpiryNoticeWord};
 set_exception_handler(static function(Throwable $e):void{fwrite(STDERR,$e->getMessage().' @ '.$e->getFile().':'.$e->getLine().PHP_EOL);exit(1);});
 $db=DB::pdo();$receipt=json_decode(file_get_contents(APP_ROOT.'/.local/copy-verification.json'),true,512,JSON_THROW_ON_ERROR);
 if($db->query('SELECT DATABASE()')->fetchColumn()!==$receipt['database']||!str_starts_with($receipt['database'],'ipphp_task_')||realpath($receipt['app_root'])!==APP_ROOT||!$receipt['isolated_test_data'])throw new RuntimeException('Isolated verified data required');
 function ok(bool $v,string $m):void{if(!$v)throw new RuntimeException($m);}
+function assertNailForms(PDO $db,array &$created,string $out): void
+{
+    $offer=[
+        'template'=>'D26','number'=>'WORD-142','notice_date'=>'2026-12-09','signer'=>'Яковлев А. А.',
+        'landlord'=>'ИП Яковлев Андрей Анатольевич','landlord_ids'=>'ИНН 390613939405','landlord_address'=>'Москва',
+        'party'=>'ООО «Проверка уведомления»','recipient'=>'2BM-6319212219-631901001-201702010332330584195',
+        'recipient_title'=>'Директору','contract_number'=>'142','contract_date'=>'2026-01-01','old_end'=>'2026-12-31',
+        'new_start'=>'2027-01-01','new_end'=>'2027-11-30','response_due'=>'2026-12-20','vat'=>'5',
+        'price_basis'=>'Согласование с Яковлевым соблюдено','new_amount'=>'10500.00','security_amount'=>'10500.00',
+    ];
+    foreach (['D26','D27'] as $mode) {
+        $path=$out.'/notice-'.strtolower($mode).'.docx';
+        ExpiryNoticeWord::build($db,array_replace($offer,['template'=>$mode]),$path);
+        $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+        ok(str_contains($text,'преимущественным правом') && str_contains($text,'20.12.2026')
+            && str_contains($text,'ООО «Проверка уведомления»') && !str_contains($text,'2BM-')
+            && !str_contains($text,'Согласование с Яковлевым') && !str_contains($text,'{{'),
+            'The complete expiry form uses printable recipient and agreed dates');
+        ok(str_contains($text,$mode==='D26'?'остаются без изменения':'НДС по ставке 5% в размере 500,00'),
+            'Both expiry forms use their own terms');
+    }
+    $id=fixture('Апартаменты',partyType:'person',documentDate:'2026-11-18');
+    $contract=Service::get($db,'contracts',$id);
+    $plan=WordPack::plan($db,'contract',$id,(int)$contract['version'],automatic:true);
+    $pack=WordPack::produce($db,'contract',$id,(int)$contract['version'],[],[],hashes($plan),
+        bin2hex(random_bytes(16)),$created,automatic:true);
+    ok(array_column($pack['files'],'kind')===['apartment-person','apartment-handover','office-plan'],
+        'Apartment Word package includes its lease, handover and plan');
+    ok(str_contains($pack['files'][2]['filename'],'Приложение № 3')
+        && str_contains(wordText($db,$pack['files'][0]),'для личного временного размещения')
+        && str_contains(wordText($db,$pack['files'][1]),'в Приложении № 3'),
+        'Apartment contract and handover refer to the correct plan');
+    foreach ($pack['files'] as $generated) {
+        if (!isset($created[$generated['id']]) || $generated['kind']==='office-plan') continue;
+        copy($created[$generated['id']],$out.'/'.$generated['kind'].'.docx');
+    }
+    $db->prepare("UPDATE contracts SET status='active',signed=1 WHERE id=?")->execute([$id]);
+    $base=Service::get($db,'contracts',$id);
+    $object=(int)$plan['terms'][0]['object_id'];
+    actor('manager');
+    $renewal=command('document.create',[
+        'contract_id'=>$id,'base_version'=>$base['version'],'number'=>'TEST-APARTMENT-EXTENSION','kind'=>'renewal',
+        'intent'=>'draft','object_scope'=>'same','document_date'=>'2027-11-20','effective_date'=>'2027-12-01',
+        'start_date'=>'2027-12-01','end_date'=>'2028-10-31','objects'=>[$object],
+        'term_start'=>[$object=>'2027-12-01'],'term_end'=>[$object=>'2028-10-31'],
+        'term_amount'=>[$object=>$base['amount']],'amount'=>$base['amount'],
+    ]);
+    $renewalId=(int)$renewal['id'];
+    $record=Service::get($db,'rental_documents',$renewalId);
+    $text=implode(' ',array_column(Documents::draftAddendum($renewalId,(int)$record['version']),'text'));
+    ok(str_contains($text,'к Договору аренды апартаментов №') && str_contains($text,'01.12.2027 по 31.10.2028'),
+        'Apartment extension uses the apartment form and preserves the rent');
+    file_put_contents($out.'/apartment-extension.docx',Documents::draftAddendum($renewalId,(int)$record['version'],true));
+
+    $officeId=fixture('Офис',documentDate:'2026-11-18');
+    foreach ([$id=>['apartment',['return','termination','termination-penalty']],$officeId=>['office',['return','termination',
+        'termination-penalty','termination-recontract']]] as $contractId=>[$type,$variants]) {
+        $db->prepare("UPDATE contracts SET status='reconciling',finish_date='2027-10-31' WHERE id=?")->execute([$contractId]);
+        $closing=Service::get($db,'contracts',$contractId);
+        actor('manager');
+        ok(str_contains(ClosingWord::links($closing,true),'kind=return') && str_contains(ClosingWord::links($closing,false),'kind=termination'),
+            'Manager can find both editable closing documents');
+        actor('accountant');
+        ok(ClosingWord::links($closing,true)==='' && ClosingWord::links($closing,false)==='',
+            'Accountant stays outside the editable closing forms');
+        foreach ($variants as $variant) {
+            $path=$out.'/'.$type.'-'.$variant.'.docx';
+            ClosingWord::build($db,$closing,$variant,$path);
+            $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+            ok(str_contains($text,$closing['number']) && !str_contains($text,'{{'),'Closing draft fills the contract number');
+            if ($variant==='return') ok(str_contains($text,'возврат') && str_contains($text,'площадь'),'Return draft lists the premises');
+            else ok(str_contains($text,'31.10.2027'),'Termination draft uses recorded closing date');
+            if ($variant==='termination-penalty') ok(str_contains($text,'в качестве штрафа'),'Penalty uses a separate closing template');
+        }
+        ok(Service::get($db,'contracts',$contractId)===$closing,'Closing drafts leave contract and dates untouched');
+    }
+}
 function actor(string $role):void{$q=DB::pdo()->prepare('SELECT u.id,u.auth_version FROM users u JOIN role_profiles p ON p.role_id=u.role WHERE p.kind=? AND u.active=1 ORDER BY u.id LIMIT 1');$q->execute([$role]);$u=$q->fetch();ok((bool)$u,'Role exists '.$role);$_SESSION=['user_id'=>$u['id'],'auth_version'=>$u['auth_version']];}
 function reject(callable $f,string $part):void{try{$f();}catch(RuntimeException $e){ok(str_contains($e->getMessage(),$part),'Unexpected rejection: '.$e->getMessage());return;}throw new RuntimeException('Expected rejection '.$part);}
 function command(string $action,array $input):array{return Service::command($action,$input+['command_key'=>bin2hex(random_bytes(16))]);}
@@ -16,10 +93,12 @@ function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],stri
     $pid=(int)$db->query('SELECT MAX(id)+1 FROM parties')->fetchColumn();
     $oid=(int)$db->query('SELECT MAX(id)+1 FROM rental_objects')->fetchColumn();
     $cid=(int)$db->query('SELECT MAX(id)+1 FROM cadastre')->fetchColumn();
-    [$name,$inn,$attributes]=$partyType==='entrepreneur'
-        ? ['ИП Петров Пётр Петрович','770123456789',['ogrnip'=>'326770000012345']]
-        : ['ООО «Новый арендатор»','7701234560',['ogrn'=>'1027700123456','signer'=>'Иванов Иван Иванович',
-            'signer_position'=>'Генеральный директор','signer_basis'=>'Устава']];
+    [$name,$inn,$attributes]=match ($partyType) {
+        'entrepreneur'=>['ИП Петров Пётр Петрович','770123456789',['ogrnip'=>'326770000012345']],
+        'person'=>['Петров Пётр Петрович','770123456789',['passport'=>'Учебные паспортные сведения']],
+        default=>['ООО «Новый арендатор»','7701234560',['ogrn'=>'1027700123456','signer'=>'Иванов Иван Иванович',
+            'signer_position'=>'Генеральный директор','signer_basis'=>'Устава']],
+    };
     $db->prepare("INSERT INTO parties(id,name,inn,address,source_json) VALUES(?,?,?,'Москва, ул. Примерная, д. 1','{}')")->execute([$pid,$name,$inn]);
     DirectoryDetails::store($db,'parties',$pid,['party_type'=>$partyType]+$attributes);
     $objects=[];
@@ -27,7 +106,8 @@ function fixture(string $type,bool $withPlan=true,array $rates=['10500.01'],stri
     foreach ($rates as $index=>$rate) {
         $db->prepare("INSERT INTO cadastre(id,number,area,type,source_json) VALUES(?,?,20,?,'{}')")->execute([$cid,'77:01:000000:'.$cid,$type]);
         $db->prepare("INSERT INTO rental_objects(id,name,type,area,cadastre_id,source_json) VALUES(?,?,?,20,?,'{}')")->execute([$oid,$type.' '.$oid,$type,$cid]);
-        if ($type==='Офис' && $withPlan) {
+        if ($type==='Апартаменты') $db->prepare("UPDATE rental_objects SET floor='2' WHERE id=?")->execute([$oid]);
+        if (in_array($type,['Офис','Апартаменты'],true) && $withPlan) {
             $format=$planFormats[$index]??'pdf';
             $bytes=match ($format) {
                 'pdf'=>Documents::renderPdf('<p>Synthetic plan for '.$oid.'</p>'),
@@ -422,7 +502,23 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
         $text=implode(' ',array_column(Documents::draftAddendum($id,(int)$draft['version']),'text'));
         ok(str_contains($text,'НДС по ставке 5% в размере 550,00 руб. (п. 8 ст. 164 НК РФ)'),
             'The original 5% rate keeps its statutory reference');
+        if (is_dir(APP_ROOT.'/.local/generated')) copy($file,APP_ROOT.'/.local/generated/parking-indexation-sample.docx');
         command('document.cancel',['id'=>$id,'version'=>$draft['version'],'reason'=>'Учебная проверка']);
+
+        $extension=command('document.create',array_replace($input,[
+            'number'=>'TEST-EXTENSION','indexation'=>'0','effective_date'=>'2027-12-01','start_date'=>'2027-12-01',
+            'end_date'=>'2028-10-31','term_start'=>[$object=>'2027-12-01'],
+            'term_end'=>[$object=>'2028-10-31'],'term_amount'=>[$object=>'10500.00'],'amount'=>'10500.00',
+        ]));
+        $extensionId=(int)$extension['id'];
+        $extensionDraft=Service::get($db,'rental_documents',$extensionId);
+        $text=implode(' ',array_column(Documents::draftAddendum($extensionId,(int)$extensionDraft['version']),'text'));
+        ok(str_contains($text,'продлить Договор на срок с 01.12.2027 г. по 31.10.2028 г. включительно')
+            && !str_contains($text,'доплату обеспечительного платежа') && !str_contains($text,'увеличить размер арендной платы'),
+            'Extension only uses the template that preserves the rent');
+        if (is_dir(APP_ROOT.'/.local/generated')) file_put_contents(APP_ROOT.'/.local/generated/parking-extension-sample.docx',
+            Documents::draftAddendum($extensionId,(int)$extensionDraft['version'],true));
+        command('document.cancel',['id'=>$extensionId,'version'=>$extensionDraft['version'],'reason'=>'Учебная проверка']);
 
         $renewal=command('document.create',array_replace($input,[
             'number'=>'TEST-RENEWAL','index_percent'=>'7','effective_date'=>'2027-11-20','start_date'=>'2027-11-20',
@@ -433,13 +529,24 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
         $project=Service::get($db,'rental_documents',$renewalId);
         $text=preg_replace('/[\p{Z}\s]+/u',' ',implode(' ',array_column(Documents::draftAddendum($renewalId,(int)$project['version']),'text')));
         ok(str_contains($text,'продлить Договор на срок с 01.12.2027 г. по 31.10.2028 г. включительно')
-            && str_contains($text,'с «20» ноября 2027 года увеличить размер арендной платы на 7 (семь) процентов'),
+            && str_contains($text,'с «20» ноября 2027 года читать его в следующей редакции:'),
             'The renewal template uses the extended term and the separate indexation date');
-        ok(str_contains($text,'не позднее 25 (двадцать пятого) числа месяца, предшествующего оплачиваемому месяцу аренды')
+        ok(str_contains($text,'не позднее 25-го (двадцать пятого) числа месяца, предшествующего оплачиваемому месяцу аренды')
             && str_contains($text,'НДС по ставке 5% в размере 535,00 руб.')
-            && str_contains($text,'действующий на основании Устава') && !str_contains($text,'Ромашка') && !str_contains($text,'{{'),
+            && str_contains($text,'производит доплату обеспечительного платежа')
+            && str_contains($text,'на основании Устава') && !str_contains($text,'Ромашка') && !str_contains($text,'{{'),
             'The approved renewal wording uses real payment, signer and VAT values');
         ok(Service::get($db,'rental_documents',$renewalId)===$project,'Renewal preview keeps the draft intact');
+        if (is_dir(APP_ROOT.'/.local/generated')) file_put_contents(APP_ROOT.'/.local/generated/parking-renewal-sample.docx',
+            Documents::draftAddendum($renewalId,(int)$project['version'],true));
+        $db->exec('SAVEPOINT parking_manual_rate');
+        $manual=Importer::decodeExact($project['source_json']);
+        $manual['addendum_choice']=['scope'=>'same'];
+        $db->prepare('UPDATE rental_documents SET source_json=? WHERE id=?')->execute([Importer::json($manual),$renewalId]);
+        $manualText=implode(' ',array_column(Documents::draftAddendum($renewalId,(int)$project['version']),'text'));
+        ok(str_contains($manualText,'производит доплату обеспечительного платежа'),
+            'A saved rate increase with no percent still uses the indexed renewal form');
+        $db->exec('ROLLBACK TO SAVEPOINT parking_manual_rate');
         $db->exec('SAVEPOINT parking_party_type');
         $partyId=(int)$base['party_id'];
         $details=DirectoryDetails::read($db,'parties',$partyId);
@@ -492,7 +599,12 @@ try{
     }
     assertDraftDownload($db);
     assertDraftDownload($db,'company');
+    $out=APP_ROOT.'/.local/generated';
+    if (!is_dir($out)) mkdir($out,0700,true);
+
     assertParkingIndexationWord($db,$created);
+    assertNailForms($db,$created,$out);
+
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
         &&WordGenerationData::floorWords('2')==='втором'&&WordGenerationData::floorWords('')==='','Floor numerals include the levels below ground');
     foreach(['Офис','Машиноместо'] as $type){

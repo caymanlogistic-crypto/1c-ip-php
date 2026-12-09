@@ -44,7 +44,7 @@ final class WordPack
             : OriginalDocuments::choices($db,$kind);
         if (!$choices) throw new RuntimeException('Для этого предмета аренды нужен утверждённый Word-шаблон для физлица без плана и ссылок на него. Согласованный файл можно приложить вручную.',422);
         $required=[];
-        if ($kind==='office') $required[]='office_plan';
+        if (in_array($kind,['office','apartment-person'],true)) $required[]='office_plan';
         if (!$auxiliary && $kind!=='mixed' && $data['partyType']==='entrepreneur') $required[]='party_intro';
         $pricedObjects=in_array($kind,['office','parking','mixed'],true);
         if ($pricedObjects && $kind!=='mixed' && count($data['terms'])>1) $required[]='rent_object_rates';
@@ -90,18 +90,20 @@ final class WordPack
             throw new RuntimeException('Проверьте тип контрагента в карточке клиента перед формированием Word.',422);
         }
         $plans=[];$missingPlans=[];
-        if (in_array($kind,['office','mixed'],true)) {
+        if (in_array($kind,['office','mixed','apartment-person'],true)) {
             $officeTerms=array_filter($data['terms'],static fn(array $term): bool => !in_array($term['type'],TemplateAssets::PARKING_TYPES,true));
             $plans=WordAppendixPlan::load($db,$officeTerms,$missingPlans);
             if ($missingPlans && !$forForm) {
-                throw new RuntimeException('Добавьте план в карточку объекта «'.reset($missingPlans).'» для приложения № 1.',422);
+                $appendix=$kind==='apartment-person'?3:1;
+                throw new RuntimeException('Добавьте план в карточку объекта «'.reset($missingPlans).'» для приложения № '.$appendix.'.',422);
             }
         }
         $planProof=array_map(static fn($plan)=>$plan['sha256'],$plans);
         $sources=[$kind=>$source];
-        $acts=$auxiliary?[]:WordHandoverDrafts::plan($db,$data['terms']);
+        $acts=$auxiliary?[]:WordHandoverDrafts::plan($db,$data['terms'],$kind==='apartment-person');
         $fields=array_values(array_unique([...$fields,...WordHandoverDrafts::commonFields($acts)]));
         $values=$data['values']+$securityWording['values'];
+        if ($kind==='apartment-person') $values+=ApartmentWord::contractFields($values['vat']);
         if ($automatic && ($mixedTemplate || in_array($kind.'_subjects',$fields,true)) && !empty($data['subjectWarnings'][$kind])) {
             throw new RuntimeException('Не хватает данных объекта для Word: '.implode('; ',$data['subjectWarnings'][$kind]).'.',422);
         }
@@ -341,7 +343,8 @@ final class WordPack
                 throw new RuntimeException('Не удалось сохранить поэтажный план объекта «'.$officePlan['name'].'».');
             }
             if ($extension==='pdf') Documents::validateFile($path,$extension);
-            $filename=mb_substr('Приложение № 1 · поэтажный план '.$officePlan['name'].' к договору №'.$plan['contract']['number'],0,220).'.'.$extension;
+            $appendix=isset($plan['sources']['apartment-person'])?3:1;
+            $filename=mb_substr('Приложение № '.$appendix.' · поэтажный план '.$officePlan['name'].' к договору №'.$plan['contract']['number'],0,220).'.'.$extension;
             $files[]=['id'=>$id,'sha256'=>$officePlan['sha256'],'filename'=>$filename,'kind'=>'office-plan','mime'=>$officePlan['mime']];
         }
         return $files;
@@ -368,9 +371,10 @@ final class WordPack
         $kind=$pack['files'][0]['kind'];
         $owners=OriginalDocuments::ownerKinds();
         if (isset($owners[$kind]) && ($pack['sources'][$kind]['sha256']??null)!==OwnerWordTemplates::digest($db,$kind)) return false;
+        $apartment=$kind==='apartment-person';
         $digests=[];
         foreach (array_column(BillableTerms::forContract($db,(int)$contract['id']),null,'object_id') as $id=>$object) {
-            $kind=WordHandoverDrafts::kind($object);
+            $kind=WordHandoverDrafts::kind($object,$apartment);
             $digests[$kind]??=OwnerWordTemplates::digest($db,$kind);
             if (($pack['sources']['act-'.$id]['sha256']??null)!==$digests[$kind]) return false;
         }
