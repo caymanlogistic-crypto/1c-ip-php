@@ -71,6 +71,27 @@ final class ObjectDirectory
                 default=>($show || $object['active']) && ($key==='all' || $key==='office' && $object['type']==='Офис' || $key==='parking' && $object['type']==='Машиноместо'),
             };
         };
+        $visible=array_values(array_filter($list,fn($item)=>$select($item,$flag)));
+        if ($flag==='free') {
+            usort($visible,fn($a,$b)=>($a['facts']['days'] ?? PHP_INT_MAX)<=>($b['facts']['days'] ?? PHP_INT_MAX)
+                ?: strnatcasecmp($a['object']['name'],$b['object']['name']));
+        }
+
+        $download='';
+        if ($flag==='free') {
+            if (($_GET['export'] ?? '')==='xlsx') {
+                $filename='Свободные площади '.$read->today.'.xlsx';
+                $workbook=VacantAreasWorkbook::build($visible,$read->today);
+                header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+                header("Content-Disposition: attachment; filename=vacant-areas.xlsx; filename*=UTF-8''".rawurlencode($filename));
+                header('Cache-Control: no-store');
+                header('X-Content-Type-Options: nosniff');
+                return $workbook;
+            }
+            $url='/rental/objects?'.http_build_query(['flag'=>'free','floor'=>$floor,'type'=>$type,'q'=>$query,'export'=>'xlsx']);
+            $download='<a class="btn btn-secondary" href="'.View::e($url).'" download>Скачать Excel</a>';
+        }
+
         $tabs=[];
         foreach (['all'=>'Все объекты','office'=>'Офисы','parking'=>'Машиноместа','free'=>'Свободные площади','work'=>'Текущая работа','inactive'=>'Неактивные'] as $key=>$label) {
             $tabs[$key]=[$label,count(array_filter($list,fn($item)=>$select($item,$key)))];
@@ -83,8 +104,6 @@ final class ObjectDirectory
                 $tabs[$key][]=$counts;
             }
         }
-        $visible=array_values(array_filter($list,fn($item)=>$select($item,$flag)));
-        if ($flag==='free') usort($visible,fn($a,$b)=>($a['facts']['days'] ?? PHP_INT_MAX)<=>($b['facts']['days'] ?? PHP_INT_MAX) ?: strnatcasecmp($a['object']['name'],$b['object']['name']));
         $rows=[];$area='0';$unknown=0;
         foreach ($visible as $item) {
             $object=$item['object'];$facts=$item['facts'];
@@ -123,8 +142,10 @@ final class ObjectDirectory
         if (isset($_SESSION['rental_notice'])) {
             $notice=RentalUI::alert((string)$_SESSION['rental_notice']);unset($_SESSION['rental_notice']);
         }
-        $body=Controller::heading('Объекты аренды','Помещения и машиноместа: занятость, резервирование и контроль простоя',self::editable()?RentalUI::button('Добавить объект','/rental/edit-object',true):'').$notice
+        $actions=self::editable()?RentalUI::button('Добавить объект','/rental/edit-object',true):'';
+        $body=Controller::heading('Объекты аренды','Помещения и машиноместа: занятость, резервирование и контроль простоя',$actions).$notice
             .Controller::tabs($tabs,$flag,false,['floor'=>$floor,'type'=>$type,'inactive'=>(int)$show,'q'=>$query],'objects')
+            .($download!==''?'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'.$download.'</div></div>':'')
             .DirectoryUi::registry('rental-contracts',[],$rows,[],$controls,$summary,filterForm:true,
                 design:new DesignTable('rental.objects',[
                     'name'=>'text','type'=>'text','floor'=>'short','area'=>'money',
