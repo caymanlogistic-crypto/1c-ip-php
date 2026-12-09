@@ -1185,6 +1185,8 @@ final class Controller {
         $action = (string)($in['action'] ?? '');
         if (str_starts_with($action,'template.')) throw new RuntimeException('Откройте раздел «Шаблоны документов».',404);
         $target = match (true) {
+            in_array($action,VariableExpenseUpd::ACTIONS,true)
+                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')).'&upd=1&progress=1',
             in_array($action,VariableExpenseIssue::ACTIONS,true) && ($in['issue_dialog'] ?? '')==='1'
                 => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')).'&issue=1&progress=1',
             in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')),
@@ -1216,6 +1218,7 @@ final class Controller {
                 ? AddendumReviewWord::fromUpload($_FILES['addendum_review_word'] ?? null) : null;
             $result = Service::command($action, $in, $freshCommittedEventId,$materials,$inventoryPhoto,$reviewWord);
             if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch']);
+            if (in_array($action,VariableExpenseUpd::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],upd:true);
             if (in_array($action,RentalServices::ACTIONS,true) && !empty($result['service_id'])) $target='/rental/service?id='.$result['service_id'];
             if ($action===PremisesInventory::MOVE) $target='/rental/object-inventory?id='.(int)$result['id'];
             $completion = self::completionTarget($action,$in,$result);
@@ -1243,9 +1246,10 @@ final class Controller {
                 $_SESSION['rental_notice'] = ($result['message'] ?? 'Сохранено.').$maxNotice;
             }
             if(is_string($in['command_key']??null))$_SESSION['rental_top_command']=$in['command_key'];
-            if (in_array($action,VariableExpenseIssue::ACTIONS,true) && ($in['issue_dialog'] ?? '')==='1'
+            if (in_array($action,[...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true) && ($in['issue_dialog'] ?? '')==='1'
                 && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
-                $_GET=['issue'=>'1','progress'=>'1','flag'=>(string)($in['flag'] ?? 'all')];
+                $dialog=in_array($action,VariableExpenseUpd::ACTIONS,true) ? 'upd' : 'issue';
+                $_GET=[$dialog=>'1','progress'=>'1','flag'=>(string)($in['flag'] ?? 'all')];
                 echo VariableExpensesPage::page(VariableExpenses::MONTH);
                 exit;
             }

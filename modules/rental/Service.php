@@ -93,7 +93,7 @@ final class Service {
     public static function commandGrant(string $action,array $actor): string {
         if (in_array($action,LegalHandoff::ACTIONS,true)) return 'rental.approve.legal';
         if (in_array($action,OnecRequest::ACTIONS,true)) return $action===OnecRequest::SUBMIT?'rental.write':'finance.write';
-        if (in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true)) return 'finance.write';
+        if (in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true)) return 'finance.write';
         if (in_array($action,[UpdRegister::SAVE,UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,SavedReceipt408::ACTION,OccupiedBilling::SAVE,InvoiceContractAssignment::SAVE,...UpdClosing::ACTIONS],true)) return 'finance.write';
         if ($action === StaffHandoff::PACKET) return match($actor['role']) {
             'admin'=>'*','director'=>'rental.approve.executive',
@@ -116,7 +116,7 @@ final class Service {
         if ($action === ArchivedRentCorrection::ACTION) ArchivedRentCorrection::requireOperator();
         if ($action === SavedReceipt408::ACTION) SavedReceipt408::requireOperator();
         if (in_array($action,ExpiryNotice::ACTIONS,true)) ExpiryNotice::authorizeAction((int)($in['id'] ?? 0),$action);
-        if ($action === UpdRegister::SAVE || in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true)) RegularInvoice::requireAccess(2);
+        if ($action === UpdRegister::SAVE || in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true)) RegularInvoice::requireAccess(2);
         if (in_array($action,[UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,...UpdClosing::ACTIONS],true)) UpdAmountDecision::requireAccess();
         if ($action === DebtFollowUp::SAVE) self::roles(['manager']);
         if (in_array($action,[LeasePaymentTerms::SAVE,DebtFollowUp::SAVE,...RentalServices::ACTIONS,...InitialInvoice::ACTIONS],true)) Access::contract((int)($in['id']??0),2);
@@ -314,6 +314,7 @@ final class Service {
         if (in_array($action,ExpiryNotice::ACTIONS,true)) return ExpiryNotice::execute($p,$u,$action,$in);
         if (in_array($action,VariableExpenses::ACTIONS,true)) return VariableExpenses::save($p,$u,$action,$in);
         if (in_array($action,VariableExpenseIssue::ACTIONS,true)) return VariableExpenseIssue::reserve($p,$u,$action,$in);
+        if (in_array($action,VariableExpenseUpd::ACTIONS,true)) return VariableExpenseUpd::reserve($p,$u,$action,$in);
         if ($action === UpdRegister::SAVE) return UpdRegister::save($p,$u,$in);
         if ($action === UpdPaymentPurpose::SAVE) return UpdPaymentPurpose::save($p,$u,$in);
         if (in_array($action,UpdClosing::ACTIONS,true)) return UpdClosing::save($p,$u,$action,$in);

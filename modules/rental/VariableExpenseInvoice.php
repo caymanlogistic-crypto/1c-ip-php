@@ -422,6 +422,16 @@ class VariableExpenseInvoice
         },$this->progress);
     }
 
+    public function updSource(array $job): array
+    {
+        $row=$this->client($job)->get('invoice',$job['key']) ?? [];
+        $this->assertInvoice($row,$this->body($job),$job);
+        if (($row['Posted'] ?? null)!==true || $row['Number']!==$job['invoice']['number']) {
+            throw new RuntimeException('1С не подтвердила проведённый счёт по этому УПД.',409);
+        }
+        return $row;
+    }
+
     public function rollback(array $job): void
     {
         if (!isset($job['data'])) return;

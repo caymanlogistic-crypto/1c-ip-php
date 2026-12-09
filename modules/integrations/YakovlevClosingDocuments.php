@@ -23,6 +23,7 @@ final class YakovlevClosingDocuments
     {
         $basis=$intent['basis'];
         if (!isset($intent['case'])) {
+            if (!empty($intent['expense_contract'])) throw new \InvalidArgumentException('ONEC_EXPENSE_UPD_CASE');
             $intent['case']=$this->preflight($intent,$invoice);
             $persist($intent);
         }
@@ -32,7 +33,7 @@ final class YakovlevClosingDocuments
         $sale=$this->onec->get('sale',$intent['sale']);
         if (!$sale) {
             foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month']) as $existing) {
-                if (YakovlevClosingSale::duplicate($existing,$basis)) {
+                if (YakovlevClosingSale::duplicate($existing,$basis,exactInvoice:!empty($intent['expense_contract']))) {
                     throw new RuntimeException('В 1С уже есть реализация по этому счёту или месяцу. Сверьте её перед выпуском.',409);
                 }
             }
@@ -72,7 +73,7 @@ final class YakovlevClosingDocuments
         $intent['number']=$record['Number'];
         if (!empty($case['without_edo'])) {
             $intent['state']='onec_only';
-            $intent['edo_reason']=self::NO_EXCHANGE;
+            $intent['edo_reason']=!empty($intent['manual_pdf']) ? 'PDF УПД из 1С передать вручную.' : self::NO_EXCHANGE;
             self::stage($intent,$persist,'УПД проведён в 1С');
             return;
         }
@@ -142,10 +143,24 @@ final class YakovlevClosingDocuments
         $basis=$intent['basis'];
         $source=$this->onec->get('invoice',$basis['ref']);
         UpdReleaseBasis::assertInvoiceUnchanged($source ?? [],$basis,$invoice,$intent['month']);
+        return $this->prepare($intent,$source,(int)$invoice['party_id']);
+    }
+
+    public function prepareExpense(array $intent,array $source,int $partyId,array $payee,array $historicContracts): array
+    {
+        if (empty($intent['expense_contract']) || $source['Ref_Key']!==$intent['basis']['ref']) {
+            throw new \InvalidArgumentException('ONEC_EXPENSE_UPD_BASIS');
+        }
+        return $this->prepare($intent,$source,$partyId,$payee,$historicContracts);
+    }
+
+    private function prepare(array $intent,array $source,int $partyId,?array $payee=null,array $historicContracts=[]): array
+    {
+        $basis=$intent['basis'];
         $legal=$this->onec->get('contract',$basis['contract']);
         $currency=$source['ВалютаДокумента_Key'];
         if (!$legal || !OnecMapping::referenceFlags(OnecMapping::REFS['contract'],$legal)
-            || !OnecMapping::customerContract($legal,OnecMapping::ORGANIZATION,$basis['party'],$currency)
+            || !OnecMapping::customerContract($legal,OnecMapping::ORGANIZATION,$basis['party'],$currency,allowClosed:$payee!==null)
             || ($this->onec->get('currency',$currency)['Code'] ?? null)!=='643') {
             throw new RuntimeException('1С не подтвердила договор арендатора или расчёты в рублях.',409);
         }
@@ -155,25 +170,35 @@ final class YakovlevClosingDocuments
             || $contractDate>$intent['date']) {
             throw new RuntimeException('В договоре 1С требуется подтвердить номер и дату.',409);
         }
-        $buyer=$this->buyer($basis['party'],(int)$invoice['party_id']);
-        $exchange=$this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api):array=>
+        $buyer=$this->buyer($basis['party'],$partyId);
+        $manual=!empty($intent['manual_pdf']);
+        $exchange=$manual ? ['status'=>'not_connected','buyer'=>null] : $this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api):array=>
             $api->closingExchange($buyer['inn'],$buyer['kpp'],$intent['month']));
         if ($exchange['status']==='ambiguous') {
             throw new RuntimeException('Диадок не подтвердил один действующий ящик арендатора. Проверьте обмен в Диадоке.',409);
         }
-        $sellerBox=$exchange['seller'];
+        $sellerBox=$exchange['seller'] ?? null;
         $buyerBox=$exchange['buyer'];
         $seller=$this->onec->reference['rent']['seller'] ?? [];
-        if (!$seller || ($seller['edo'] ?? null)!==$sellerBox['edo']) throw new RuntimeException('Реквизиты продавца расходятся с ящиком Диадока.',409);
+        if (!$seller || (!$manual && ($seller['edo'] ?? null)!==$sellerBox['edo'])) throw new RuntimeException('Реквизиты продавца расходятся с ящиком Диадока.',409);
+        if ($payee!==null) {
+            if ($seller['inn']!==$payee['inn']) throw new RuntimeException('ИНН ИП в счёте расходится с реквизитами УПД.',409);
+            $bank=$payee['bankDetails'];
+            $seller['bank']=['name'=>$bank['bank'],'bik'=>$bank['bik'],'account'=>$bank['account'],
+                'correspondent'=>$bank['correspondent_account']];
+        }
         if ($buyerBox) $buyer['edo']=$buyerBox['edo'];
         $samples=[];
-        $items=[];
+        $items=$history=[];
         $lines=[];
         $xmlLines=[];
         foreach ($basis['lines'] as $line) {
             $itemId=$line['item'];
             if (!isset($items[$itemId])) {
                 $samples[$itemId]=$this->onec->closingSample($itemId) ?? [];
+                if (!$samples[$itemId] && $payee!==null) {
+                    $samples[$itemId]=$this->expenseSample($intent,$itemId,$currency,$historicContracts,$history);
+                }
                 $item=$this->onec->get('item',$itemId);
                 $unit=$this->onec->get('unit',OnecMapping::guid($item['ЕдиницаИзмерения_Key'] ?? null));
                 if (!$item || !OnecMapping::referenceFlags(OnecMapping::REFS['item'],$item) || ($item['Услуга'] ?? null)!==true
@@ -191,6 +216,24 @@ final class YakovlevClosingDocuments
         $reference=['contract_number'=>$contractNumber,'contract_date'=>$contractDate,'lines'=>$xmlLines,'rent'=>compact('seller','buyer')];
         return ['sale_body'=>$saleBody,'buyer'=>$buyer,'boxes'=>$buyerBox ? [$sellerBox,$buyerBox] : null,
             'without_edo'=>$exchange['status']==='not_connected','reference'=>$reference,'lines'=>$lines];
+    }
+
+    private function expenseSample(array $intent,string $item,string $currency,array $contracts,array &$history): array
+    {
+        $own=$intent['basis']['contract'];
+        $previous=(new \DateTimeImmutable($intent['month'].'-01'))->modify('-1 month')->format('Y-m');
+        $matches=[];
+        foreach (array_unique([$own,...$contracts]) as $contract) {
+            $history[$contract] ??= $this->onec->closingDocuments('sale',$contract,$previous);
+            foreach ($history[$contract] as $sale) {
+                if (substr($sale['Date'] ?? '',0,10)>=$intent['date']) continue;
+                foreach (YakovlevClosingSale::accountingTemplates($sale,$item,$currency) as $key=>$template) {
+                    $matches[$key]=$sale;
+                }
+            }
+            if ($contract===$own && count($matches)===1) return reset($matches);
+        }
+        return count($matches)===1 ? reset($matches) : [];
     }
 
     private function buyer(string $ref,int $partyId): array
