@@ -33,8 +33,7 @@ final class WordPack
         if($auxiliary&&$primary!=='office')throw new RuntimeException('Образец смены номера помещения предназначен для договора помещений. Для парковки или смешанного договора нужен соответствующий образец ДС.',422);
         if (!$auxiliary && $primary==='mixed' && !$automatic) throw new RuntimeException('Смешанный договор доступен через скачивание ZIP.',422);
         if (!$auxiliary && $primary!=='mixed' && $data['partyType']==='person') {
-            $types=array_unique(array_column($data['terms'],'type'));
-            $apartment=count($types)===1 && preg_match('/^апартамент/iu',reset($types));
+            $apartment=ApartmentLease::applies($data['contract'],array_column($data['terms'],'type'));
             $primary=$apartment?'apartment-person':$primary.'-person';
         }
         $kind=$auxiliary?'room-change':$primary;

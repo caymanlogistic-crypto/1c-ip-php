@@ -431,14 +431,25 @@ final class Documents {
         return ['id'=>$fid,'path'=>$path,'sha256'=>$hash,'values'=>$values];
     }
 
+    public static function canPreviewAddendum(array $document): bool
+    {
+        $role=Auth::user()['role'] ?? '';
+        if (in_array($role,['manager','admin'],true)
+            && ($document['status']==='draft' || ($document['status']==='returned' && $document['return_to']==='manager'))) {
+            return Auth::can('rental.write');
+        }
+        return in_array($role,['lawyer','admin'],true) && Auth::can('rental.approve.legal')
+            && (in_array($document['status'],['legal','accounting','approved','sent'],true)
+                || ($document['status']==='returned' && $document['return_to']==='lawyer'));
+    }
+
     public static function draftAddendum(int $id,int $version,bool $download = false): array|string
     {
         $record = Access::document($id);
         Service::version($record,['version'=>$version]);
-        if ($record['status']!=='draft' && !($record['status']==='returned' && $record['return_to']==='manager')) {
-            throw new RuntimeException('Предпросмотр проекта доступен на этапе подготовки у менеджера.',409);
+        if (!self::canPreviewAddendum($record)) {
+            throw new RuntimeException('Предпросмотр проекта недоступен на этом этапе или для этой роли.',403);
         }
-        Service::roles(['manager']);
         [, $templateType,$template,$values,,$phrases] = self::wordData(DB::pdo(),'document',$record);
         $path = tempnam(self::directory(),'draft-addendum-');
         if ($path===false) throw new RuntimeException('Не удалось подготовить файл проекта.',503);

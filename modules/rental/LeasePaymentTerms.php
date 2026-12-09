@@ -135,6 +135,7 @@ final class LeasePaymentTerms
     public static function allowedForms(PDO $db, array $contract): array
     {
         $objects = Occupancy::objects($db,(int)$contract['id']);
+        if (ApartmentLease::applies($contract,array_column($objects,'type'))) return ['D03'=>self::FORMS['D03']];
         $forms = [];
         foreach ($objects as $object) {
             $forms[] = match (true) {

@@ -52,11 +52,16 @@ final class ExpiryNoticeWord
             $values['unchanged_terms']='Размер постоянной арендной платы и обеспечительного платежа остаются без изменения.';
         } else {
             $values['new_amount']=self::amount($offer['new_amount'],$vat,$reference);
-            $defaults['payment_terms']='Порядок оплаты: Арендная плата вносится ежемесячно, не позднее 25-го числа текущего месяца за следующий месяц.';
-            $security=$offer['security_amount'] ?? null;
-            $defaults['security_terms']='Обеспечительный платеж: '.($security===null
-                ? '____________________'
-                : self::amount($security,$vat,$reference)).'.';
+            $payment=self::term($offer['payment_terms'] ?? '');
+            $security=self::term($offer['security_terms'] ?? '');
+            $values['payment_terms']=$payment===''
+                ? 'Порядок оплаты: Арендная плата вносится ежемесячно, не позднее 25-го числа текущего месяца за следующий месяц.'
+                : self::labelled('Порядок оплаты',$payment);
+            if ($security==='') {
+                $amount=$offer['security_amount'] ?? null;
+                $security=$amount===null?'размер будет указан в проекте нового договора':self::amount($amount,$vat,$reference);
+            }
+            $values['security_terms']=self::labelled('Обеспечительный платеж',$security);
         }
         foreach ($defaults as $field=>$text) {
             if (trim((string)($values[$field] ?? ''))==='') $values[$field]=$text;
@@ -64,6 +69,19 @@ final class ExpiryNoticeWord
         DocxTemplate::build($path,$values,'expiry',$target,[
             'landlord','number','notice_date','party','contract_number','contract_date','old_end','new_start','new_end','response_due','signer',
         ]);
+    }
+
+    private static function term(string $value): string
+    {
+        $value=trim($value);
+        return preg_match('/^в\s+(?:новом\s+)?договоре(?:\s+аренды)?\.?$/iu',$value)?'':$value;
+    }
+
+    private static function labelled(string $label,string $value): string
+    {
+        return str_starts_with(mb_strtolower($value),mb_strtolower($label))
+            ? $value
+            : $label.': '.rtrim($value,'.').'.';
     }
 
     private static function amount(string $gross,string $vat,string $reference): string
