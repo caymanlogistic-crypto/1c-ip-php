@@ -55,6 +55,7 @@ try {
     $item=Support::uuid();
     $second=Support::uuid();
     $unit=Support::uuid();
+    $heatUnit=Support::uuid();
     $contract=Support::uuid();
     $party=Support::uuid();
     $currency=Support::uuid();
@@ -70,9 +71,10 @@ try {
             'Owner_Key'=>$party,'Организация_Key'=>OnecMapping::ORGANIZATION,'ВалютаВзаиморасчетов_Key'=>$currency],
         $party=>['ИНН'=>'1234567890','КПП'=>'123456789','ЮридическоеФизическоеЛицо'=>'ЮридическоеЛицо','НаименованиеПолное'=>'ООО Учебное'],
         $currency=>['Code'=>'643'],
-        $item=>['Code'=>'TEST-1','Услуга'=>true,'ЕдиницаИзмерения_Key'=>$unit],
+        $item=>['Code'=>'TEST-1','Услуга'=>true,'ЕдиницаИзмерения_Key'=>$heatUnit],
         $second=>['Code'=>'TEST-2','Услуга'=>true,'ЕдиницаИзмерения_Key'=>$unit],
         $unit=>['Code'=>'113'],
+        $heatUnit=>['Code'=>'1','Description'=>'Гкал'],
         $sample=>['Posted'=>true,'Date'=>'2026-10-25T00:00:00','ДоговорКонтрагента_Key'=>$contract,'ВидОперации'=>'Услуги',
             'Организация_Key'=>OnecMapping::ORGANIZATION,'ВалютаДокумента_Key'=>$currency,
             'СчетУчетаРасчетовСКонтрагентом_Key'=>Support::uuid(),'СчетУчетаРасчетовПоАвансам_Key'=>Support::uuid(),
@@ -144,6 +146,7 @@ try {
     check($document->documentElement->getAttribute('ВерсФорм')==='5.03'
         && $document->documentElement->firstElementChild->getAttribute('Функция')==='СЧФДОП'
         && $xpath->evaluate('string(//СведТов[1]/@ЦенаТов)')==='3374.46'
+        && $xpath->evaluate('string(//СведТов[1]/@ОКЕИ_Тов)')==='233'
         && $xpath->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')==='2041.11'
         && $xpath->evaluate('string(//СвСчФакт/@ДатаДок)')==='04.11.2026',
         'The shared rental XML format preserves the date, tariff and invoice total.');
