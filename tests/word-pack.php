@@ -331,6 +331,26 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
     $hashes=hashes($before);
     $old=WordPack::produce($db,'contract',$id,$version,[],$inputs,$hashes,$requestKey,$created);
     $beforeEvidence=Evidence::approvalSignature($db,$id,$old['primary']);
+    $db->exec('SAVEPOINT before_plan_replacement');
+    $archiveSourcesMatch=new ReflectionMethod(WordPack::class,'archiveSourcesMatch');
+    $contract=Service::get($db,'contracts',$id);
+    ok($archiveSourcesMatch->invoke(null,$db,$contract,$old),'A saved archive can be reused with its original plan');
+    $objectId=(int)array_key_first($before['planProof']);
+    $pdf=Documents::renderPdf('<p>Replacement plan for the same office</p>');
+    $newPlanHash=hash('sha256',$pdf);
+    DirectoryDetails::store($db,'object_plan',$objectId,[
+        'name'=>'updated-plan.pdf','mime'=>'application/pdf','sha256'=>$newPlanHash,'content'=>base64_encode($pdf),
+    ]);
+    ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$old),'A changed plan makes the existing ZIP stale');
+    $currentPlan=WordPack::plan($db,'contract',$id,$version);
+    $updated=WordPack::produce($db,'contract',$id,$version,[],inputFor($currentPlan),hashes($currentPlan),
+        bin2hex(random_bytes(16)),$created);
+    $newPlans=array_column(array_filter($updated['files'],static fn(array $file): bool => $file['kind']==='office-plan'),'sha256');
+    ok($newPlans===[$newPlanHash] && $archiveSourcesMatch->invoke(null,$db,$contract,$updated),
+        'The new package contains the replacement PDF and can be reused');
+    ok(WordPack::evidence($db,$old['primary'])['plan_sources']===$old['plan_sources'],'The former archive keeps its original proof');
+    $db->exec('ROLLBACK TO SAVEPOINT before_plan_replacement');
+
     $expected=OwnerWordTemplates::digest($db,'office');
     $replacement=ownerSourceBytes('office','Учебная проверка исходника А',$created);
     $newHash=hash('sha256',$replacement);
