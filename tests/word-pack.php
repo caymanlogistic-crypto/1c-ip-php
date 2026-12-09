@@ -334,6 +334,9 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
     $db->exec('SAVEPOINT before_plan_replacement');
     $archiveSourcesMatch=new ReflectionMethod(WordPack::class,'archiveSourcesMatch');
     $contract=Service::get($db,'contracts',$id);
+    $withoutAppendix=$old;
+    unset($withoutAppendix['office_handover_appendix']);
+    ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$withoutAppendix),'A saved office ZIP without the inline act needs regeneration');
     ok($archiveSourcesMatch->invoke(null,$db,$contract,$old),'A saved archive can be reused with its original plan');
     $objectId=(int)array_key_first($before['planProof']);
     $pdf=Documents::renderPdf('<p>Replacement plan for the same office</p>');
@@ -470,11 +473,14 @@ function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
                     && !str_contains($lease,'Месячная арендная плата по объектам'),
                     'One office uses the original rent wording without duplicate lists or total');
                 if ($partyType==='company') {
-                    ok(str_contains($lease,'в лице генерального директора')
-                        && str_contains($lease,'действующего на основании Устава')
-                        && !str_contains($lease,'основание полномочий —'),
+                    $opening=explode('ПРИЛОЖЕНИЕ № 3',$lease,2)[0];
+                    ok(str_contains($opening,'в лице генерального директора')
+                        && str_contains($opening,'действующего на основании Устава')
+                        && !str_contains($opening,'основание полномочий —'),
                         'An authorized corporate director and the charter appear in the opening wording');
                 }
+                ok(str_contains($lease,'ПРИЛОЖЕНИЕ № 3') && str_contains($lease,'Акт приема-передачи Помещений')
+                    && str_contains($lease,'Помещение № 115Н/12'),'Draft Word includes the filled handover appendix');
                 $planPictures=0;
                 for ($i=0;$i<$word->numFiles;$i++) {
                     if (str_starts_with($word->getNameIndex($i),'word/media/office-plan-')) $planPictures++;
@@ -693,9 +699,11 @@ try{
             $unit=$plan['terms'][0]['name'];
             checkOfficeAct($deed,$unit);
             $main=wordText($db,$pack['files'][0]);
-            ok(!str_contains($main,'1. В соответствии с пунктом 3.1.2. Договора аренды')
-                && str_contains($main,'оформляемый отдельным документом на каждый объект'),'Office contract references the separately generated act');
-            foreach (['ПРИЛОЖЕНИЕ № 1','ПРИЛОЖЕНИЕ № 2','ПРИЛОЖЕНИЕ № 4','ПРИЛОЖЕНИЕ № 5','ПРИЛОЖЕНИЕ № 6'] as $appendix)
+            ok(str_contains($main,$deed),'Appendix 3 has the exact filled text of the separate office act');
+            ok(strpos($main,'ПРИЛОЖЕНИЕ № 2') < strpos($main,'ПРИЛОЖЕНИЕ № 3')
+                && strpos($main,'ПРИЛОЖЕНИЕ № 3') < strpos($main,$deed)
+                && strpos($main,$deed) < strpos($main,'ПРИЛОЖЕНИЕ № 4'),'Office appendix appears in order');
+            foreach (['ПРИЛОЖЕНИЕ № 1','ПРИЛОЖЕНИЕ № 2','ПРИЛОЖЕНИЕ № 3','ПРИЛОЖЕНИЕ № 4','ПРИЛОЖЕНИЕ № 5','ПРИЛОЖЕНИЕ № 6'] as $appendix)
                 ok(str_contains($main,$appendix),'Contract retains '.$appendix);
         } else {
             $main=wordText($db,$pack['files'][0]);
@@ -780,10 +788,13 @@ try{
                 'IP act preamble identifies the independent party');
             ok(!str_contains($act,'«Арендатор», в лице')&&!str_contains($act,'Генерального директора')&&substr_count($act,'Петров Пётр Петрович')>=2,
                 'IP signs independently under own full name');
-            if ($kind==='office') checkOfficeAct($act,$term['name']);
-            else ok(str_contains($act,'пунктом 3.1.1. Договора аренды машино-места')
+            if ($kind==='office') {
+                checkOfficeAct($act,$term['name']);
+                ok(str_contains($main,$act),'The office appendix includes the filled act for '.$term['name']);
+            } else ok(str_contains($act,'пунктом 3.1.1. Договора аренды машино-места')
                 &&str_contains($act,'машино-место №'.$term['name']),'Parking deed retains its agreed clause and own parking spot');
         }
+        if ($kind==='office') ok(substr_count($main,'ПРИЛОЖЕНИЕ № 3')===2,'Each office has one act in appendix 3');
         ok(str_contains($main,'Всего в месяц с НДС — 22 500,00 руб.'),'Separate gross total is printed');
         ok(!str_contains($main,'Размер арендной платы в месяц за машино-место составляет:'),'Combined rent cannot be read as the price of one parking space');
         $missing=$plan['terms'][0];

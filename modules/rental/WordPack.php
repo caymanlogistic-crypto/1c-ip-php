@@ -233,7 +233,8 @@ final class WordPack
             $pack=self::evidence($db,$previous['primary']);
             $current=array_map(self::sourceProof(...),$plan['sources']);
             foreach ($plan['acts'] as $objectId=>$act) $current['act-'.$objectId]=self::sourceProof($act['source']);
-            if (Importer::canonicalJson($current)!==Importer::canonicalJson($pack['sources']??[])) {
+            if (Importer::canonicalJson($current)!==Importer::canonicalJson($pack['sources']??[])
+                || (isset($plan['sources']['office']) && !self::hasCurrentOfficeAppendix($pack))) {
                 throw new RuntimeException('Шаблоны изменились. Откройте форму заново.',409);
             }
             return $pack;
@@ -278,6 +279,7 @@ final class WordPack
         $layout=$plan['singleOffice'] ? SingleOfficeWord::LAYOUT_VERSION : self::LAYOUT_VERSION;
         $pack=['primary'=>$files[0]['id'],'entity'=>$entity,'entity_id'=>$id,'version'=>$version,
             'layout_version'=>$layout,'files'=>$files,'sources'=>$proof,'values'=>$values];
+        if (isset($plan['sources']['office'])) $pack['office_handover_appendix']=WordHandoverAppendix::VERSION;
         if ($plan['planProof']) $pack['plan_sources']=$plan['planProof'];
         if ($plan['security']!==null) $pack['security']=$plan['security'];
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('word_pack',?,?,0)")->execute([$pack['primary'],Importer::json($pack)]);
@@ -310,6 +312,13 @@ final class WordPack
 
     private static function writeFiles(PDO $db,array $plan,array $values,string $directory,array &$created,bool $draft=false): array
     {
+        $acts=[];
+        foreach ($plan['acts'] as $act) {
+            $id=bin2hex(random_bytes(16));
+            $path=$created[$id]=$directory.'/'.$id.'.docx';
+            $filename=WordHandoverDrafts::build($db,$plan['contract'],$act,$values,$path,isset($plan['sources']['mixed']));
+            $acts[$id]=['path'=>$path,'filename'=>$filename,'kind'=>$act['source']['kind']];
+        }
         $files=[];
         foreach ($plan['sources'] as $kind=>$source) {
             $id=bin2hex(random_bytes(16));
@@ -324,14 +333,12 @@ final class WordPack
             } else {
                 OriginalDocuments::buildSource($source,$values,$path,$plan['plans'],$phrases);
             }
+            if ($kind==='office') WordHandoverAppendix::insert($path,array_column($acts,'path'));
             $filename=mb_substr(OriginalDocuments::TITLES[$kind].' №'.$plan['contract']['number'],0,220).'.docx';
             $files[]=self::wordFile($id,$path,$filename,$kind,$draft);
         }
-        foreach ($plan['acts'] as $act) {
-            $id=bin2hex(random_bytes(16));
-            $path=$created[$id]=$directory.'/'.$id.'.docx';
-            $filename=WordHandoverDrafts::build($db,$plan['contract'],$act,$values,$path,isset($plan['sources']['mixed']));
-            $files[]=self::wordFile($id,$path,$filename,$act['source']['kind'],$draft);
+        foreach ($acts as $id=>$act) {
+            $files[]=self::wordFile($id,$act['path'],$act['filename'],$act['kind'],$draft);
         }
         foreach ($plan['plans'] as $officePlan) {
             $extension=$officePlan['extension'];
@@ -373,10 +380,16 @@ final class WordPack
         return array_map(static fn(array $plan): string => $plan['sha256'],$plans);
     }
 
+    private static function hasCurrentOfficeAppendix(array $pack): bool
+    {
+        return ($pack['office_handover_appendix']??null)===WordHandoverAppendix::VERSION;
+    }
+
     private static function archiveSourcesMatch(PDO $db,array $contract,array $pack): bool
     {
         if (!$pack) return false;
         $kind=$pack['files'][0]['kind'];
+        if ($kind==='office' && !self::hasCurrentOfficeAppendix($pack)) return false;
         $owners=OriginalDocuments::ownerKinds();
         if (isset($owners[$kind]) && ($pack['sources'][$kind]['sha256']??null)!==OwnerWordTemplates::digest($db,$kind)) return false;
         $apartment=$kind==='apartment-person';
