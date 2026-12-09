@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace Modules\Rental;
 
-use App\{Auth,ContractOccupancy,DB};
+use App\{Auth,DB};
 
 /** Minimal object-directory projection, without exposing a counterparty bank or full contract. */
 final class ObjectFacts
@@ -82,9 +82,7 @@ final class ObjectFacts
         $days=self::idleDays($object,$free,$today);
         if ($read) $previous=$read->previous((int)$object['id']);
         else {
-            $previousRow=Controller::query('SELECT p.name,t.end_date FROM contract_terms t JOIN contracts c ON c.id=t.contract_id JOIN parties p ON p.id=c.party_id '
-                .'LEFT JOIN contract_objects co ON co.contract_id=c.id AND co.object_id=t.object_id '
-                ."WHERE ".ContractOccupancy::contractPredicate('co','t')." AND t.object_id=? AND c.status IN ('active','reconciling','closed','ended') AND t.end_date<=? ORDER BY t.end_date DESC,c.id DESC LIMIT 1",[$object['id'],$today])[0] ?? null;
+            $previousRow=ObjectReadModel::previousTerms($today,$id)[0] ?? null;
             $seed=Controller::query("SELECT fact_json FROM rental_facts WHERE namespace='zero_point_data' AND source_key=?",['last_occupant:'.$object['id']])[0]['fact_json'] ?? null;
             $previous=self::previousTenant($previousRow,$seed?json_decode($seed,true):null,$today);
         }
@@ -140,10 +138,18 @@ final class ObjectFacts
 
     public static function previousTenant(?array $current,?array $historical,string $today): ?string
     {
-        if ($historical && ($historical['as_of'] ?? '9999-12-31')<=$today
-            && (!$current || !empty($historical['end_date']) && $historical['end_date']>$current['end_date']))
-            return $historical['tenant'] ?? ($current['name'] ?? null);
-        return $current['name'] ?? null;
+        return self::previousRental($current,$historical,$today)['tenant'];
+    }
+
+    /** @return array{tenant:?string, amount:?string, contract_id:?int} */
+    public static function previousRental(?array $current,?array $historical,string $today): array
+    {
+        if (isset($historical['tenant']) && ($historical['as_of'] ?? '9999-12-31')<=$today
+            && (!$current || !empty($historical['end_date']) && $historical['end_date']>$current['end_date'])) {
+            return ['tenant'=>$historical['tenant'],'amount'=>null,'contract_id'=>null];
+        }
+        return ['tenant'=>$current['name'] ?? null,'amount'=>$current['amount'] ?? null,
+            'contract_id'=>isset($current['contract_id'])?(int)$current['contract_id']:null];
     }
 
     public static function days(int $days): string

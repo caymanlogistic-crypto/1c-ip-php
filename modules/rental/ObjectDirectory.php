@@ -81,6 +81,18 @@ final class ObjectDirectory
         if ($flag==='free') {
             if (($_GET['export'] ?? '')==='xlsx') {
                 $filename='Свободные площади '.$read->today.'.xlsx';
+                $previousByObject=[];
+                foreach ($visible as $item) {
+                    $id=(int)$item['object']['id'];
+                    $previousByObject[$id]=$read->previousRental($id);
+                }
+                $ids=array_values(array_unique(array_filter(array_column($previousByObject,'contract_id'))));
+                $readable=Access::readableContractIds($ids);
+                foreach ($visible as &$item) {
+                    $previous=$previousByObject[$item['object']['id']];
+                    $item['previous_rent']=isset($readable[$previous['contract_id']])?$previous['amount']:null;
+                }
+                unset($item);
                 $workbook=VacantAreasWorkbook::build($visible,$read->today);
                 header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
                 header("Content-Disposition: attachment; filename=vacant-areas.xlsx; filename*=UTF-8''".rawurlencode($filename));
