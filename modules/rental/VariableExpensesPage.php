@@ -688,10 +688,11 @@ final class VariableExpensesPage
         if (!$blocked && VariableExpenseUpd::resumeTargets($invoices,$jobs)) {
             $actions.=self::issueForm($month,$flag,$batch,VariableExpenseUpd::RESUME,'Продолжить очередь');
         }
-        $url=View::e(self::route($month,$flag).'&upd_rollback_review=1');
-        $actions.=!$blocked && VariableExpenseUpd::rollbackOptions($batch)
-            ? '<a class="btn btn-danger" data-rental-open="'.$url.'" href="'.$url.'">Откатить УПД</a>'
-            : '<button type="button" class="btn btn-danger" disabled>Откатить УПД</button>';
+        if (VariableExpenseUpd::rollbackOptions($batch)) {
+            $url=View::e(self::route($month,$flag).'&upd_rollback_review=1');
+            $actions.=$blocked ? '<button type="button" class="btn btn-danger" disabled>Откатить УПД</button>'
+                : '<a class="btn btn-danger" data-rental-open="'.$url.'" href="'.$url.'">Откатить УПД</a>';
+        }
         return ['body'=>($notice!=='' ? '<p class="registry-ui-modal-help" role="status">'.View::e($notice).'</p>' : '').$table,
             'actions'=>$actions,'footer'=>self::batchStatus($batch,$busy,true),
             'version'=>hash('sha256',serialize([$notice,$rows,$batch,$blocked]))];

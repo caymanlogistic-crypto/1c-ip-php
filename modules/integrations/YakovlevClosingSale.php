@@ -11,6 +11,7 @@ final class YakovlevClosingSale
     public const WITHOUT_VAT='ДокументБезНДС';
     public const ADVANCE_METHOD='СпособЗачетаАвансов';
     public const DO_NOT_OFFSET_ADVANCES='НеЗачитывать';
+    private const EMPTY_GUID='00000000-0000-0000-0000-000000000000';
     private const HEADER=['СчетУчетаРасчетовСКонтрагентом_Key','СчетУчетаРасчетовПоАвансам_Key'];
     private const ACCOUNTS=['СчетДоходов_Key','СчетРасходов_Key','Субконто','СчетУчетаНДСПоРеализации_Key'];
 
@@ -67,7 +68,7 @@ final class YakovlevClosingSale
         return $templates;
     }
 
-    public static function verify(array $row,array $expected): bool
+    public static function verify(array $row,array $expected,bool $variableExpense=false): bool
     {
         if (($row['DeletionMark'] ?? null)!==false || !is_bool($row['Posted'] ?? null) || empty($row['Number'])
             || !is_array($row['Услуги'] ?? null) || count($row['Услуги'])!==count($expected['Услуги'])) return false;
@@ -77,9 +78,15 @@ final class YakovlevClosingSale
         }
         if (substr($row['Date'] ?? '',0,10)!==substr($expected['Date'],0,10)
             || !self::sameNumber($row['СуммаДокумента'] ?? null,$expected['СуммаДокумента'])) return false;
+        // With advance offset disabled, 1C may retain the invoice link only in the document header.
+        $headerOnly=$variableExpense && $expected[self::ADVANCE_METHOD]===self::DO_NOT_OFFSET_ADVANCES
+            && $expected['СчетНаОплатуПокупателю_Key']!==self::EMPTY_GUID
+            && count(array_keys(array_column($row['Услуги'],'СчетНаОплатуПокупателю_Key'),self::EMPTY_GUID,true))===count($row['Услуги']);
         foreach ($expected['Услуги'] as $index=>$line) {
             $received=$row['Услуги'][$index];
-            foreach (['Содержание','Номенклатура_Key','СтавкаНДС','СчетНаОплатуПокупателю_Key','Субконто_Type',...self::ACCOUNTS] as $field) {
+            if (($received['СчетНаОплатуПокупателю_Key'] ?? null)!==$line['СчетНаОплатуПокупателю_Key']
+                && (!$headerOnly || $line['СчетНаОплатуПокупателю_Key']!==$expected['СчетНаОплатуПокупателю_Key'])) return false;
+            foreach (['Содержание','Номенклатура_Key','СтавкаНДС','Субконто_Type',...self::ACCOUNTS] as $field) {
                 if (($received[$field] ?? null)!==$line[$field]) return false;
             }
             foreach (['Количество','Цена','Сумма','СуммаНДС'] as $field) {
@@ -99,7 +106,7 @@ final class YakovlevClosingSale
             $linked=$link===$basis['ref'] || $headerLinked;
             if ($exactInvoice && $linked) return true;
             if (!$linked && (!in_array($line['Номенклатура_Key'] ?? null,$items,true)
-                || (is_string($link) && $link!=='' && $link!=='00000000-0000-0000-0000-000000000000'))) continue;
+                || (is_string($link) && $link!=='' && $link!==self::EMPTY_GUID))) continue;
             try {
                 [$period]=YakovlevInvoiceCoverage::period(trim($line['Содержание'] ?? ''),substr($sale['Date'],0,10));
             } catch (\DomainException) {
