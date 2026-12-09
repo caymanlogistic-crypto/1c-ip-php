@@ -201,11 +201,16 @@ final class YakovlevClosingDocuments
                 }
                 $item=$this->onec->get('item',$itemId);
                 $unit=$this->onec->get('unit',OnecMapping::guid($item['ЕдиницаИзмерения_Key'] ?? null));
+                $unitCode=(string)($unit['Code'] ?? '');
+                if ($payee!==null && in_array($unitCode,['1','0000'],true)
+                    && mb_strtolower(trim((string)($unit['Description'] ?? '')))==='гкал') {
+                    $unitCode='233';
+                }
                 if (!$item || !OnecMapping::referenceFlags(OnecMapping::REFS['item'],$item) || ($item['Услуга'] ?? null)!==true
-                    || !in_array($unit['Code'] ?? null,['055','113','245','0000','362','796'],true) || empty($item['Code'])) {
+                    || !in_array($unitCode,['055','113','233','245','0000','362','796'],true) || empty($item['Code'])) {
                     throw new RuntimeException('В 1С требуется подтвердить код и единицу измерения услуги.',409);
                 }
-                $items[$itemId]=['code'=>$item['Code'],'unit'=>$unit['Code']];
+                $items[$itemId]=['code'=>$item['Code'],'unit'=>$unitCode];
             }
             $format=$items[$itemId];
             $price=$basis['includesTax'] ? bcdiv($line['net'],$line['quantity'],8) : $line['price'];

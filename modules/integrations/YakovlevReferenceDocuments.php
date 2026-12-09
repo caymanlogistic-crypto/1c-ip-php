@@ -178,7 +178,7 @@ final class YakovlevReferenceDocuments
 
     private static function unit(string $code): string
     {
-        return ['055'=>'м2','113'=>'м3','245'=>'кВт.ч','0000'=>'Гкал','362'=>'мес','796'=>'шт'][$code];
+        return ['055'=>'м2','113'=>'м3','233'=>'Гкал','245'=>'кВт.ч','0000'=>'Гкал','362'=>'мес','796'=>'шт'][$code];
     }
 
     private static function decimal(string $value,int $minDecimals=0): string
