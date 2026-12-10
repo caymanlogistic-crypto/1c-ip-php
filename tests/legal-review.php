@@ -144,6 +144,25 @@ try {
     $currentFile=LegalHandoff::history($db,$id)[0]['files'][0]['filename'];
     check(str_contains($card,$currentFile) && str_contains($card,'decision=confirm&amp;packet='.$preview['expected_packet_hash']),
         'Accountant opens confirmation for the package currently displayed');
+    $partyDetailsRoute='/rental/accountant-party-details';
+    check(str_contains($card,$partyDetailsRoute.'?contract_id='.$id),'The accountant card links to the contract party details');
+    $accountantRole=Auth::user()['role_id'];
+    $db->exec('SAVEPOINT party_details_access');
+    $db->prepare('UPDATE roles SET grants_configured=1 WHERE id=?')->execute([$accountantRole]);
+    $grant=$db->prepare('INSERT INTO role_page_grants (role_id,page_key,level) VALUES (?,?,1)
+        ON DUPLICATE KEY UPDATE level=1');
+    $grant->execute([$accountantRole,'rental.approvals']);
+    $grant->execute([$accountantRole,'rental.parties']);
+    $_GET=['contract_id'=>$id];
+    PagePolicy::guard($partyDetailsRoute,'GET');
+    check(str_contains(AccountantReviewCard::partyDetails(),$party['name']),'The accountant sees the current party details');
+    $db->prepare("DELETE FROM role_page_grants WHERE role_id=? AND page_key='rental.parties'")->execute([$accountantRole]);
+    denied(fn()=>AccountantReviewCard::partyDetails(),'Недостаточно прав',403);
+    $db->exec('ROLLBACK TO SAVEPOINT party_details_access');
+    $db->exec('RELEASE SAVEPOINT party_details_access');
+    actor('manager');
+    denied(fn()=>AccountantReviewCard::partyDetails(),'Действие доступно бухгалтерии',403);
+    actor('accountant');
     $_GET=['id'=>$id,'decision'=>'confirm','packet'=>$preview['expected_packet_hash']];
     $confirm=\Modules\Rental\AccountantReviewCard::decision();
     check(str_contains($confirm,'name="expected_packet_hash"') && !str_contains($confirm,'type="checkbox"'),
