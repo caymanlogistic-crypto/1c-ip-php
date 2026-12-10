@@ -134,7 +134,8 @@ final class ExpiryNoticeDelivery
             });
             $party=Service::get($db,'parties',(int)$notice['offer']['party_id']);
             $identity=PartyDeliveryChannel::edoRecipient($party);
-            if ($payload['recipient']!==null && $payload['recipient']!=$identity) {
+            if ($payload['recipient']!==null
+                && Importer::canonicalJson($payload['recipient'])!==Importer::canonicalJson($identity)) {
                 throw new RuntimeException('Реквизиты ЭДО изменились. Сверьте получателя уведомления.',409);
             }
             $target=tempnam(APP_ROOT.'/runtime/tmp','expiry-edo-');
