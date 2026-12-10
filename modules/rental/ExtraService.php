@@ -31,6 +31,7 @@ final class ExtraService {
         $message = 'Изменение сохранено.';
         if (str_starts_with($action, 'invoice.'))return FinanceService::execute($p, $u, $action, $in);
         if ($action==='organization.bank.save') return OrganizationBank::save($p,$u,$in);
+        if ($action===PartyDeliveryChannel::SAVE) return PartyDeliveryChannel::save($p,$u,$in);
         if (in_array($action, [
             'party.save',
             'cadastre.save',

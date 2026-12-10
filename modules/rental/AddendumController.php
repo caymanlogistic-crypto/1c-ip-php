@@ -231,6 +231,7 @@ final class AddendumController {
         $body = '';
         $delivery=Delivery::presentation(\App\DB::pdo(),'document',$id);
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
+        $body.=PacketEdoDelivery::afterEmail(\App\DB::pdo(),'document',$d);
         $body.=RentalUI::notice();
         $body.=($manual && $d['status']!=='cancelled')
             ? RentalUI::alert(ManualAddendum::stage($d),ManualAddendum::reason($d) ?: 'Условия договора обновлены.', $d['applied']?'info':'warning')

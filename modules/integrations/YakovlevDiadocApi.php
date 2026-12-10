@@ -19,6 +19,7 @@ final class YakovlevDiadocApi
     private const PRODUCTION_JOURNAL = '/private/integrations/yakovlev-diadoc-production-planex.json';
     private const CLOSING_JOURNAL = '/private/integrations/yakovlev-diadoc-monthly-closing.json';
     private const EXPENSE_UPD_JOURNAL = '/private/integrations/yakovlev-expense-upd-drafts.json';
+    private const RENTAL_DRAFT_JOURNAL = '/private/integrations/yakovlev-rental-drafts.json';
     private const API = 'https://diadoc-api.kontur.ru';
     private const IDENTITY = 'https://identity.kontur.ru/connect/token';
     private string $accessToken;
@@ -56,6 +57,77 @@ final class YakovlevDiadocApi
     {
         if (!YakovlevSandbox::expenseSettings()) throw new RuntimeException('Выпуск счетов за переменные расходы не настроен.',409);
         return self::draftSession('/private/integrations/yakovlev-expense-drafts.json',$work,$progress);
+    }
+
+    public static function rentalDrafts(Closure $work): mixed
+    {
+        $actor=Auth::user();
+        if (getenv('APP_STAND')!=='ui' || ($actor['role'] ?? '')!=='accountant' || !Auth::canFor($actor,'finance.write')) {
+            throw new RuntimeException('Черновики Диадока доступны бухгалтеру на рабочем сайте.',403);
+        }
+        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work);
+    }
+
+    public function createRentalDraft(string $key,array $identity,array $files,Closure $beforePost,Closure $onDraft): array
+    {
+        $sender=$this->rentalDraftSender();
+        $recipient=YakovlevRentalDraft::recipient($this->closingCounteragents([
+            'myBoxId'=>$sender,'counteragentStatus'=>'IsMyCounteragent','query'=>$identity['inn'],
+        ]),$identity,$sender);
+        $attachments=YakovlevRentalDraft::attachments($files);
+        $beforePost();
+        $result=$this->request('POST','/V3/PostMessage',['operationId'=>$key],[
+            'FromBoxId'=>$sender,'ToBoxId'=>$recipient,'IsDraft'=>true,
+            'StrictDraftValidation'=>true,'DocumentAttachments'=>$attachments,
+        ]);
+        if (($result['IsDraft'] ?? null)!==true || !($id=self::boxId($result['MessageId'] ?? null))) {
+            throw new RuntimeException('Диадок не подтвердил создание черновика.',409);
+        }
+        $receipt=['draft_id'=>$id,'sender'=>$sender,'recipient'=>$recipient];
+        $onDraft($receipt);
+        $read=$this->readRentalDraft($sender,$id);
+        if (YakovlevRentalDraft::message($read,$sender,$recipient,$files,true)!==$id) {
+            throw new RuntimeException('Не удалось перечитать созданный черновик.',409);
+        }
+        return $receipt;
+    }
+
+    public function rentalDraftStatus(array $receipt,array $files): ?string
+    {
+        $sender=$this->rentalDraftSender();
+        if ($receipt['sender']!==$sender) throw new RuntimeException('Изменился ящик отправителя.',409);
+        $id=$receipt['draft_id'];
+        $seen=[];
+        for ($step=0;$step<8;$step++) {
+            if (isset($seen[$id])) break;
+            $seen[$id]=true;
+            $message=$this->readRentalDraft($sender,$id);
+            if (self::boxId($message['MessageId'] ?? null)!==$id) break;
+            if (($message['IsDraft'] ?? null)===false) {
+                return YakovlevRentalDraft::message($message,$sender,$receipt['recipient'],$files,false);
+            }
+            $next=$message['DraftIsTransformedToMessageIdList'] ?? [];
+            if (!$next) {
+                YakovlevRentalDraft::message($message,$sender,$receipt['recipient'],$files,true);
+                return null;
+            }
+            if (count($next)!==1 || !($id=self::boxId($next[0]))) break;
+        }
+        throw new RuntimeException('Не удалось сверить цепочку черновика. Проверьте отправку в Диадоке.',409);
+    }
+
+    private function rentalDraftSender(): string
+    {
+        if (!$this->draftOnly || $this->journal!==APP_ROOT.self::RENTAL_DRAFT_JOURNAL) {
+            throw new RuntimeException('DIADOC_LOCAL_ACTION',403);
+        }
+        return $this->closingSellerBox()['box'];
+    }
+
+    private function readRentalDraft(string $sender,string $id): array
+    {
+        return $this->request('GET','/V6/GetMessage',['boxId'=>$sender,'messageId'=>$id,'injectEntityContent'=>'true'],
+            allowed:[200,404],responseLimit:16*1024*1024);
     }
 
     public static function expenseUpd(int $contract,string $month,Closure $work,?YakovlevTestProgress $progress=null): mixed
@@ -728,12 +800,12 @@ final class YakovlevDiadocApi
         return ['file'=>$file,'number'=>$number,'date'=>$date];
     }
 
-    private function request(string $method,string $path,array $query=[],?array $body=null,array $allowed=[200],bool $emptySuccess=false): array
+    private function request(string $method,string $path,array $query=[],?array $body=null,array $allowed=[200],bool $emptySuccess=false,int $responseLimit=4194304): array
     {
         $headers = ['Accept: application/json','Authorization: Bearer '.$this->accessToken];
         if ($body!==null) $headers[] = 'Content-Type: application/json; charset=utf-8';
         $url = self::API.$path.($query ? '?'.http_build_query($query,'','&',PHP_QUERY_RFC3986) : '');
-        $response = ($this->exchange)($method,$url,$headers,$body===null ? null : Support::json($body));
+        $response = ($this->exchange)($method,$url,$headers,$body===null ? null : Support::json($body),$responseLimit);
         [$code,$reply] = $response;
         if (!in_array($code,$allowed,true)) throw new YakovlevDiadocHttpError($code,$response[2]??null,$response[3]??null);
         if ($emptySuccess || in_array($code,[204,404],true)) return [];
@@ -769,7 +841,7 @@ final class YakovlevDiadocApi
         return preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/iD',$value) ? strtolower($value) : null;
     }
 
-    private static function http(string $method,string $url,array $headers,?string $body): array
+    private static function http(string $method,string $url,array $headers,?string $body,int $responseLimit=4194304): array
     {
         $handle = curl_init($url);
         $bytes = '';
@@ -783,8 +855,8 @@ final class YakovlevDiadocApi
                 elseif (strncasecmp($line,$prefix,strlen($prefix))===0) $providerCode = trim(substr($line,strlen($prefix)));
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes): int {
-                if (strlen($bytes)+strlen($data)>4194304) return 0;
+            CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes,$responseLimit): int {
+                if (strlen($bytes)+strlen($data)>$responseLimit) return 0;
                 $bytes .= $data;
                 return strlen($data);
             }];

@@ -9,6 +9,7 @@ $routes['/rental/occupied-billing']=[\Modules\Rental\OccupiedBillingCard::class,
 $routes['/rental/parties']=[\Modules\Rental\PartyDirectory::class,'page'];
 $routes['/rental/party']=[\Modules\Rental\PartyDirectory::class,'card'];
 $routes['/rental/edit-party']=[\Modules\Rental\PartyDirectory::class,'editor'];
+$routes['/rental/party-delivery']=[\Modules\Rental\PartyDirectory::class,'deliveryForm'];
 $routes['/rental/party-reference']=[\Modules\Rental\PartyReference::class,'lookup'];
 $routes['/rental/legal-party-details']=[\Modules\Rental\LegalHandoffCard::class,'partyDetails'];
 $routes[\Modules\Rental\ContractApprovalPreview::PARTY_URL]=[\Modules\Rental\ContractApprovalPreview::class,'partyDetails'];

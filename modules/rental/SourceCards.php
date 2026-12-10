@@ -96,6 +96,7 @@ final class SourceCards {
         }
         $delivery=Delivery::presentation(\App\DB::pdo(),'contract',$id);
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
+        $body.=PacketEdoDelivery::afterEmail(\App\DB::pdo(),'contract',$c);
         $actions = '';
         $body.=RentalUI::notice();
         if ($c['status'] === 'returned')$body.=RentalUI::alert(Controller::status($c['status']), $c['reason'] ?? '', 'error');

@@ -93,6 +93,7 @@ final class Service {
     public static function commandGrant(string $action,array $actor): string {
         if (in_array($action,LegalHandoff::ACTIONS,true)) return 'rental.approve.legal';
         if (in_array($action,OnecRequest::ACTIONS,true)) return $action===OnecRequest::SUBMIT?'rental.write':'finance.write';
+        if (in_array($action,PacketEdoDelivery::ACTIONS,true)) return 'finance.write';
         if (in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true)) return 'finance.write';
         if (in_array($action,[UpdRegister::SAVE,UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,SavedReceipt408::ACTION,OccupiedBilling::SAVE,InvoiceContractAssignment::SAVE,...UpdClosing::ACTIONS],true)) return 'finance.write';
         if ($action === StaffHandoff::PACKET) return match($actor['role']) {
@@ -307,6 +308,7 @@ final class Service {
         if ($action!==LegalHandoff::BLOCK && in_array($action,LegalHandoff::ACTIONS,true))
             return LegalHandoff::execute($p,$u,$action,$in,$materials);
         if (in_array($action,OnecRequest::ACTIONS,true)) return OnecRequest::execute($p,$u,$action,$in);
+        if (in_array($action,PacketEdoDelivery::ACTIONS,true)) return PacketEdoDelivery::reserve($p,$u,$action,$in);
         if (isset(SecurityDeposit::TITLES[$action])) return SecurityDeposit::execute($p,$u,$action,$in);
         if (in_array($action,FinalReview::ACTIONS,true)) return FinalReview::execute($p,$u,$action,$in);
         if (in_array($action,FinalSettlement::ACTIONS,true)) return FinalSettlement::execute($p,$u,$action,$in);
