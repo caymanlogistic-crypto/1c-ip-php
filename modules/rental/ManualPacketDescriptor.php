@@ -13,7 +13,7 @@ final class ManualPacketDescriptor
     public static function freeze(array $packet,array $attachments):array
     {
         if(($packet['state']??null)!=='confirmed')throw new RuntimeException('MANUAL_PACKET_B_REQUIRED',409);
-        $descriptor=['schema'=>'rental-manual-packet-v1','packet_record'=>$packet['record'],
+        $descriptor=['schema'=>empty($packet['invoice_selection'])?'rental-manual-packet-v1':'rental-manual-packet-v2','packet_record'=>$packet['record'],
             'b_binding'=>$packet['b_packet'],'original_actor_context'=>$packet['original_actor_context'],
             'legal_file'=>$packet['file'],'invoice_ids'=>$packet['invoice_ids'],
             'invoice_versions'=>array_map(static fn(array $invoice):array=>['id'=>(int)$invoice['id'],'version'=>(int)$invoice['version']],$packet['invoices']),
@@ -34,7 +34,7 @@ final class ManualPacketDescriptor
     {
         $keys=array_keys($descriptor);sort($keys,SORT_STRING);
         $allowed=[...self::FIELDS,'sha256'];sort($allowed,SORT_STRING);
-        if($keys!==$allowed||($descriptor['schema']??null)!=='rental-manual-packet-v1')throw new RuntimeException('MANUAL_PACKET_SCHEMA_INVALID',409);
+        if($keys!==$allowed||!in_array($descriptor['schema']??null,['rental-manual-packet-v1','rental-manual-packet-v2'],true))throw new RuntimeException('MANUAL_PACKET_SCHEMA_INVALID',409);
         $hash=$descriptor['sha256'];unset($descriptor['sha256']);
         if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash)
             ||!hash_equals($hash,hash('sha256',Importer::canonicalJson($descriptor))))throw new RuntimeException('MANUAL_PACKET_DIGEST_INVALID',409);

@@ -27,14 +27,14 @@ final class Delivery
             && preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/D',$mark['recorded_at'] ?? '')===1;
     }
 
-    public static function prepare(PDO $db,array $actor,array $contract): array
+    public static function prepare(PDO $db,array $actor,array $contract,?array $input=null): array
     {
-        return ContractDelivery::prepare($db,$actor,$contract);
+        return ContractDelivery::prepare($db,$actor,$contract,$input);
     }
 
-    public static function prepareDocument(PDO $db,array $actor,array $document): array
+    public static function prepareDocument(PDO $db,array $actor,array $document,?array $input=null): array
     {
-        return ContractDelivery::prepareDocument($db,$actor,$document);
+        return ContractDelivery::prepareDocument($db,$actor,$document,$input);
     }
 
     public static function validate(PDO $db,array $intent): void
@@ -47,7 +47,7 @@ final class Delivery
         ContractDelivery::settle($db,$id,$status,$receipt);
     }
 
-    public static function presentation(PDO $db,string $kind,int $id): ?array
+    public static function presentation(PDO $db,string $kind,int $id,bool $includeSelection=false): ?array
     {
         if ($kind==='contract') Access::contract($id);
         elseif ($kind==='document') Access::document($id);
@@ -70,7 +70,9 @@ final class Delivery
             'manual'=>'Документы переданы вручную. Транспорт не подтверждён.',
             default=>'',
         };
-        return ['id'=>$intent['id'],'status'=>$status,'raw_status'=>$intent['status'],'manual_marked'=>$manual,'message'=>$message,
+        $view=['id'=>$intent['id'],'status'=>$status,'raw_status'=>$intent['status'],'manual_marked'=>$manual,'message'=>$message,
             'error'=>in_array($status,['blocked','failed','unknown'],true)];
+        if ($includeSelection && in_array($status,['prepared','failed'],true)) $view['invoice_ids']=$payload['invoice_ids'] ?? [];
+        return $view;
     }
 }
