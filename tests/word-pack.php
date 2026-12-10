@@ -195,6 +195,23 @@ function wordText(PDO $db,array $file): string {
         return preg_replace('/[\p{Z}\s]+/u',' ',$parsed->textContent);
     } finally {$zip->close();}
 }
+function checkOfficeForm(string $lease,string $signer=''): void {
+    ok(substr_count($lease,'ПРИЛОЖЕНИЕ № 3')===1,'The office contract contains one handover form');
+    $start=strpos($lease,'ПРИЛОЖЕНИЕ № 3');
+    $end=strpos($lease,'ПРИЛОЖЕНИЕ № 4');
+    ok(strpos($lease,'ПРИЛОЖЕНИЕ № 2') < $start && $start < $end,'Appendix 3 appears in order');
+    $form=substr($lease,$start,$end-$start);
+    ok(str_contains($form,'(ФОРМА)') && str_contains($form,'Директора _______________________')
+        && str_contains($form,'Помещение № _____') && str_contains($form,'площадь ____________')
+        && str_contains($form,'№ __ от «__» ______ 20__ года')
+        && str_contains($form,'Стоимость за единицу (руб.)') && !str_contains($form,'{{'),
+        'The original form retains its title, inventory table and unfilled data');
+    if ($signer!=='') {
+        ok(str_contains($form,'/'.$signer.'/') && substr_count($form,$signer)===1,'Only the signature line has the director name');
+    } else {
+        ok(str_contains($form,'/______________/'),'Without a known director the signature line remains blank');
+    }
+}
 function checkOfficeAct(string $text,string $unit): void {
     ok(str_contains($text,'пунктом 3.1.2. Договора аренды')&&str_contains($text,'п. 2.2. Договора'),
         'Office deed refers to the handover and purpose clauses');
@@ -335,9 +352,16 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
     $archiveSourcesMatch=new ReflectionMethod(WordPack::class,'archiveSourcesMatch');
     $contract=Service::get($db,'contracts',$id);
     $withoutAppendix=$old;
-    unset($withoutAppendix['office_handover_appendix']);
-    ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$withoutAppendix),'A saved office ZIP without the inline act needs regeneration');
+    unset($withoutAppendix['signer_source']);
+    ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$withoutAppendix),'An office ZIP from before the form and signer changes needs regeneration');
     ok($archiveSourcesMatch->invoke(null,$db,$contract,$old),'A saved archive can be reused with its original plan');
+    $partyId=(int)$contract['party_id'];
+    $db->exec('SAVEPOINT before_signer_change');
+    DirectoryDetails::store($db,'parties',$partyId,['signer_genitive'=>'Иванова Ивана Ивановича']
+        +DirectoryDetails::read($db,'parties',$partyId));
+    ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$old),'A change to the signer in the card invalidates the old office archive');
+    $db->exec('ROLLBACK TO SAVEPOINT before_signer_change');
+
     $objectId=(int)array_key_first($before['planProof']);
     $pdf=Documents::renderPdf('<p>Replacement plan for the same office</p>');
     $newPlanHash=hash('sha256',$pdf);
@@ -416,6 +440,16 @@ function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
     $db->prepare("UPDATE parties SET postal_same_as_legal=1,email='draft-office@example.test' WHERE id=?")
         ->execute([$contract['party_id']]);
     if ($partyType==='company') {
+        $partyId=(int)$contract['party_id'];
+        $details=DirectoryDetails::read($db,'parties',$partyId);
+        $withGenitive=\Modules\Rental\DirectoryRules::partyDetails(['signer_genitive'=>'Иванова Ивана Ивановича'],$details);
+        ok($withGenitive['signer']===$details['signer'],'The saved ordinary name is unchanged');
+        $afterChange=\Modules\Rental\DirectoryRules::partyDetails(['signer'=>'Петров Пётр Петрович'],$withGenitive);
+        ok(!isset($afterChange['signer_genitive']),'A replacement signer cannot inherit the prior spelling');
+        DirectoryDetails::store($db,'parties',$partyId,$withGenitive);
+    }
+
+    if ($partyType==='company') {
         $db->prepare("UPDATE parties SET kpp='770101001' WHERE id=?")->execute([$contract['party_id']]);
     }
     $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
@@ -474,13 +508,12 @@ function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
                     'One office uses the original rent wording without duplicate lists or total');
                 if ($partyType==='company') {
                     $opening=explode('ПРИЛОЖЕНИЕ № 3',$lease,2)[0];
-                    ok(str_contains($opening,'в лице генерального директора')
-                        && str_contains($opening,'действующего на основании Устава')
-                        && !str_contains($opening,'основание полномочий —'),
+                    ok(str_contains($opening,'в лице генерального директора Иванова Ивана Ивановича, действующего на основании Устава')
+                        && !str_contains($opening,'(Иванов Иван Иванович)'),
+
                         'An authorized corporate director and the charter appear in the opening wording');
                 }
-                ok(str_contains($lease,'ПРИЛОЖЕНИЕ № 3') && str_contains($lease,'Акт приема-передачи Помещений')
-                    && str_contains($lease,'Помещение № 115Н/12'),'Draft Word includes the filled handover appendix');
+                checkOfficeForm($lease,$partyType==='company'?'Иванов И.И.':'');
                 $planPictures=0;
                 for ($i=0;$i<$word->numFiles;$i++) {
                     if (str_starts_with($word->getNameIndex($i),'word/media/office-plan-')) $planPictures++;
@@ -699,10 +732,8 @@ try{
             $unit=$plan['terms'][0]['name'];
             checkOfficeAct($deed,$unit);
             $main=wordText($db,$pack['files'][0]);
-            ok(str_contains($main,$deed),'Appendix 3 has the exact filled text of the separate office act');
-            ok(strpos($main,'ПРИЛОЖЕНИЕ № 2') < strpos($main,'ПРИЛОЖЕНИЕ № 3')
-                && strpos($main,'ПРИЛОЖЕНИЕ № 3') < strpos($main,$deed)
-                && strpos($main,$deed) < strpos($main,'ПРИЛОЖЕНИЕ № 4'),'Office appendix appears in order');
+            checkOfficeForm($main,'Иванов И.И.');
+            ok(!str_contains($main,$deed),'The filled act is distinct from the office contract form');
             foreach (['ПРИЛОЖЕНИЕ № 1','ПРИЛОЖЕНИЕ № 2','ПРИЛОЖЕНИЕ № 3','ПРИЛОЖЕНИЕ № 4','ПРИЛОЖЕНИЕ № 5','ПРИЛОЖЕНИЕ № 6'] as $appendix)
                 ok(str_contains($main,$appendix),'Contract retains '.$appendix);
         } else {
@@ -790,11 +821,11 @@ try{
                 'IP signs independently under own full name');
             if ($kind==='office') {
                 checkOfficeAct($act,$term['name']);
-                ok(str_contains($main,$act),'The office appendix includes the filled act for '.$term['name']);
+                ok(!str_contains($main,$act),'No completed act is copied into the office form for '.$term['name']);
             } else ok(str_contains($act,'пунктом 3.1.1. Договора аренды машино-места')
                 &&str_contains($act,'машино-место №'.$term['name']),'Parking deed retains its agreed clause and own parking spot');
         }
-        if ($kind==='office') ok(substr_count($main,'ПРИЛОЖЕНИЕ № 3')===2,'Each office has one act in appendix 3');
+        if ($kind==='office') checkOfficeForm($main);
         ok(str_contains($main,'Всего в месяц с НДС — 22 500,00 руб.'),'Separate gross total is printed');
         ok(!str_contains($main,'Размер арендной платы в месяц за машино-место составляет:'),'Combined rent cannot be read as the price of one parking space');
         $missing=$plan['terms'][0];

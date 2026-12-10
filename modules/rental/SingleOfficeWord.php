@@ -44,11 +44,7 @@ final class SingleOfficeWord
 
     private static function companyIntro(array $values): ?string
     {
-        $title=$values['party_signer_title_genitive']??match(mb_strtolower(trim($values['party_signer_title']??''))) {
-            'генеральный директор'=>'генерального директора',
-            'директор'=>'директора',
-            default=>null,
-        };
+        $title=$values['party_signer_title_genitive']??WordGenerationData::directorTitleGenitive($values['party_signer_title']??'');
         $name=trim($values['party_signer_name']??'');
         $authority=trim($values['party_authority']??'');
         if (!$title || ($name==='' && empty($values['party_signer_genitive']))

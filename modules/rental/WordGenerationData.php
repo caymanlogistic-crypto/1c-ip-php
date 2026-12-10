@@ -171,6 +171,9 @@ final class WordGenerationData
             'service_end_words'=>$record['end_date']?self::dateWords($record['end_date']):'',
             'addendum_date_words'=>$entity==='document'&&$record['document_date']?self::dateWords($record['document_date']):''];
         if ($entity==='contract' && !$auxiliary) $values['act_date_words']=$values['date_words'];
+        if (!empty($partyDetails['signer_genitive'])) {
+            $values['party_signer_genitive']=$partyDetails['signer_genitive'];
+        }
         if (preg_match('/^(\S+)\s+(\S)\S*(?:\s+(\S)\S*)?$/u',$partyDetails['signer'] ?? '',$signer))
             $values['party_signer_short']=$signer[1].' '.$signer[2].'.'.(isset($signer[3])?$signer[3].'.':'');
         if (!empty($party['postal_same_as_legal'])&&$values['party_address']!=='')$values['party_postal_address']=$values['party_address'];
@@ -213,6 +216,15 @@ final class WordGenerationData
         if ($partyType!=='entrepreneur' || trim($values['party_signer_name']??'')==='') return false;
         $normalize=static fn(string $name): string=>str_replace('ё','е',mb_strtolower(preg_replace('/\s+/u',' ',self::entrepreneurName($name))));
         return $normalize($values['party_signer_name'])!==$normalize($values['party_full_name']);
+    }
+
+    public static function directorTitleGenitive(string $title): ?string
+    {
+        return match(mb_strtolower(trim($title))) {
+            'генеральный директор'=>'генерального директора',
+            'директор'=>'директора',
+            default=>null,
+        };
     }
 
     public static function complete(array $values,array $input,array $fields=[],string $partyType='',bool $automatic=false): array
@@ -259,14 +271,16 @@ final class WordGenerationData
                             : '';
                     }
                 }
+            } elseif ($partyType==='company' && !empty($values['party_signer_genitive']) && !empty($values['party_authority'])
+                && ($title=$values['party_signer_title_genitive']??self::directorTitleGenitive($values['party_signer_title']??''))) {
+                $authority=mb_strtolower($values['party_authority'])==='устав'?'Устава':$values['party_authority'];
+                $capacity=preg_match('/(?:овна|евна|ична)$/ui',$values['party_signer_name']??'')===1?'действующей':'действующего';
+                $values['party_intro']=$values['party_full_name'].', именуемое далее по тексту «Арендатор», в лице '
+                    .$title.' '.$values['party_signer_genitive'].', '.$capacity.' на основании '.$authority;
             } elseif ($automatic && $partyType==='company' && !empty($values['party_signer_title']) &&
                 !empty($values['party_signer_name']) && !empty($values['party_authority'])) {
                 $values['party_intro']=$values['party_full_name'].', именуемое далее по тексту «Арендатор», от имени которого действует '
                     .$values['party_signer_title'].' '.$values['party_signer_name'].' (основание полномочий — '.$values['party_authority'].')';
-            } elseif ($partyType==='company' && !empty($values['party_signer_title_genitive']) &&
-                !empty($values['party_signer_genitive']) && !empty($values['party_authority'])) {
-                $values['party_intro']=$values['party_full_name'].', именуемое далее по тексту «Арендатор», в лице '.
-                    $values['party_signer_title_genitive'].' '.$values['party_signer_genitive'].', действующего на основании '.$values['party_authority'];
             }
             $values['party_act_intro']=$partyType==='person'
                 ? $values['party_full_name'].', далее по тексту «Арендатор»'
@@ -283,6 +297,11 @@ final class WordGenerationData
             $values['party_signature_name']=$partyType==='entrepreneur'
                 ? ($representative?$values['party_signer_name']:self::entrepreneurName($values['party_full_name']))
                 : ($partyType==='person'?$values['party_full_name']:($values['party_signer_name']??''));
+        }
+        if (in_array('office_form_director',$fields,true)) {
+            $values['office_form_director']=$partyType==='company' && self::directorTitleGenitive($values['party_signer_title']??'')!==null
+                ? (($values['party_signer_short']??$values['party_signer_name']??'') ?: '______________')
+                : '______________';
         }
         $values['party_signature_title']=$partyType==='company'?($values['party_signer_title']??''):($representative?'Представитель':'');
         $values['party_kpp_line']=empty($values['party_kpp'])?'':'КПП '.$values['party_kpp'];

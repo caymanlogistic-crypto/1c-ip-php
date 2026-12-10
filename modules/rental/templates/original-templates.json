@@ -2,7 +2,7 @@
   "office": {
     "filename": "original-office.docx",
     "source_sha256": "f88ea05da96b9fc727a75d5ff895d8ef23a60d3a9f7562bdb3c82f7bfc90dee3",
-    "sha256": "20f92e264823a59d543ec7da5babd07cda1fd0a4c7462dfe41f4f5f290b29934",
+    "sha256": "04037e8d7b6c217a4aa1b5b9e332f97260ac43f3657326e3df6caf9b8407c20e",
     "fields": [
       "area",
       "date",
@@ -11,6 +11,7 @@
       "floor",
       "handover_deadline_words",
       "number",
+      "office_form_director",
       "office_plan",
       "office_subject_name",
       "office_subjects",
@@ -39,10 +40,10 @@
       "total",
       "vat"
     ],
-    "paragraphs": 627,
-    "tables": 8,
+    "paragraphs": 709,
+    "tables": 10,
     "source_pages": 28,
-    "version": 4
+    "version": 5
   },
   "parking": {
     "filename": "original-parking.docx",
