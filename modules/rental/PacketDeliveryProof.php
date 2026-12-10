@@ -31,6 +31,8 @@ final class PacketDeliveryProof
         $descriptor=ManualPacketDescriptor::verify($descriptor);
         $record=$descriptor['packet_record'];
         $packet=self::currentBusinessProof($db,$record['kind'],$record['id'],$descriptor['b_binding']);
+        $selection=$descriptor['schema']==='rental-manual-packet-v2' ? ['invoice_selection'=>true] : [];
+        $packet=PacketInvoiceSelection::forStored($packet,$descriptor+$selection);
         if(Importer::canonicalJson(ManualPacketDescriptor::freeze($packet,$descriptor['attachments']))!==Importer::canonicalJson($descriptor))throw new RuntimeException('MANUAL_PACKET_CURRENT_CHANGED',409);
         self::validateInvoiceScopes($db,$packet['invoices'],false);
         self::validateAttachments($db,$descriptor,$packet);
@@ -55,8 +57,9 @@ final class PacketDeliveryProof
         $record=$packet['record'];$kind=$record['kind'];
         if(($packet['state']??null)!=='confirmed'||Importer::canonicalJson($packet['b_packet'])!==Importer::canonicalJson($payload['b_binding'])
             ||Importer::canonicalJson($record)!==Importer::canonicalJson($payload['packet_record'])
-            ||Importer::canonicalJson($packet['original_actor_context'])!==Importer::canonicalJson($payload['actor_context'])
-            ||array_map('intval',$packet['invoice_ids'])!==$payload['invoice_ids'])throw new RuntimeException('PACKET_FROZEN_APPROVAL_CHANGED',409);
+            ||Importer::canonicalJson($packet['original_actor_context'])!==Importer::canonicalJson($payload['actor_context']))
+            throw new RuntimeException('PACKET_FROZEN_APPROVAL_CHANGED',409);
+        $packet=PacketInvoiceSelection::forStored($packet,$payload);
         $versions=array_map(static fn(array $invoice):array=>['id'=>(int)$invoice['id'],'version'=>(int)$invoice['version']],$packet['invoices']);
         if(Importer::canonicalJson($versions)!==Importer::canonicalJson($payload['invoice_versions']))throw new RuntimeException('PACKET_FROZEN_INVOICES_CHANGED',409);
         self::validateInvoiceScopes($db,$packet['invoices'],true);

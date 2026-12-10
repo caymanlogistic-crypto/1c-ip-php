@@ -42,14 +42,14 @@ final class ContractDelivery
         return ['id'=>(int)$current['id'],'role_id'=>$current['role_id'],'auth_version'=>(int)$current['auth_version']];
     }
 
-    public static function prepare(PDO $db,array $actor,array $contract):array
+    public static function prepare(PDO $db,array $actor,array $contract,?array $selection=null):array
     {
-        return self::prepareRecord($db,$actor,'contract',$contract);
+        return self::prepareRecord($db,$actor,'contract',$contract,$selection);
     }
 
-    public static function prepareDocument(PDO $db,array $actor,array $document):array
+    public static function prepareDocument(PDO $db,array $actor,array $document,?array $selection=null):array
     {
-        return self::prepareRecord($db,$actor,'document',$document);
+        return self::prepareRecord($db,$actor,'document',$document,$selection);
     }
 
     private static function record(PDO $db,array $actor,string $kind,array $record,array $payload,string $status):array
@@ -73,7 +73,7 @@ final class ContractDelivery
         ],'blocked');
     }
 
-    private static function prepareRecord(PDO $db,array $actor,string $kind,array $input):array
+    private static function prepareRecord(PDO $db,array $actor,string $kind,array $input,?array $selection):array
     {
         if(!$db->inTransaction())throw new RuntimeException('Подготовка пакета требует предметной транзакции.');
         FileOrder::lock($db);$actor=self::actor($actor);
@@ -88,11 +88,6 @@ final class ContractDelivery
         if($old&&$old['status']==='accepted'&&$record['status']==='sent')return ['id'=>$old['id'],'status'=>'accepted'];
         Service::version($record,['version'=>$input['version']]);
         if($record['status']!=='approved')throw new RuntimeException('Пакет не подтверждён бухгалтером.');
-        if($old&&$old['status']==='prepared'){
-            try{self::validate($db,$old);return ['id'=>$old['id'],'status'=>'prepared'];}
-            catch(\PDOException $error){throw $error;}
-            catch(RuntimeException){$db->prepare("UPDATE rental_delivery_intents SET status='superseded' WHERE id=? AND status='prepared'")->execute([$old['id']]);}
-        }
         $order=$old?(int)(json_decode($old['payload_json'],true)['delivery_order']??0)+1:1;
         try{$packet=NativePacket::current($db,$kind,(int)$record['id'],$actor,'prepare');}
         catch(\PDOException $error){throw $error;}
@@ -102,6 +97,21 @@ final class ContractDelivery
         }
         if(($packet['state']??null)!=='confirmed')return self::blocked($db,$actor,$kind,$record,$order,'normal_confirmation_required',
             'Бухгалтер должен подтвердить актуальный состав пакета.',['normalConfirmation']);
+        $packet=PacketInvoiceSelection::forCommand($packet,$selection);
+        $invoiceIds=array_map('intval',$packet['invoice_ids']);
+        if($old&&$old['status']==='prepared'){
+            $currentPayload=json_decode($old['payload_json'],true,128,JSON_THROW_ON_ERROR);
+            try{self::validate($db,$old);}
+            catch(\PDOException $error){throw $error;}
+            catch(RuntimeException){
+                $db->prepare("UPDATE rental_delivery_intents SET status='superseded' WHERE id=? AND status='prepared'")->execute([$old['id']]);
+                $currentPayload=null;
+            }
+            if($currentPayload!==null){
+                if($currentPayload['invoice_ids']!==$invoiceIds) throw new RuntimeException('Уже подготовлен другой состав вложений. Проверьте текущую отправку на странице операций.',409);
+                return ['id'=>$old['id'],'status'=>'prepared'];
+            }
+        }
         if($old&&$old['status']==='failed'&&(int)$old['entity_version']===(int)$record['version']){
             $previous=json_decode($old['payload_json'],true,128,JSON_THROW_ON_ERROR);
             if(Importer::canonicalJson($previous['b_binding']??null)!==Importer::canonicalJson($packet['b_packet'])){
@@ -112,7 +122,6 @@ final class ContractDelivery
             // may create its successor; initial send never creates an unrelated root.
             return ['id'=>$old['id'],'status'=>'failed','send_error'=>'Предыдущая отправка не выполнена. Повторите этот шаг на странице операций.'];
         }
-        $invoiceIds=array_map('intval',$packet['invoice_ids']);
         foreach($packet['invoices']as$invoice){
             $scope=InvoiceScope::metadata($db,(int)$invoice['id']);
             if($scope!==null&&(!empty($scope['runtime_hold'])||$scope['availability']!=='KNOWN'||$scope['classification']==='UNCLASSIFIED')){
@@ -128,7 +137,9 @@ final class ContractDelivery
             foreach($invoiceIds as$id)$attachments[]=self::attachment(InvoiceDelivery::packetAttachment($db,$id,$kind,(int)$record['id'],'manual-neutral'));
             // current() deliberately exposes no actor-independent signer tuple.
             // Read the original signer from its verified B receipt, never synthesize it.
-            $manualPacket=PacketDeliveryProof::currentBusinessProof($db,$kind,(int)$record['id'],$packet['b_packet']);
+            $manualPacket=PacketInvoiceSelection::forStored(
+                PacketDeliveryProof::currentBusinessProof($db,$kind,(int)$record['id'],$packet['b_packet']),$packet
+            );
             $manual=ManualPacketDescriptor::freeze($manualPacket,$attachments);
         }catch(\PDOException $error){throw $error;}
         catch(RuntimeException){$attachments=null;}
@@ -176,6 +187,7 @@ final class ContractDelivery
             'attachments'=>$attachments,'invoice_ids'=>$invoiceIds,'contract_number'=>$contract['number'],
             'invoice_versions'=>array_map(static fn($invoice)=>['id'=>(int)$invoice['id'],'version'=>(int)$invoice['version']],$packet['invoices']),
         ];
+        if (!empty($packet['invoice_selection'])) $payload['invoice_selection']=true;
         return self::record($db,$actor,$kind,$record,$payload,'prepared');
     }
 
@@ -195,8 +207,9 @@ final class ContractDelivery
         $hash=hash('sha256',Importer::canonicalJson([$kind,(int)$record['id'],(int)$record['version'],$payload]));
         if(!hash_equals($intent['baseline_hash'],$hash))throw new RuntimeException('Состав пакета изменился.');
         $packet=NativePacket::current($db,$kind,(int)$record['id'],$payload['actor_context'],'prepare');
-        if(($packet['state']??null)!=='confirmed'||Importer::canonicalJson($packet['b_packet'])!==Importer::canonicalJson($payload['b_binding'])
-            ||array_map('intval',$packet['invoice_ids'])!==$payload['invoice_ids'])throw new RuntimeException('Подтверждённый состав пакета изменился.');
+        if(($packet['state']??null)!=='confirmed'||Importer::canonicalJson($packet['b_packet'])!==Importer::canonicalJson($payload['b_binding']))
+            throw new RuntimeException('Подтверждённый состав пакета изменился.');
+        $packet=PacketInvoiceSelection::forStored($packet,$payload);
         foreach($packet['invoices']as$invoice){
             \App\OperatingInvoiceContext::assertCurrent($db,(int)$invoice['id'],$invoice['operating_membership']??null);
             \App\BillingInvoiceTargets::assertSnapshotCurrent($db,(int)$invoice['id'],$invoice['billing_targets']??null);

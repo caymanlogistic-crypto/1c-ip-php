@@ -13,11 +13,16 @@ final class FrozenPacketWire
 
     public static function projection(array $payload):array
     {
-        if(array_diff(self::FROZEN,array_keys($payload))||array_diff(array_keys($payload),array_merge(self::FROZEN,self::ENVELOPE)))throw new RuntimeException('PACKET_FROZEN_WIRE_SCHEMA_INVALID');
+        $keys=self::FROZEN;
+        if (array_key_exists('invoice_selection',$payload)) {
+            if ($payload['invoice_selection']!==true) throw new RuntimeException('PACKET_FROZEN_WIRE_SCHEMA_INVALID');
+            $keys[]='invoice_selection';
+        }
+        if(array_diff(self::FROZEN,array_keys($payload))||array_diff(array_keys($payload),array_merge($keys,self::ENVELOPE)))throw new RuntimeException('PACKET_FROZEN_WIRE_SCHEMA_INVALID');
         foreach(['policy','subject','text','contract_number']as$key)if(!is_string($payload[$key]))throw new RuntimeException('PACKET_FROZEN_WIRE_SCHEMA_INVALID');
         foreach(array_diff(self::FROZEN,['policy','subject','text','contract_number'])as$key)if(!is_array($payload[$key]))throw new RuntimeException('PACKET_FROZEN_WIRE_SCHEMA_INVALID');
         if(!in_array($payload['policy'],['rental-approved-packet-v1','rental-approved-addendum-packet-v1'],true))throw new RuntimeException('PACKET_FROZEN_WIRE_SCHEMA_INVALID');
-        return array_intersect_key($payload,array_flip(self::FROZEN));
+        return array_intersect_key($payload,array_flip($keys));
     }
     public static function digest(array $payload):string
     {
