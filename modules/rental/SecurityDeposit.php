@@ -175,8 +175,11 @@ final class SecurityDeposit
         $by=['actor_id'=>(int)$actor['id'],'actor'=>$actor['name'],'role'=>$actor['role'],'recorded_at'=>date(DATE_ATOM),'reason'=>$reason];
         if ($action===self::BASIS) {
             $mode=(string)($input['mode'] ?? '');
-            if (!isset(self::MODES[$mode]) || ($mode==='transfer')!==($target>0))
-                throw new RuntimeException('Выберите применимый вид основания и новый договор только для переноса.',422);
+            if (!isset(self::MODES[$mode])) throw new RuntimeException('Выберите применимый порядок по обеспечению.',422);
+            if ($mode==='transfer' && !$target)
+                throw new RuntimeException('Выберите подписанный новый договор, указанный в D20.',422);
+            if ($mode!=='transfer' && $target)
+                throw new RuntimeException('Новый договор указывается только при переносе обеспечения.',422);
             $document=SecurityDepositEvidence::agreement($db,$contract);
             $reference=$target?['source_number'=>DirectoryDetails::text($input,'source_number',100),
                 'target_number'=>DirectoryDetails::text($input,'target_number',100)]:[];

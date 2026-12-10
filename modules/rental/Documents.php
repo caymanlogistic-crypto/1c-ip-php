@@ -271,7 +271,15 @@ final class Documents {
                         return;
                     }
                 }
-                if ($closingAgreement && in_array($sha,array_column(FinalSettlement::files($p,$id),'sha256'),true)) return;
+                if ($closingAgreement) {
+                    foreach (FinalSettlement::files($p,$id) as $existing) {
+                        if (!hash_equals($existing['sha256'],$sha)) continue;
+                        Evidence::integrity($existing);
+                        $state['closing_agreement_file']=$existing['id'];
+                        return;
+                    }
+                    $state['closing_agreement_file']=$fid;
+                }
                 if ($oneReturn) {
                     foreach (ReturnAct::files($p,$id,ReturnAct::ONE_FILE) as $old) {
                         if ($old['sha256']===$sha && ((int)$old['version']===$version || ReturnAct::receipt($p,$old['id']))) return;
@@ -354,8 +362,9 @@ final class Documents {
         if ($serviceDoc) Http::redirect('/rental/service?id='.$serviceKey);
         if ($guarantee) Http::redirect(DebtFollowUpCard::route($invoiceId));
         if ($expiry) Http::redirect(ExpiryNoticeCard::route($id,(string)$_POST['notice_end']));
-        if ($closingAgreement || $oneReturn)
-            Http::redirect('/rental/action-form?id='.$id.'&action='.($closingAgreement?FinalSettlement::AGREEMENT:ReturnAct::RECORD_ONE));
+        if ($closingAgreement)
+            Http::redirect('/rental/action-form?id='.$id.'&action='.FinalSettlement::AGREEMENT.'&uploaded='.$state['closing_agreement_file']);
+        if ($oneReturn) Http::redirect('/rental/action-form?id='.$id.'&action='.ReturnAct::RECORD_ONE);
         if ($actKind!==false) Http::redirect('/rental/acts?id='.$id.'&object_id='.(int)($_POST['object_id']??0).'&kind='.$actKind);
         if ($kind===PartyLegalReview::FILE) Http::redirect('/rental/party-review?id='.$id.'&action='.PartyLegalReview::SUBMIT);
         if (isset(ContractRevision::KINDS[$kind])) Http::redirect('/rental/action-form?id='.$id.'&action='.ContractRevision::ACTION);
