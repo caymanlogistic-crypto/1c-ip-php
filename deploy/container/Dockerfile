@@ -3,7 +3,7 @@ FROM ${PHP_IMAGE}
 LABEL org.opencontainers.image.source="https://github.com/caymanlogistic-crypto/1c-ip-php"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libfreetype6-dev \
-    ca-certificates curl poppler-utils unzip \
+    ca-certificates curl poppler-utils unzip libreoffice-writer fonts-liberation fonts-dejavu-core \
  && docker-php-ext-configure gd --with-freetype --with-jpeg \
  && docker-php-ext-install -j2 pdo_mysql bcmath intl zip gd \
  && a2enmod rewrite \
@@ -22,6 +22,12 @@ COPY SOURCE-ORIGIN.json CURRENT-SPEC.md ./
 COPY deploy/container/apache.conf /etc/apache2/sites-available/000-default.conf
 COPY deploy/container/php.ini /usr/local/etc/php/conf.d/zz-app.ini
 COPY deploy/container/entrypoint.sh /usr/local/bin/app-entrypoint
+COPY deploy/container/check-word-renderer.php /opt/app/bin/check-word-renderer.php
+RUN install -d /etc/ipphp \
+ && install -d -o www-data -g www-data -m 0700 /opt/app/artifacts/word-renderer \
+ && php /opt/app/bin/check-word-renderer.php --configure > /etc/ipphp/word-renderer.json \
+ && APP_STAND=ui runuser -u www-data -- php /opt/app/bin/check-word-renderer.php \
+ && rm -rf /opt/app/artifacts/word-renderer
 ARG SOURCE_COMMIT
 LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
 RUN test -n "$SOURCE_COMMIT" \

@@ -65,7 +65,7 @@ final class YakovlevDiadocApi
         if (getenv('APP_STAND')!=='ui' || ($actor['role'] ?? '')!=='accountant' || !Auth::canFor($actor,'finance.write')) {
             throw new RuntimeException('Черновики Диадока доступны бухгалтеру на рабочем сайте.',403);
         }
-        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work);
+        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,null);
     }
 
     public function createRentalDraft(string $key,array $identity,array $files,Closure $beforePost,Closure $onDraft): array
