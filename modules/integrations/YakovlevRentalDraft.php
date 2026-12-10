@@ -55,7 +55,7 @@ final class YakovlevRentalDraft
             $names[$name]=true;
             $bytes+=strlen($contents);
             if ($bytes>10*1024*1024) throw new RuntimeException('Размер файлов в черновике превышает 10 МБ.',422);
-            $result[]=['TypeNamedId'=>'Nonformalized','NeedRecipientSignature'=>$index===0,
+            $result[]=['TypeNamedId'=>'Nonformalized','NeedRecipientSignature'=>$file['need_recipient_signature'] ?? ($index===0),
                 'SignedContent'=>['Content'=>base64_encode($contents)], 'Metadata'=>[['Key'=>'FileName','Value'=>$name]]];
         }
         return $result;
@@ -70,7 +70,7 @@ final class YakovlevRentalDraft
             throw new RuntimeException('Диадок вернул другой документ или ящик. Проверьте пакет в Диадоке.',409);
         }
         $expected=[];
-        foreach ($files as $index=>$file) $expected[$file['filename']]=[$file['sha256'],$index===0];
+        foreach ($files as $index=>$file) $expected[$file['filename']]=[$file['sha256'],$file['need_recipient_signature'] ?? ($index===0)];
         foreach ($message['Entities'] ?? [] as $entity) {
             if (($entity['EntityType'] ?? null)!=='Attachment') continue;
             $name=$entity['FileName'] ?? '';

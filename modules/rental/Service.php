@@ -93,7 +93,7 @@ final class Service {
     public static function commandGrant(string $action,array $actor): string {
         if (in_array($action,LegalHandoff::ACTIONS,true)) return 'rental.approve.legal';
         if (in_array($action,OnecRequest::ACTIONS,true)) return $action===OnecRequest::SUBMIT?'rental.write':'finance.write';
-        if (in_array($action,PacketEdoDelivery::ACTIONS,true)) return 'finance.write';
+        if (in_array($action,PacketEdoDelivery::ACTIONS,true) || $action===ExpiryNoticeDelivery::RETRY) return 'finance.write';
         if (in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true)) return 'finance.write';
         if (in_array($action,[UpdRegister::SAVE,UpdAmountDecision::SAVE,UpdAmountDecision::REOPEN,UpdPaymentPurpose::SAVE,SavedReceipt408::ACTION,OccupiedBilling::SAVE,InvoiceContractAssignment::SAVE,...UpdClosing::ACTIONS],true)) return 'finance.write';
         if ($action === StaffHandoff::PACKET) return match($actor['role']) {

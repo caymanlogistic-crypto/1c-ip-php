@@ -18,7 +18,7 @@ final class ExpiryNotice
     public const FINANCE='contract.expiry-finance';
     public const BACK='contract.expiry-back';
     public const REVIEW=[self::SUBMIT,self::LEGAL,self::FINANCE,self::BACK];
-    public const ACTIONS=[self::PREPARE,self::SENT,self::RESPONSE,...self::REVIEW];
+    public const ACTIONS=[self::PREPARE,self::SENT,self::RESPONSE,...self::REVIEW,ExpiryNoticeDelivery::RETRY];
     public const REVIEW_STAGES=['legal'=>'На проверке у юриста','accounting'=>'На проверке у бухгалтера',
         'approved'=>'Согласовано','returned'=>'Возвращено менеджеру'];
     public const FILE='expiry-send-proof';
@@ -50,6 +50,11 @@ final class ExpiryNotice
 
     public static function authorizeAction(int $id,string $action): void
     {
+        if ($action===ExpiryNoticeDelivery::RETRY) {
+            self::access($id);
+            ExpiryNoticeDelivery::requireAccountant();
+            return;
+        }
         if (!in_array($action,self::REVIEW,true)) {
             self::access($id,2);
             return;
@@ -161,6 +166,14 @@ final class ExpiryNotice
         $notice=self::read($db,$id,$end,true);
         if ((int)($notice['version'] ?? 0)!==(int)($input['notice_version'] ?? 0))
             throw new RuntimeException('Уведомление изменилось. Откройте актуальную карточку.',409);
+        if ($action===ExpiryNoticeDelivery::RETRY) {
+            $intent=ExpiryNoticeDelivery::find($db,$notice);
+            if (($notice['state'] ?? '')!=='draft' || self::reviewStage($notice)!=='approved'
+                || !in_array($intent['status'] ?? '',['prepared','failed'],true)) {
+                throw new RuntimeException('Уведомление сейчас нельзя повторно подготовить в Диадоке.',409);
+            }
+            return ['id'=>$id,'expiry_edo_intent'=>$intent['id'],'expiry_edo_retry'=>true,'message'=>'Уведомление согласовано.'];
+        }
         if ($action===self::PREPARE) {
             if ($contract['status']!=='active' || $contract['end_date']!==$end
                 || ($notice && ($notice['state']!=='draft' || !in_array(self::reviewStage($notice),['','returned'],true))))
@@ -238,7 +251,12 @@ final class ExpiryNotice
             ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json)')
             ->execute([self::NS,self::key($id,$end),Importer::json($notice)]);
         Audit::record($action,'contract',$id,null,['end'=>$end,'version'=>$notice['version'],'state'=>$notice['state']]);
-        return ['id'=>$id,'message'=>$message];
+        $result=['id'=>$id,'message'=>$message];
+        if ($action===self::FINANCE && ($notice['offer']['channel'] ?? '')==='edo'
+            && ExpiryNoticeDelivery::canPrepare($actor)) {
+            $result['expiry_edo_intent']=ExpiryNoticeDelivery::reserve($db,$contract,$notice,$actor);
+        }
+        return $result;
     }
 
     private static function actualTime(array $input,string $key): string

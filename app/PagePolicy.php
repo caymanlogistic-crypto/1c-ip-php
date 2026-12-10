@@ -146,7 +146,8 @@ final class PagePolicy {
         if (str_starts_with($action, 'cadastre.'))return 'rental.cadastre';
         if (str_starts_with($action, 'template.'))return 'rental.templates';
         if (in_array($action, \Modules\Rental\HandoverQuestion::ACTIONS, true))return 'rental.contracts-active';
-        if (in_array($action, \Modules\Rental\ExpiryNotice::REVIEW, true))return 'rental.approvals';
+        if (in_array($action, \Modules\Rental\ExpiryNotice::REVIEW, true)
+            || $action===\Modules\Rental\ExpiryNoticeDelivery::RETRY) return 'rental.approvals';
         if (in_array($action, \Modules\Rental\ExpiryNotice::ACTIONS, true))return 'rental.contracts-active';
         if (in_array($action, [\Modules\Rental\PremisesActs::COUNT,\Modules\Rental\PremisesActs::CONFIRM], true))return 'rental.contracts-active';
         if ((str_starts_with($action, 'closing.') || str_starts_with($action, 'reconcile.')) || in_array($action, [
