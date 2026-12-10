@@ -355,7 +355,7 @@ final class ExtraService {
             Service::event($p, $u, $action, 'Проверка финальной сверки: '
             . $field, $id);
             if (Evidence::complete($p, $id)) {
-                $summary=OccupiedBilling::noPhysicalReturn($p,$c)
+                $summary=ReturnAct::alternative($p,$c)
                     ?'Бухгалтер и юрист подтвердили сверку. Физический возврат не применяется. Договор завершён.'
                     :'Бухгалтер, юрист и акт возврата подтверждены; договор завершён';
                 Service::event($p,$u,'contract.completed',$summary,$id);

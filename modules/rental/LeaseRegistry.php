@@ -156,7 +156,7 @@ final class LeaseRegistry
                     $file=Evidence::latest(DB::pdo(),'contract',(int)$contract['id'],'return-act');
                     $reviews['act']=$contract['return_confirmed'] && hash_equals($signature,$file['baseline_hash'] ?? '');
                 } catch (\RuntimeException $error) {if($error instanceof \PDOException)throw $error;}
-                if (OccupiedBilling::noPhysicalReturn(DB::pdo(),$contract)) $reviews['act']=$reviews['return_not_applicable']=true;
+                if (ReturnAct::alternative(DB::pdo(),$contract)) $reviews['act']=$reviews['return_not_applicable']=true;
             }
             $cycle=$progress[$contract['id']] ?? [];
             $ending=$cycle['ending'] ?? false;

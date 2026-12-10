@@ -7,7 +7,7 @@ use App\{DB,View};
 final class ReconciliationRegistry
 {
     /** Closure changes the native end date; the joined receipt binds both baselines. */
-    public static function closedProof(array $contract,array $reviews,?array $file,?array $proof,string $baseline,bool $noReturn=false): bool
+    public static function closedProof(array $contract,array $reviews,?array $file,?array $proof,string $baseline,bool $noReturn=false,?array $continuation=null): bool
     {
         if ($contract['status']!=='closed' || !$proof
             || (int)($proof['record_version'] ?? 0)!==(int)$contract['version']
@@ -24,7 +24,8 @@ final class ReconciliationRegistry
                 || !hash_equals((string)$proof[$kind]['sha256'],hash('sha256',Importer::canonicalJson($snapshot)))
                 || !hash_equals((string)$proof[$kind]['sha256'],hash('sha256',Importer::canonicalJson($row)))) return false;
         }
-        if ($noReturn && ($proof['return_not_applicable'] ?? false)===true) return $file===null && empty($contract['return_confirmed']);
+        if ($noReturn && ($proof['return_not_applicable'] ?? false)===true) return $file===null && empty($contract['return_confirmed'])
+            && Importer::canonicalJson($proof['continuous_rental'] ?? null)===Importer::canonicalJson($continuation);
         if (empty($contract['return_confirmed']) || !$file || !is_array($proof['act'] ?? null)
             || ($file['entity_type'] ?? '')!=='contract' || (int)($file['entity_id'] ?? 0)!==(int)$contract['id']
             || ($file['kind'] ?? '')!=='signed-return-act'
@@ -86,7 +87,7 @@ final class ReconciliationRegistry
             $pendingAct=$contract['status']==='reconciling' && !$actState['confirmed']?$file:null;
             $proof=Controller::query("SELECT after_json FROM audit_log WHERE action='contract.completed' AND entity_type='contract' AND entity_id=? ORDER BY id DESC LIMIT 1",[(string)$contract['id']])[0]['after_json'] ?? null;
             $proof=$proof?json_decode($proof,true):null;
-            $closed=self::closedProof($contract,$reviews,$file,$proof['closure_proof'] ?? null,$baseline,$noReturn);
+            $closed=self::closedProof($contract,$reviews,$file,$proof['closure_proof'] ?? null,$baseline,$noReturn,$actState['continuous_rental'] ?? null);
             if ($closed) {
                 $finance=true;$legal=true;$act=$file;
             }

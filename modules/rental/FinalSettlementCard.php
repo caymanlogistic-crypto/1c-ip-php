@@ -124,7 +124,7 @@ final class FinalSettlementCard
         $accounting=in_array($user['role'],['accountant','admin'],true) && Auth::can('finance.write');
         if ($manager) {
             $buttons[]=self::link($id,FinalSettlement::TERMS);
-            if ($contract['status']==='reconciling' && !OccupiedBilling::noPhysicalReturn(DB::pdo(),$contract)) {
+            if ($contract['status']==='reconciling' && !ReturnAct::alternative(DB::pdo(),$contract)) {
                 $buttons[]=self::link($id,ReturnAct::RECORD_ONE);
             }
         }

@@ -209,11 +209,15 @@ final class Service {
             if (!$o['active'])throw new RuntimeException('Объект неактивен.');
             $parent = $o['cadastre_id']?self::get($p, 'cadastre', (int)$o['cadastre_id']):null;
             if (!$parent || !DirectoryScope::signals($o, $parent))throw new RuntimeException('Объект недоступен для аренды.');
-            $q = $p->prepare("SELECT c.id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id WHERE ".\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease()." AND co.object_id=? AND c.id<>? AND c.status='reconciling' LIMIT 1 FOR UPDATE");
+            $q = $p->prepare("SELECT c.id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id WHERE ".\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease()
+                ." AND co.object_id=? AND c.id<>? AND c.id<>? AND c.status='reconciling' AND NOT "
+                .Occupancy::signedSuccessor('COALESCE(c.finish_date,c.end_date)','?').' LIMIT 1 FOR UPDATE');
             $q->execute([
                 $start,
                 $id,
-                $except ?? 0
+                $except ?? 0,
+                $predecessor ?? 0,
+                $start
             ]);
             if ($q->fetchColumn())throw new RuntimeException('Финальная сверка: возврат помещения ещё не завершён.');
             $q = $p->prepare("SELECT h.contract_id FROM rental_object_holds h JOIN contracts c ON c.id=h.contract_id WHERE ".\App\ContractOccupancy::physicalPredicate('h')." AND h.object_id=? AND h.contract_id<>? AND h.return_confirmed=0 AND c.status<>'closed' LIMIT 1 FOR UPDATE");
@@ -308,6 +312,7 @@ final class Service {
         if ($action!==LegalHandoff::BLOCK && in_array($action,LegalHandoff::ACTIONS,true))
             return LegalHandoff::execute($p,$u,$action,$in,$materials);
         if (in_array($action,OnecRequest::ACTIONS,true)) return OnecRequest::execute($p,$u,$action,$in);
+        if ($action===ContinuousLease::SAVE) return ContinuousLease::save($p,$u,$in);
         if (in_array($action,PacketEdoDelivery::ACTIONS,true)) return PacketEdoDelivery::reserve($p,$u,$action,$in);
         if (isset(SecurityDeposit::TITLES[$action])) return SecurityDeposit::execute($p,$u,$action,$in);
         if (in_array($action,FinalReview::ACTIONS,true)) return FinalReview::execute($p,$u,$action,$in);
@@ -669,6 +674,9 @@ final class Service {
                 ], true))throw new RuntimeException('Подпись сейчас не ожидается.');
                 if (empty($in['both_signed']))throw new RuntimeException('Подтвердите подписи обеих сторон.');
                 $file = Evidence::latest($p, 'contract', $id, 'signed-contract', (int)$c['version']);
+                if ($status==='active' && ContinuousLease::retained(ExpiryContinuation::origin($c))) {
+                    CustomerBookings::checkActivation($p,$c);
+                }
                 if (!empty($in['actual_signature_date'])) LeasePaymentTerms::contractSigned($p,$u,$c,$file,(string)$in['actual_signature_date']);
                 if($status!=='active')CustomerBookings::checkActivation($p,$c);
                 $p->prepare('UPDATE contracts SET signed=1 WHERE id=?')->execute([
@@ -696,6 +704,7 @@ final class Service {
                 if($status==='draft')throw new RuntimeException('Черновик нужно удалить, а не аннулировать.',409);
                 $reason = trim($in['reason'] ?? '');
                 if (!$reason)throw new RuntimeException('Укажите причину.');
+                ContinuousLease::release($p,$c);
                 $next = 'cancelled';
                 break;
                 case 'contract.reconcile':self::roles([
@@ -732,7 +741,7 @@ final class Service {
                 ]);
                 Access::contract($id, 2);
                 if ($status !== 'reconciling')throw new RuntimeException('Договор не на сверке.', 409);
-                if (OccupiedBilling::noPhysicalReturn($p,$c))throw new RuntimeException('Физический возврат не применяется.',409);
+                if (ReturnAct::alternative($p,$c))throw new RuntimeException('Физический возврат не применяется.',409);
                 if (empty($in['both_signed']))throw new RuntimeException('Подтвердите подписи обеих сторон.', 422);
                 $actState = ReturnAct::state($p, $c);
                 if ($actState['confirmed'])throw new RuntimeException('Акт возврата уже подтверждён.', 409);

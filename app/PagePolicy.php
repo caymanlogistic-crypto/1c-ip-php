@@ -157,6 +157,7 @@ final class PagePolicy {
         if (in_array($action, [
             'contract.create',
             'contract.edit',
+            \Modules\Rental\ContinuousLease::SAVE,
             'contract.delete'
         ], true) || (str_starts_with($action, 'booking.') || str_starts_with($action, 'reservation.')))return 'rental.contracts';
         if (str_starts_with($action, 'document.') && in_array($action, [
@@ -335,6 +336,7 @@ final class PagePolicy {
             }
             elseif(in_array($route, [
                 'contract',
+                'contract-continuation',
                 'expiry-notice',
                 'services',
                 'service',

@@ -257,7 +257,7 @@ final class Documents {
                 if ($kind === ReturnAct::KIND && $r['status'] !== 'reconciling')throw new RuntimeException('Договор не на сверке.', 409);
                 if ($closingAgreement) FinalSettlement::stage($r);
                 if ($oneReturn && $r['status']!=='reconciling') throw new RuntimeException('Договор не на сверке.',409);
-                if (($oneReturn || $kind===ReturnAct::KIND) && OccupiedBilling::noPhysicalReturn($p,$r)) {
+                if (($oneReturn || $kind===ReturnAct::KIND) && ReturnAct::alternative($p,$r)) {
                     throw new RuntimeException('Физический возврат не применяется.',409);
                 }
                 $state['stage']='baseline';

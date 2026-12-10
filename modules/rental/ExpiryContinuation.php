@@ -16,7 +16,7 @@ final class ExpiryContinuation
         return $record ? (Importer::decodeExact($record['source_json'])['expiry_origin'] ?? []) : [];
     }
 
-    private static function link(PDO $db,int $id,string $end): array
+    public static function link(PDO $db,int $id,string $end): array
     {
         $q=$db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND source_key=? AND operative=1');
         $q->execute([self::NS,ExpiryNotice::key($id,$end)]);
@@ -57,6 +57,7 @@ final class ExpiryContinuation
     public static function context(PDO $db,?array $record,array $input,string $kind): array
     {
         $old=self::origin($record);
+        if ($record && ContinuousLease::retained($old)) return ContinuousLease::context($db,$record,$old);
         $id=(int)($old['contract_id'] ?? $input['expiry_contract'] ?? 0);
         if (!$id) return [];
         $end=Service::date((string)($old['end'] ?? $input['expiry_end'] ?? ''));
@@ -116,6 +117,10 @@ final class ExpiryContinuation
     public static function validate(array $context,array $input,string $kind): void
     {
         if (!$context) return;
+        if (!empty($context['retained'])) {
+            ContinuousLease::assertTerms(DB::pdo(),$context,$input);
+            return;
+        }
         $offer=$context['offer'];
         $terms=self::rows($context,$kind);
         $ids=array_map('intval',array_column($terms,'id'));
@@ -153,14 +158,20 @@ final class ExpiryContinuation
         $table=$kind==='contract'?'contracts':'rental_documents';
         $db->prepare("UPDATE $table SET source_json=JSON_SET(source_json,'$.expiry_origin',CAST(? AS JSON)) WHERE id=?")
             ->execute([Importer::json($origin),$id]);
-        $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)')
-            ->execute([self::NS,ExpiryNotice::key($origin['contract_id'],$origin['end']),Importer::json(['kind'=>$kind,'id'=>$id])]);
+        $write=$db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+            ON DUPLICATE KEY UPDATE fact_json=IF(operative=0,VALUES(fact_json),fact_json),operative=1');
+        $write->execute([self::NS,ExpiryNotice::key($origin['contract_id'],$origin['end']),Importer::json(['kind'=>$kind,'id'=>$id])]);
+        if (!$write->rowCount()) throw new RuntimeException('Продолжение уже связано с другим документом.',409);
         Audit::record('contract.expiry-linked',$kind==='contract'?'contract':'document',$id,null,$origin);
     }
 
     public static function beforeActivation(PDO $db,array $contract): void
     {
         if (!$prior=self::origin($contract)) return;
+        if (ContinuousLease::retained($prior)) {
+            ContinuousLease::beforeActivation($db,$contract,$prior);
+            return;
+        }
         $old=Service::get($db,'contracts',$prior['contract_id']);
         if ($old['end_date']!==$prior['end'] || $contract['start_date']!==ExpiryNotice::nextDay($prior['end'])
             || (int)$old['party_id']!==(int)$contract['party_id'])
@@ -174,6 +185,8 @@ final class ExpiryContinuation
 
     public static function editorNote(array $context): string
     {
+        if (!empty($context['retained'])) return RentalUI::alert('Продолжение аренды',
+            'Предыдущий договор № '.$context['prior']['number'].'. Начало нового срока сразу после окончания прежнего.','info');
         return '<span class="registry-ui-modal-help">'.View::e('Основание · уведомление по договору № '.$context['offer']['contract_number']
             .' · ставка следующего срока '.Controller::money($context['offer']['new_amount'])).'</span>';
     }
