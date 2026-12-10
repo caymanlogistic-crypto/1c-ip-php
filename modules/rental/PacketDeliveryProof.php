@@ -90,4 +90,11 @@ final class PacketDeliveryProof
             }
         }
     }
+
+    public static function validateEdo(PDO $db,array $payload,array $packet):void
+    {
+        $packet=PacketInvoiceSelection::forStored($packet,$payload);
+        self::validateInvoiceScopes($db,$packet['invoices'],true);
+        self::validateAttachments($db,$payload,$packet);
+    }
 }

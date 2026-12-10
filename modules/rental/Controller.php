@@ -1217,6 +1217,9 @@ final class Controller {
             $reviewWord=in_array($action,AddendumReviewWord::ACTIONS,true)
                 ? AddendumReviewWord::fromUpload($_FILES['addendum_review_word'] ?? null) : null;
             $result = Service::command($action, $in, $freshCommittedEventId,$materials,$inventoryPhoto,$reviewWord);
+            if (in_array($action,PacketEdoDelivery::ACTIONS,true)) {
+                $result['message']=PacketEdoDelivery::run($result['edo_intent'],!empty($result['edo_check']));
+            }
             if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch']);
             if (in_array($action,VariableExpenseUpd::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],upd:true);
             if (in_array($action,RentalServices::ACTIONS,true) && !empty($result['service_id'])) $target='/rental/service?id='.$result['service_id'];
@@ -1240,6 +1243,7 @@ final class Controller {
             if (str_starts_with($action, 'reservation.') && !empty($result['id']))$target = '/rental/booking?id='
             . $result['id'];
             if (str_starts_with($action,'party.review.')) $target='/rental/party?id='.(int)$result['id'];
+            if ($action===PartyDeliveryChannel::SAVE) $target='/rental/party?id='.(int)$result['id'];
             if ($action===ManualAddendum::SAVE || (($action===LegalHandoff::REMOVE || $action===LegalHandoff::SECURITY_MULTIPLE || $completeInApprovals) && $maxNotice==='')) {
                 unset($_SESSION['rental_notice']);
             } else {

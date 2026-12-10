@@ -99,6 +99,7 @@ final class ContractDelivery
             'Бухгалтер должен подтвердить актуальный состав пакета.',['normalConfirmation']);
         $packet=PacketInvoiceSelection::forCommand($packet,$selection);
         $invoiceIds=array_map('intval',$packet['invoice_ids']);
+        PacketEdoDelivery::assertEmail($db,$kind,(int)$record['id'],(int)$packet['party']['id'],$packet);
         if($old&&$old['status']==='prepared'){
             $currentPayload=json_decode($old['payload_json'],true,128,JSON_THROW_ON_ERROR);
             try{self::validate($db,$old);}
@@ -210,6 +211,7 @@ final class ContractDelivery
         if(($packet['state']??null)!=='confirmed'||Importer::canonicalJson($packet['b_packet'])!==Importer::canonicalJson($payload['b_binding']))
             throw new RuntimeException('Подтверждённый состав пакета изменился.');
         $packet=PacketInvoiceSelection::forStored($packet,$payload);
+        PacketEdoDelivery::assertEmail($db,$kind,(int)$record['id'],(int)$packet['party']['id'],$packet);
         foreach($packet['invoices']as$invoice){
             \App\OperatingInvoiceContext::assertCurrent($db,(int)$invoice['id'],$invoice['operating_membership']??null);
             \App\BillingInvoiceTargets::assertSnapshotCurrent($db,(int)$invoice['id'],$invoice['billing_targets']??null);

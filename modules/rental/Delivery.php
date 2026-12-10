@@ -49,9 +49,14 @@ final class Delivery
 
     public static function presentation(PDO $db,string $kind,int $id,bool $includeSelection=false): ?array
     {
-        if ($kind==='contract') Access::contract($id);
-        elseif ($kind==='document') Access::document($id);
+        if ($kind==='contract') $record=Access::contract($id);
+        elseif ($kind==='document') $record=Access::document($id);
         else throw new RuntimeException('Неизвестный вид пакета.',403);
+        if (!$includeSelection && PacketEdoDelivery::mode($db,$kind,$record)==='edo') {
+            $draft=PacketEdoDelivery::latest($db,$kind,$id);
+            return $draft ? ['id'=>$draft['id'],'status'=>$draft['status'],'raw_status'=>$draft['status'],
+                'manual_marked'=>false,'message'=>PacketEdoDelivery::notice($draft),'error'=>false] : null;
+        }
         $operation=$kind==='contract'?'contract-packet':'addendum-packet';
         $query=$db->prepare("SELECT id,status,payload_json,receipt_json FROM rental_delivery_intents WHERE entity_type=? AND entity_id=? AND operation=? ORDER BY CAST(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.delivery_order')),'0') AS UNSIGNED) DESC LIMIT 1");
         $query->execute([$kind,$id,$operation]);

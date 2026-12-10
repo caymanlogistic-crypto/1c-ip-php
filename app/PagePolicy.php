@@ -291,6 +291,7 @@ final class PagePolicy {
                 'party-review' => 'parties',
                 'edit-party' => 'parties',
                 'party-reference' => 'parties',
+                'party-delivery' => 'parties',
                 'edit-cadastre' => 'cadastre',
                 'cadastre-card' => 'cadastre',
                 'edit-object' => 'objects',

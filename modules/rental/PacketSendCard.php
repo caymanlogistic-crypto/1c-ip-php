@@ -26,6 +26,13 @@ final class PacketSendCard
         $packet = NativePacket::current($db, $kind, $id, Auth::user(), 'prepare');
         if (($packet['state'] ?? '') !== 'confirmed') throw new RuntimeException('Подтвердите актуальный пакет.', 409);
         $file = $packet['context']['file'];
+        $mode = PartyDeliveryChannel::read($db,(int)$packet['party']['id'])['mode'];
+        $edo = $mode==='email' ? null : PacketEdoDelivery::latest($db,$kind,$id);
+        $edoStatus = $edo['status'] ?? '';
+        $draftReady = in_array($edoStatus,['draft','accepted'],true);
+        $checkReady = PacketEdoDelivery::canCheck($edo);
+        $frozen = $draftReady || in_array($edoStatus,['claimed','unknown'],true);
+        $edoSelection = $frozen ? PacketEdoDelivery::payload($edo)['invoice_ids'] : null;
         $label = $kind === 'document'
             ? 'ДС № '.$record['number'].' к договору № '.$packet['contract']['number']
             : 'Договор № '.$record['number'];
@@ -43,33 +50,52 @@ final class PacketSendCard
         $rows = [];
         foreach ($packet['invoices'] as $invoice) {
             $invoiceLabel = 'Счёт № '.$invoice['number'];
-            $checked = !isset($latest['invoice_ids']) || in_array((int)$invoice['id'], $latest['invoice_ids'], true);
+            $selected = $edoSelection ?? $latest['invoice_ids'] ?? null;
+            $checked = $selected===null || in_array((int)$invoice['id'],$selected,true);
+            $invoiceValue = (int)$invoice['id'];
             $rows[] = [
                 '<label class="registry-ui-checkbox"><input type="checkbox" name="send_invoice_ids[]" value="'
-                .(int)$invoice['id'].'"'.($checked ? ' checked' : '').'><span>'.View::e($invoiceLabel)
-                .' · '.View::e($invoice['kind']).'</span></label>',
+                .$invoiceValue.'"'.($checked ? ' checked' : '').($frozen ? ' disabled' : '').'><span>'.View::e($invoiceLabel)
+                .' · '.View::e($invoice['kind']).'</span></label>'
+                .($frozen && $checked ? PremisesActsCard::hidden('send_invoice_ids[]',$invoiceValue) : ''),
                 Controller::money($invoice['amount']),
             ];
         }
         $invoices = $rows
-            ? '<p class="registry-ui-modal-help">Вместе с документом уйдут отмеченные счета. Остальные можно отправить отдельно из раздела «Счета и оплаты».</p>'
+            ? '<p class="registry-ui-modal-help">В пакет войдут отмеченные счета. Остальные можно отправить отдельно из раздела «Счета и оплаты».</p>'
                 .'<div class="registry-ui-review-terms">'.Controller::table(['Счёт', 'Сумма'], $rows,
                     ['text', 'money'], columnWidths:['text', 'money'], inferRowLinks:false, horizontalScroll:true).'</div>'
             : '<p class="registry-ui-modal-text">Счетов в пакете нет.</p>';
+        $notice = PacketEdoDelivery::notice($edo);
+        if ($notice==='' && $mode==='both') $notice='Сначала сохраните черновик в Диадоке. Затем отправьте тот же пакет по электронной почте.';
         $body = '<form id="packet-send" method="post" action="/rental/action" data-form-error-notification>'
             .PremisesActsCard::hidden('_csrf', Http::csrf())
-            .PremisesActsCard::hidden('action', $kind.'.send')
             .PremisesActsCard::hidden('id', $id)
             .PremisesActsCard::hidden('version', (int)$record['version'])
             .PremisesActsCard::hidden('command_key', bin2hex(random_bytes(16)))
             .PremisesActsCard::hidden('send_packet_sha', $packet['b_packet']['sha256'])
             .'<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
-            .RentalUI::pairs([['Арендатор', $packet['party']['name']]])
+            .RentalUI::pairs([['Арендатор',$packet['party']['name']],['Канал доставки',PartyDeliveryChannel::OPTIONS[$mode]]])
+            .($notice!==''?RentalUI::alert('Диадок',$notice,in_array($edoStatus,['claimed','unknown','failed'],true)?'warning':'info'):'')
             .$main.RentalUI::reviewSection('Счета', $invoices).'</div></form>';
-        $footer = '<button class="btn btn-primary" type="submit" form="packet-send">'
-            .($rows ? 'Отправить пакет' : ($kind === 'document' ? 'Отправить ДС' : 'Отправить договор')).'</button>';
+        $emailLabel=$rows?'Отправить пакет':($kind==='document'?'Отправить ДС':'Отправить договор');
+        $footer = match($mode) {
+            'email'=>self::action($kind.'.send',$emailLabel),
+            'edo'=>$checkReady ? self::action($kind.'.edo-status','Проверить отправку в ЭДО')
+                :($frozen?'':self::action($kind.'.edo-draft','Сохранить в черновиках Диадока')),
+            'both'=>$draftReady
+                ? self::action($kind.'.edo-status','Проверить отправку в ЭДО',false).self::action($kind.'.send','Отправить по почте')
+                :($checkReady?self::action($kind.'.edo-status','Проверить отправку в ЭДО')
+                    :($frozen?'':self::action($kind.'.edo-draft','Сохранить в черновиках Диадока'))),
+        };
         $leading = $kind === 'contract' ? RentalUI::button('Документы переданы клиенту',
             '/rental/action-form?id='.$id.'&action=contract.handed') : '';
         return RentalUI::reviewModal($title, $body, $footer, 'approvals', closeLabel:'Вернуться', leadingActions:$leading);
+    }
+
+    private static function action(string $action,string $label,bool $primary=true): string
+    {
+        return '<button class="btn '.($primary?'btn-primary':'btn-secondary').'" type="submit" form="packet-send" name="action" value="'
+            .View::e($action).'">'.View::e($label).'</button>';
     }
 }

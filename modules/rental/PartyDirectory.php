@@ -176,6 +176,13 @@ final class PartyDirectory
             active:'approvals',closeLabel:'Вернуться');
     }
 
+    public static function deliveryForm(): string
+    {
+        $party=self::record((int)($_GET['id'] ?? 0),2);
+        if (!self::editable($party)) throw new RuntimeException('Настройки контрагента недоступны.',403);
+        return PartyDeliveryChannel::form($party);
+    }
+
     public static function reviewDetails(array $party,bool $technical=false): string
     {
         $details=DirectoryDetails::read(DB::pdo(),'parties',(int)$party['id']);
@@ -216,7 +223,9 @@ final class PartyDirectory
             [$technical?'Должность':'Должность подписанта',$details['signer_position'] ?? ''],
             ['Основание полномочий',$details['signer_basis'] ?? ''],
         ];
-        $edo=[['Система ЭДО',$party['edo']],['Идентификатор ЭДО',$party['edo_id']]];
+        $channel=PartyDeliveryChannel::read(DB::pdo(),(int)$party['id']);
+        $edo=[['Система ЭДО',$party['edo']],['Идентификатор ЭДО',$party['edo_id']],
+            ['Канал для договоров и ДС',PartyDeliveryChannel::OPTIONS[$channel['mode']]]];
         $bank=self::bank((int)$party['id']);
         $accounts=Controller::table(['Основной','Банк','Расч. счёт','БИК','Корр. счёт'],$bank?[
             ['Основной',View::e(DirectoryUi::bankName($bank)),View::e($bank['account']),View::e($bank['bik']),View::e($bank['correspondent_account'])],
@@ -230,7 +239,8 @@ final class PartyDirectory
                 .DirectoryUi::pairs($primary).DirectoryUi::pairs($additional).'</div>')
             .RentalUI::reviewSection('Подписант',DirectoryUi::pairs($signer))
             .RentalUI::reviewSection('Банковские реквизиты',$accounts)
-            .RentalUI::reviewSection('ЭДО',DirectoryUi::pairs($edo));
+            .RentalUI::reviewSection('ЭДО',DirectoryUi::pairs($edo).(self::editable($party)
+                ?RentalUI::button('Настроить доставку','/rental/party-delivery?id='.(int)$party['id']):''));
     }
 
     public static function editor(): string

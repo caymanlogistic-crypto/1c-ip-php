@@ -178,12 +178,17 @@ final class WorkflowEvents
 
     public static function packetProof(PDO $db,string $intentId): array
     {
-        $q=$db->prepare("SELECT id,entity_type,entity_id,entity_version,baseline_hash,status,receipt_json FROM rental_delivery_intents
-            WHERE id=? AND provider='email' AND (entity_type,operation) IN (('contract','contract-packet'),('document','addendum-packet'))");
+        $q=$db->prepare("SELECT id,entity_type,entity_id,entity_version,baseline_hash,status,receipt_json,provider FROM rental_delivery_intents
+            WHERE id=? AND ((provider='email' AND (entity_type,operation) IN (('contract','contract-packet'),('document','addendum-packet')))
+                OR (provider='diadoc' AND operation='rental-edo-draft' AND entity_type IN ('contract','document')))");
         $q->execute([$intentId]);
         $intent=$q->fetch(PDO::FETCH_ASSOC)?:throw new RuntimeException('STAFF_HANDOFF_PACKET_MISSING');
-        if (($intent['status']!=='accepted' || empty(json_decode($intent['receipt_json']??'{}',true)['accepted']))
-            && !Delivery::manualMarked($intent['receipt_json'])) throw new RuntimeException('STAFF_HANDOFF_PACKET_UNCONFIRMED');
+        $receipt=json_decode($intent['receipt_json']??'{}',true);
+        $accepted=$intent['status']==='accepted' && !empty($receipt['accepted']);
+        if ($intent['provider']==='diadoc') $accepted=$accepted && !empty($receipt['draft_id']) && !empty($receipt['outgoing_id']);
+        if (!$accepted && ($intent['provider']!=='email'||!Delivery::manualMarked($intent['receipt_json']))) {
+            throw new RuntimeException('STAFF_HANDOFF_PACKET_UNCONFIRMED');
+        }
         return ['id'=>$intent['id'],'kind'=>$intent['entity_type'],'entity_id'=>(int)$intent['entity_id'],
             'before_version'=>(int)$intent['entity_version'],'baseline_sha256'=>$intent['baseline_hash']];
     }

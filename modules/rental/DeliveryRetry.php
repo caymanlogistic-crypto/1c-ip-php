@@ -292,6 +292,13 @@ final class DeliveryRetry
         return $completion['staff_handoff']??null;
     }
 
+    public static function completeEdoAccepted(PDO $db,array $intent,array $payload,array $actor): void
+    {
+        if (!$db->inTransaction()) throw new RuntimeException('Завершение пакета требует предметной транзакции.');
+        WorkflowEvents::packetProof($db,$intent['id']);
+        self::finishPacket($db,$intent,$payload,$actor,(new DateTimeImmutable('now',new DateTimeZone('UTC')))->format(DATE_ATOM),false);
+    }
+
     /** Worker settlement only; manual annotations never change transport status. */
     public static function settle(PDO $db,string $id,string $status,array $receipt): ?array
     {
