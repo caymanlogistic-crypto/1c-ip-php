@@ -285,6 +285,7 @@ final class PagePolicy {
             }
             $fixed = [
                 'accountant-decision' => 'approvals',
+                'accountant-party-details' => 'approvals',
                 'onec-work'=>'onec-work',
                 'party' => 'parties',
                 'party-review' => 'parties',
