@@ -212,6 +212,7 @@ final class PartyDirectory
         ];
         $signer=[
             [$technical?'ФИО':'Подписант',$details['signer'] ?? ''],
+            ['ФИО для договора (в лице кого)',$details['signer_genitive'] ?? ''],
             [$technical?'Должность':'Должность подписанта',$details['signer_position'] ?? ''],
             ['Основание полномочий',$details['signer_basis'] ?? ''],
         ];
@@ -269,6 +270,7 @@ final class PartyDirectory
             .'<h4 class="registry-ui-modal-summary" id="party-signer-title">Подписант</h4></div>'
             .'<div class="form-grid-3">'
             .DirectoryUi::input('signer','ФИО подписанта',$details['signer'] ?? '')
+            .DirectoryUi::input('signer_genitive','ФИО для договора (в лице кого)',$details['signer_genitive'] ?? '')
             .DirectoryUi::input('signer_position','Должность подписанта',$details['signer_position'] ?? '')
             .DirectoryUi::input('signer_basis','Основание полномочий',$details['signer_basis'] ?? '').'</div></section>'
             .'<section class="registry-ui-form-section" aria-labelledby="party-address-title"><div class="registry-ui-form-section-heading">'

@@ -62,11 +62,18 @@ final class DirectoryRules
 
     public static function partyDetails(array $input,array $old): array
     {
+        $previousSigner=$old['signer'] ?? '';
+        $previousGenitive=$old['signer_genitive'] ?? '';
         foreach (['party_type'=>20,'search_name'=>255,'document_name'=>255,'ogrn'=>15,'ogrnip'=>15,'passport'=>500,
             'receipt_email'=>255,'contact_position'=>150,'contact_role'=>150,'additional_contact_position'=>150,
-            'additional_contact_role'=>150,'signer'=>255,'signer_position'=>150,'signer_basis'=>255] as $field=>$limit) {
+            'additional_contact_role'=>150,'signer'=>255,'signer_genitive'=>255,'signer_position'=>150,'signer_basis'=>255] as $field=>$limit) {
             if (array_key_exists($field,$input)) $old[$field]=DirectoryDetails::text($input,$field,$limit);
         }
+        if (mb_strtolower($old['signer']??'')!==mb_strtolower($previousSigner) &&
+            $previousGenitive!=='' && ($old['signer_genitive']??'')===$previousGenitive) {
+            $old['signer_genitive']='';
+        }
+        if (($old['signer_genitive']??'')==='') unset($old['signer_genitive']);
         $type=$old['party_type'] ?? '';
         if ($type!=='' && !isset(self::PARTY_TYPES[$type])) throw new RuntimeException('Выберите тип клиента.',422);
         foreach (['ogrn'=>13,'ogrnip'=>15] as $field=>$length) {

@@ -234,7 +234,7 @@ final class WordPack
             $current=array_map(self::sourceProof(...),$plan['sources']);
             foreach ($plan['acts'] as $objectId=>$act) $current['act-'.$objectId]=self::sourceProof($act['source']);
             if (Importer::canonicalJson($current)!==Importer::canonicalJson($pack['sources']??[])
-                || (isset($plan['sources']['office']) && !self::hasCurrentOfficeAppendix($pack))) {
+                || !self::signerSourceMatches($db,$plan['contract'],$pack)) {
                 throw new RuntimeException('Шаблоны изменились. Откройте форму заново.',409);
             }
             return $pack;
@@ -279,7 +279,7 @@ final class WordPack
         $layout=$plan['singleOffice'] ? SingleOfficeWord::LAYOUT_VERSION : self::LAYOUT_VERSION;
         $pack=['primary'=>$files[0]['id'],'entity'=>$entity,'entity_id'=>$id,'version'=>$version,
             'layout_version'=>$layout,'files'=>$files,'sources'=>$proof,'values'=>$values];
-        if (isset($plan['sources']['office'])) $pack['office_handover_appendix']=WordHandoverAppendix::VERSION;
+        $pack['signer_source']=self::signerSource($db,$plan['contract']);
         if ($plan['planProof']) $pack['plan_sources']=$plan['planProof'];
         if ($plan['security']!==null) $pack['security']=$plan['security'];
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('word_pack',?,?,0)")->execute([$pack['primary'],Importer::json($pack)]);
@@ -312,13 +312,6 @@ final class WordPack
 
     private static function writeFiles(PDO $db,array $plan,array $values,string $directory,array &$created,bool $draft=false): array
     {
-        $acts=[];
-        foreach ($plan['acts'] as $act) {
-            $id=bin2hex(random_bytes(16));
-            $path=$created[$id]=$directory.'/'.$id.'.docx';
-            $filename=WordHandoverDrafts::build($db,$plan['contract'],$act,$values,$path,isset($plan['sources']['mixed']));
-            $acts[$id]=['path'=>$path,'filename'=>$filename,'kind'=>$act['source']['kind']];
-        }
         $files=[];
         foreach ($plan['sources'] as $kind=>$source) {
             $id=bin2hex(random_bytes(16));
@@ -333,12 +326,14 @@ final class WordPack
             } else {
                 OriginalDocuments::buildSource($source,$values,$path,$plan['plans'],$phrases);
             }
-            if ($kind==='office') WordHandoverAppendix::insert($path,array_column($acts,'path'));
             $filename=mb_substr(OriginalDocuments::TITLES[$kind].' №'.$plan['contract']['number'],0,220).'.docx';
             $files[]=self::wordFile($id,$path,$filename,$kind,$draft);
         }
-        foreach ($acts as $id=>$act) {
-            $files[]=self::wordFile($id,$act['path'],$act['filename'],$act['kind'],$draft);
+        foreach ($plan['acts'] as $act) {
+            $id=bin2hex(random_bytes(16));
+            $path=$created[$id]=$directory.'/'.$id.'.docx';
+            $filename=WordHandoverDrafts::build($db,$plan['contract'],$act,$values,$path,isset($plan['sources']['mixed']));
+            $files[]=self::wordFile($id,$path,$filename,$act['source']['kind'],$draft);
         }
         foreach ($plan['plans'] as $officePlan) {
             $extension=$officePlan['extension'];
@@ -380,16 +375,26 @@ final class WordPack
         return array_map(static fn(array $plan): string => $plan['sha256'],$plans);
     }
 
-    private static function hasCurrentOfficeAppendix(array $pack): bool
+    private static function signerSource(PDO $db,array $contract): array
     {
-        return ($pack['office_handover_appendix']??null)===WordHandoverAppendix::VERSION;
+        $details=DirectoryDetails::read($db,'parties',(int)$contract['party_id']);
+        return array_intersect_key($details,array_flip(['signer','signer_genitive','signer_position','signer_basis']));
+    }
+
+    private static function signerSourceMatches(PDO $db,array $contract,array $pack): bool
+    {
+        $current=self::signerSource($db,$contract);
+        if (!isset($pack['signer_source'])) {
+            return $pack['files'][0]['kind']!=='office' && empty($current['signer_genitive']);
+        }
+        return Importer::canonicalJson($current)===Importer::canonicalJson($pack['signer_source']);
     }
 
     private static function archiveSourcesMatch(PDO $db,array $contract,array $pack): bool
     {
         if (!$pack) return false;
         $kind=$pack['files'][0]['kind'];
-        if ($kind==='office' && !self::hasCurrentOfficeAppendix($pack)) return false;
+        if (!self::signerSourceMatches($db,$contract,$pack)) return false;
         $owners=OriginalDocuments::ownerKinds();
         if (isset($owners[$kind]) && ($pack['sources'][$kind]['sha256']??null)!==OwnerWordTemplates::digest($db,$kind)) return false;
         $apartment=$kind==='apartment-person';
@@ -508,7 +513,7 @@ final class WordPack
                 throw new RuntimeException('Кратность обеспечения изменилась. Скачайте заполненные шаблоны заново из карточки договора.',409);
             }
             if ($pack && !self::archiveSourcesMatch($db,$contract,$pack)) {
-                throw new RuntimeException('Шаблон или план помещения изменился. Скачайте заполненные документы заново из карточки договора.',409);
+                throw new RuntimeException('Шаблон или план помещения изменился либо обновились реквизиты подписанта. Скачайте заполненные документы заново из карточки договора.',409);
             }
         }
         if (!$pack || ($pack['entity']??null)!=='contract' || $pack['entity_id']!==(int)$contract['id']
