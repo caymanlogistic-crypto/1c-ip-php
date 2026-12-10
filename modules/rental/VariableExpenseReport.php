@@ -28,7 +28,11 @@ final class VariableExpenseReport
             $toBill=VariableExpenses::confirmedAmount($group);
             $difference=null;
             if ($invoice['state']==='posted') {
-                if ($toBill!==null && $toBill!==$invoice['amount']) $difference=bcsub($toBill,$invoice['amount'],2);
+                $hasInvoiceCalculation=isset($group['invoice_total']) || isset($group['preview_total'])
+                    || VariableExpenses::currentConfirmation($group);
+                if ($hasInvoiceCalculation && $toBill!==null && $toBill!==$invoice['amount']) {
+                    $difference=bcsub($toBill,$invoice['amount'],2);
+                }
                 $toBill=self::ZERO;
             } elseif ($invoice['state']==='review') {
                 // A contradictory or still-processing invoice must be checked before issuing again.

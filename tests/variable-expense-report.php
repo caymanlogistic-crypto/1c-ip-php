@@ -95,6 +95,13 @@ try {
         && $report['rows'][4]['difference']==='1.00' && $report['totals']['posted']==='1566.00'
         && $report['totals']['to_bill']==='230.00' && $report['totals']['paid']==='1050.00',
         'Delivery, unbilled cost, known payments and unresolved balances remain separate');
+    $offline=$registry;
+    unset($offline['groups'][4]['invoice_total']);
+    $withoutInvoiceCalculation=VariableExpenseReport::read($db,$offline,$batch,'2026-12-10');
+    expectExpense($withoutInvoiceCalculation['rows'][4]['difference']===null
+        && $withoutInvoiceCalculation['rows'][4]['reimbursable']==='60.00'
+        && $withoutInvoiceCalculation['rows'][4]['invoice']['amount']==='66.00',
+        'The supplier share and a posted invoice are different bases when there is no invoice calculation');
     $late=VariableExpenseReport::read($db,$registry,$batch,'2026-12-11');
     expectExpense($late['rows'][1]['balance']===null && $late['rows'][1]['paid']==='150.00'
         && $late['rows'][2]['balance']===null && $late['rows'][2]['paid']==='900.00',
