@@ -30,6 +30,10 @@ final class ArchivedRentCorrection
             throw new RuntimeException('Нужен действующий исходный договор.',409);
         }
         $identity=[$contract['number'],$contract['document_date']];
+        if (array_key_exists('parking_transfer_sha256',$input)) {
+            if ($identity!==['64','2026-11-02']) throw new RuntimeException('Акт передачи относится к договору №64.',409);
+            return ArchivedParkingPayments::confirmFlyLedgerOccupancy($db,$actor,$input,$contract);
+        }
         if (array_key_exists('owner_confirmed_start',$input)) {
             if ($identity!==['64','2026-11-02']) throw new RuntimeException('Подтверждённая дата относится к договору №64.',409);
             return ArchivedParkingPayments::correctFlyLedgerStart($db,$actor,$input,$contract);
