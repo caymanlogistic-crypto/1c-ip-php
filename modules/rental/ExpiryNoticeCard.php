@@ -67,6 +67,9 @@ final class ExpiryNoticeCard
             }
             $result=['message'=>$error->getMessage()];
         }
+        if (!empty($result['expiry_edo_intent'])) {
+            ExpiryNoticeDelivery::run($result['expiry_edo_intent'],!empty($result['expiry_edo_retry']));
+        }
         $_SESSION['rental_notice']=$result['message'];
         if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')!=='ERP-Fetch') Http::redirect(self::route($id,$end));
         return self::content(ExpiryNotice::access($id),$end,ExpiryNotice::read(DB::pdo(),$id,$end));
@@ -103,6 +106,12 @@ final class ExpiryNoticeCard
             ['Дальнейшее решение',ExpiryNotice::DECISIONS[$notice['response']['decision']]],
         ];
         $body=RentalUI::notice().RentalUI::pairs($fields);
+        $intent=$stage==='approved' && ($offer['channel'] ?? '')==='edo'
+            ? ExpiryNoticeDelivery::find(DB::pdo(),$notice) : null;
+        if ($intent && $state==='draft') {
+            $body.=RentalUI::alert('Диадок',ExpiryNoticeDelivery::message($intent),
+                $intent['status']==='draft'?'success':'warning');
+        }
         if (!empty($notice['review']['reason'])) {
             $body.=RentalUI::alert('Причина возврата',$notice['review']['reason'],'warning');
         }
@@ -147,6 +156,11 @@ final class ExpiryNoticeCard
             $actions=self::submit('expiry-response','Сохранить ответ и решение');
         } elseif ($state==='replied') {
             $body.=ExpiryContinuation::links($contract,$notice,$write);
+        }
+        if ($current && $state==='draft' && $canReview && ExpiryNoticeDelivery::canPrepare($actor)
+            && in_array($intent['status'] ?? '',['prepared','failed'],true)) {
+            $body.=self::form('expiry-edo-retry',ExpiryNoticeDelivery::RETRY,$contract,$end,$notice).'</form>';
+            $actions.=self::submit('expiry-edo-retry','Подготовить черновик в Диадоке');
         }
         $actions.=RentalUI::button('К договору','/rental/contract?id='.$id);
         return RentalUI::modal('Уведомление об окончании срока',$body,$actions,'contracts-active',wide:true,extractForms:false);
