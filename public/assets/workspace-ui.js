@@ -283,6 +283,8 @@
     let response,partySaved=false;
     form.dataset.submitting='true';
     const autoUpload=form.querySelector('[data-rental-upload-on-select]');
+    const closingDraft=autoUpload?.dataset.rentalUploadOnSelect==='closing-agreement'
+      ? dialog.querySelector('input[name="action"][value="closing.agreement"]')?.form : null;
     const scroll=autoUpload ? dialog.querySelector('.modal-body')?.scrollTop : null;
     const buttons=[...dialog.querySelectorAll('button[type="submit"]:enabled')];
     buttons.forEach(b=>b.disabled=true);
@@ -351,6 +353,14 @@
         throw new Error(text?.textContent.trim()||'Не удалось сохранить. Проверьте доступ и повторите попытку.');
       }
       if(replacement){
+        if(closingDraft){
+          const fields=replacement.querySelector('input[name="action"][value="closing.agreement"]')?.form?.elements;
+          if(fields){
+            fields.signed_on.value=closingDraft.elements.signed_on.value;
+            fields.legal_basis.value=closingDraft.elements.legal_basis.value;
+            fields.confirmed.checked=false;
+          }
+        }
         if(refresh) await window.RentalRegistry.load(refresh,{completion:true,preserve:true,savedInvoice});
         // A committed command replaces its obsolete navigation context.
         // Pure reads keep the original DOM, including unsaved fields, in rentalStack.

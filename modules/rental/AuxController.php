@@ -33,30 +33,34 @@ final class AuxController
     {
         $signedContract=$kind==='signed-contract';
         $legalAddendum=$type==='document' && $kind==='lawyer-file';
+        $closingAgreement=$type==='contract' && $kind===FinalSettlement::AGREEMENT_FILE;
+        $autoUpload=$legalAddendum || $closingAgreement;
         $input='<input type="file" name="file" accept=".doc,.docx,.pdf" required'
-            .($signedContract || $legalAddendum?' aria-label="'.self::e($label).'"':'')
-            .($legalAddendum?' data-rental-upload-on-select':'').'>';
+            .($signedContract || $autoUpload?' aria-label="'.self::e($label).'"':'')
+            .($autoUpload?' data-rental-upload-on-select'.($closingAgreement?'="closing-agreement"':''):'').'>';
         $fileField='<label>'.self::e($label).$input.'</label>';
-        if ($signedContract || $legalAddendum) {
+        if ($signedContract || $autoUpload) {
             $fileField='<label class="file-dropzone registry-ui-review-upload" data-file-dropzone>'
-                .'<span class="dz-title">'.($legalAddendum?'Исправленная редакция ДС':'Перетащите сюда подписанный договор').'</span>'
+                .'<span class="dz-title">'.($closingAgreement?$label:($legalAddendum?'Исправленная редакция ДС':'Перетащите сюда подписанный договор')).'</span>'
                 .'<span class="btn btn-secondary">Выбрать файл</span>'
-                .'<span class="dz-note">Word или PDF, до 20 МБ.'.($legalAddendum?' Файл сохранится после выбора.':'').'</span>'
+                .'<span class="dz-note">Word или PDF, до 20 МБ.'.($autoUpload?' Файл сохранится после выбора.':'').'</span>'
                 .'<span class="registry-ui-modal-text" data-file-dropzone-selection aria-live="polite"></span>'
                 .$input.'</label>';
         }
         return '<form enctype="multipart/form-data" method="post" action="/rental/upload"'
-            .($signedContract || $legalAddendum?' class="registry-ui-form-section"':'').'>'
+            .($signedContract || $autoUpload?' class="registry-ui-form-section"':'').'>'
             .'<input type="hidden" name="_csrf" value="'.self::e(Http::csrf()).'">'
             .'<input type="hidden" name="id" value="'.$r['id'].'">'
             .'<input type="hidden" name="version" value="'.$r['version'].'">'
             .'<input type="hidden" name="entity_type" value="'.$type.'">'
             .'<input type="hidden" name="kind" value="'.$kind.'">'.$fileField
-            .($legalAddendum
+            .($closingAgreement
+                ? '<noscript><input class="btn btn-secondary" type="submit" value="Загрузить файл"></noscript>'
+                : ($legalAddendum
                 ? '<noscript><button class="btn btn-secondary" type="submit">Загрузить файл</button></noscript>'
                 : ($signedContract
                 ? '<div class="demo-row"><button class="btn btn-secondary" type="submit">Загрузить файл</button></div>'
-                : '<button class="btn">Загрузить файл</button>')).'</form>';
+                : '<button class="btn">Загрузить файл</button>'))).'</form>';
     }
     public static function contractActions(array $r):string{$role=Auth::user()['role'];$h='';if(in_array($role,['admin','manager'],true)&&in_array($r['status'],['sent','active'],true))$h.=self::uploadForm($r,'signed-contract','Договор с подписями обеих сторон');if(in_array($role,['admin','manager'],true)&&$r['status']==='reconciling')$h.=self::uploadForm($r,'signed-return-act','Подписанный акт возврата');if(in_array($role,['admin','lawyer'],true)&&in_array($r['status'],['legal','returned'],true))$h.=self::uploadForm($r,'lawyer-file','Актуальный Word или PDF');if(in_array($r['status'],['reconciling','ended'],true)){foreach(['finance'=>['accountant','Финансовая сверка: взаиморасчёты проверены'],'legal'=>['lawyer','Юридическая сверка: претензий нет']] as $kind=>$cfg)if(in_array($role,['admin',$cfg[0]],true))$h.=Controller::form('reconcile.'.$kind,(int)$r['id'],(int)$r['version'],'<label><input type="checkbox" name="confirmed" value="1">'.self::e($cfg[1]).'</label>','Подтвердить');}$h.=Controller::link('/rental/reservations','Брони помещений');return $h;}
 }

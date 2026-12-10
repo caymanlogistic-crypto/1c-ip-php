@@ -144,11 +144,15 @@ final class SecurityDepositCard
         $basis=SecurityDeposit::basis($db,$id);
         $proof=$action===SecurityDeposit::BASIS?(FinalSettlement::read($db,$id)['agreement'] ?? []):[];
         $file=($proof['state'] ?? '')==='signed' ? FinalSettlement::files($db,$id)[$proof['id'] ?? ''] ?? null : null;
+        $successors=$action===SecurityDeposit::BASIS?self::successors($contract):[];
         $body=match($action) {
-            SecurityDeposit::BASIS=>($file?'<div class="demo-row">'.self::file(['id'=>$file['id'],'name'=>$file['filename']]).'</div>':'')
+            SecurityDeposit::BASIS=>($file?'<div class="demo-row">'.self::file(['id'=>$file['id'],'name'=>$file['filename']]).'</div>'
+                :RentalUI::alert('Итоговое соглашение не подтверждено','Загрузите и подтвердите подписанное соглашение в юридическом основании завершения.','warning'))
+                .(count($successors)===1?RentalUI::alert('Нет подписанных новых договоров для переноса',
+                    'Для D20 в программе должны быть подтверждены подписи по обоим договорам. Новый договор выбирается после сохранения подписанного файла.','warning'):'')
                 .DirectoryUi::select('mode','Применимый порядок',SecurityDeposit::MODES,$basis['mode'] ?? 'full',true)
                 .Controller::input('amount','Сумма переноса или согласованный предел удержания, ₽',$basis['amount'] ?? '','text',false)
-                .DirectoryUi::select('target','Связанный новый договор для D20',self::successors($contract),(string)($basis['target'] ?? '0'))
+                .DirectoryUi::select('target','Связанный новый договор для D20',$successors,(string)($basis['target'] ?? '0'))
                 .Controller::input('source_number','Номер прежнего договора в подписанном D20',$basis['reference']['source_number'] ?? '','text',false)
                 .Controller::input('target_number','Номер нового договора в подписанном D20',$basis['reference']['target_number'] ?? '','text',false),
             SecurityDeposit::HOLD=>Controller::input('amount','Всего временно оставить до сверки, ₽'),
@@ -170,10 +174,13 @@ final class SecurityDepositCard
 
     private static function successors(array $old): array
     {
-        $rows=Controller::query("SELECT id,number FROM contracts
-            WHERE party_id=? AND start_date>? AND signed=1
-                AND status IN ('sent','active') ORDER BY id",[$old['party_id'],$old['start_date']]);
-        $options=['0'=>'Не выбран'];
+        $rows=Controller::query("SELECT c.id,c.number FROM contracts c
+            WHERE c.party_id=? AND c.start_date>? AND c.signed=1
+                AND c.status IN ('sent','active')
+                AND EXISTS (SELECT 1 FROM rental_files f WHERE f.entity_type='contract'
+                    AND f.entity_id=c.id AND f.kind='signed-contract')
+            ORDER BY c.id",[$old['party_id'],$old['start_date']]);
+        $options=['0'=>$rows?'Выберите договор':'Нет подписанных договоров'];
         foreach ($rows as $row) $options[$row['id']]='№ '.$row['number'];
         return $options;
     }

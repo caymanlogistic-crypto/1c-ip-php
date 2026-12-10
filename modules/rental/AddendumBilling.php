@@ -33,8 +33,63 @@ final class AddendumBilling
     public static function planned(PDO $db,array $contract,array $document,?string $today=null): array
     {
         $today=Service::date($today ?? date('Y-m-d'));
+        return self::isFutureRenewalWithoutBilling($db,$contract,$document,$today)
+            ? [] : self::planBilling($db,$contract,$document,$today);
+    }
+
+    private static function isFutureRenewalWithoutBilling(PDO $db,array $contract,array $document,string $today): bool
+    {
+        $start=$document['start_date'];
+        if ($document['kind']!=='renewal' || $document['status']!=='accounting' || $contract['status']!=='active'
+            || !$start || $start!==$document['effective_date'] || $start<=$today
+            || !$contract['end_date'] || $start<=$contract['end_date']
+            || \App\BillingPartTerms::state($db,'contract',(int)$contract['id'])!==null
+            || \App\BillingPartTerms::state($db,'document',(int)$document['id'])!==null) {
+            return false;
+        }
+        // The next service month can already be due for billing in the current month.
+        $next=(new \DateTimeImmutable($today))->modify('first day of next month')->format('Y-m');
+        if (substr($start,0,7)<=$next) {
+            $calendar=SourceCalendar::registered();
+            if ($calendar===null || $calendar->issueDate($next)<=$today) return false;
+        }
+        $query=$db->prepare('SELECT object_id,start_date FROM document_terms WHERE document_id=? ORDER BY object_id');
+        $query->execute([$document['id']]);
+        $terms=$query->fetchAll();
+        $query=$db->prepare('SELECT object_id FROM contract_objects WHERE contract_id=? ORDER BY object_id');
+        $query->execute([$contract['id']]);
+        if (!$terms || array_map('intval',array_column($terms,'object_id'))!==array_map('intval',$query->fetchAll(PDO::FETCH_COLUMN))) return false;
+        foreach ($terms as $term) if (!$term['start_date'] || $term['start_date']<$start) return false;
+
+        // A period label or invoice date is insufficient: require every saved rental segment
+        // to end before the new terms, and leave all unknown or overlapping cases on the billing path.
+        $query=$db->prepare("SELECT i.id,i.document_id,i.planning_document_id,MAX(c.end_date) AS covered_through,
+            SUM(c.end_date IS NULL) AS unknown_dates
+            FROM invoices i LEFT JOIN invoice_coverage c ON c.invoice_id=i.id
+            WHERE i.contract_id=? AND i.status<>'revoked'
+              AND (i.kind IS NULL OR i.kind<>'Обеспечительный платёж' OR i.document_id=? OR i.planning_document_id=?)
+            GROUP BY i.id");
+        $query->execute([$contract['id'],$document['id'],$document['id']]);
+        foreach ($query as $invoice) {
+            if ((int)$invoice['document_id']===(int)$document['id'] || (int)$invoice['planning_document_id']===(int)$document['id']
+                || !$invoice['covered_through'] || $invoice['covered_through']>=$start || (int)$invoice['unknown_dates']!==0) {
+                return false;
+            }
+            $scope=\App\InvoiceScope::metadata($db,(int)$invoice['id']);
+            if ($scope!==null && ($scope['periods_state']!=='KNOWN' || $scope['runtime_hold'])) return false;
+        }
+        return true;
+    }
+
+    private static function planBilling(PDO $db,array $contract,array $document,string $today): array
+    {
         if ($document['status']!=='approved' && in_array($contract['status'],['active','reconciling'],true)) {
-            MonthlyBilling::assertCoverageReady($db,(int)$contract['id']);
+            try {
+                MonthlyBilling::assertCoverageReady($db,(int)$contract['id']);
+            } catch (RuntimeException $error) {
+                if ($error->getMessage()!=='IMPORTED_COVERAGE_REVIEW_REQUIRED') throw $error;
+                throw new RuntimeException('Перед начислениями по ДС нужно сверить, за какие помещения и даты уже выставлены счета по договору.',409,$error);
+            }
         }
         $query=$db->prepare('SELECT * FROM document_terms WHERE document_id=? ORDER BY object_id');
         $query->execute([$document['id']]);
@@ -277,7 +332,9 @@ final class AddendumBilling
     {
         if (!$db->inTransaction()) throw new RuntimeException('Расчёт ДС требует транзакции.');
         if ($document['status']!=='accounting') throw new RuntimeException('Новые счета формируются только при первичной проверке ДС бухгалтером.');
-        $plans=self::planned($db,$contract,$document);
+        $today=date('Y-m-d');
+        if (self::isFutureRenewalWithoutBilling($db,$contract,$document,$today)) return [];
+        $plans=self::planBilling($db,$contract,$document,$today);
         InvoiceCalculation::review($db,$contract,$document);
         $ids=[];
         foreach ($plans as $plan) {

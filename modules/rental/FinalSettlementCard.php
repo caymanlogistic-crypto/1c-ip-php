@@ -191,15 +191,22 @@ final class FinalSettlementCard
         } elseif ($action===FinalSettlement::FINANCE) {
             $fields=self::financeFields($id,$data['finance'] ?? []);
         } elseif ($action===FinalSettlement::AGREEMENT) {
-            $extra=AuxController::uploadForm($contract,FinalSettlement::AGREEMENT_FILE,'Файл подписанного итогового соглашения');
             $decision=$data['agreement'] ?? [];
             $mode=$decision['state'] ?? 'unresolved';
             $agreements=array_column(FinalSettlement::files(DB::pdo(),$id),'filename','id');
             $bases=array_column(FinalSettlement::legalBasisFiles(DB::pdo(),$id),'filename','id');
+            $uploaded=$_GET['uploaded']??'';
+            $uploaded=is_string($uploaded) && array_key_exists($uploaded,$agreements)?$uploaded:'';
+            if ($uploaded!=='') $mode='signed';
+            $extra=RentalUI::alert('Выберите один вариант завершения',
+                'Если соглашение подписано, выберите его файл и укажите дату подписания. Договор или ДС нужен при завершении без отдельного соглашения.')
+                .AuxController::uploadForm($contract,FinalSettlement::AGREEMENT_FILE,'Файл подписанного итогового соглашения');
+            $selected=$uploaded!==''?$uploaded:($mode==='signed'?($decision['id'] ?? ''):'');
             $fields=DirectoryUi::select('agreement_state','Применимость отдельного соглашения',FinalSettlement::AGREEMENT_STATES,$mode,true)
-                .DirectoryUi::select('file_id','Подписанное итоговое соглашение',[''=>'Выберите при наличии']+$agreements,$mode==='signed'?($decision['id'] ?? ''):'')
+                .DirectoryUi::select('file_id','Подписанное итоговое соглашение',[''=>$agreements?'Выберите загруженный файл':'Сначала загрузите соглашение']+$agreements,$selected)
                 .Controller::input('signed_on','Дата подписания итогового соглашения',$decision['signed_on'] ?? '','date',false)
-                .DirectoryUi::select('basis_file_id','Подписанный договор или ДС для решения без соглашения',[''=>'Выберите основание']+$bases,$mode==='not_required'?($decision['id'] ?? ''):'')
+                .DirectoryUi::select('basis_file_id','Подписанный договор или ДС для решения без соглашения',
+                    [''=>$bases?'Выберите основание':'Нет сохранённых подписанных договоров или ДС']+$bases,$mode==='not_required'?($decision['id'] ?? ''):'')
                 .Controller::input('legal_basis','Пункт или условие подписанных документов',$decision['reason'] ?? '','text',false)
                 .self::confirm('Сверил юридическое основание с подписанным документом',false);
         } else {
