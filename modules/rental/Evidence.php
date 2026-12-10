@@ -212,7 +212,8 @@ final class Evidence {
             'reconciling',
             'ended'
         ], true) || !$c['finish_date'] || $c['finish_date']>date('Y-m-d'))throw new RuntimeException('Дата завершения ещё не наступила.');
-        $noReturn=OccupiedBilling::noPhysicalReturn($p,$c);
+        $alternative=ReturnAct::alternative($p,$c);
+        $noReturn=(bool)$alternative;
         if (!$noReturn && !$c['return_confirmed'])throw new RuntimeException('Менеджер должен подтвердить подписанный акт возврата.');
         FinalSettlement::assertReview($p,$c,'finance');
         FinalSettlement::assertReview($p,$c,'legal');
@@ -242,7 +243,7 @@ final class Evidence {
             'record_version' => (int)$c['version'] + 1,
             'finance' => ['row' => $reviews['finance'], 'sha256' => hash('sha256', Importer::canonicalJson($reviews['finance']))],
             'legal' => ['row' => $reviews['legal'], 'sha256' => hash('sha256', Importer::canonicalJson($reviews['legal']))],
-            ...($noReturn?['return_not_applicable'=>true]:['act'=>array_intersect_key($file,
+            ...($noReturn?$alternative:['act'=>array_intersect_key($file,
                 array_flip(['id', 'version', 'sha256', 'upload_order', 'baseline_hash']))
                 +($physical===null?[]:['physical_sha256'=>$physical])]),
         ];

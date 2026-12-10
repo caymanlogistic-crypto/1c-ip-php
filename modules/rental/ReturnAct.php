@@ -67,7 +67,7 @@ final class ReturnAct
         $contract=Service::get($db,'contracts',$id);
         Service::version($contract,$input);
         if ($contract['status']!=='reconciling') throw new RuntimeException('Договор не на сверке.',409);
-        if (OccupiedBilling::noPhysicalReturn($db,$contract)) throw new RuntimeException('Физический возврат не применяется.',409);
+        if (self::alternative($db,$contract)) throw new RuntimeException('Физический возврат не применяется.',409);
         $file=self::files($db,$id,self::ONE_FILE)[(string)($input['file_id'] ?? '')] ?? null;
         if (!$file || (int)$file['version']!==(int)$contract['version']
             || !hash_equals((string)$file['baseline_hash'],Evidence::signature($db,$id)))
@@ -141,10 +141,19 @@ final class ReturnAct
         }
     }
 
+    public static function alternative(PDO $db,array $contract): array
+    {
+        if (OccupiedBilling::noPhysicalReturn($db,$contract)) return ['return_not_applicable'=>true];
+        $proof=ContinuousLease::physicalProof($db,$contract);
+        return $proof?['return_not_applicable'=>true,'continuous_rental'=>$proof]:[];
+    }
+
     public static function state(PDO $db, array $contract, ?string $baseline = null): array
     {
-        if (OccupiedBilling::noPhysicalReturn($db,$contract)) {
-            return ['file'=>null,'confirmed'=>false,'not_applicable'=>true,'message'=>'Физический возврат не применяется.'];
+        if ($alternative=self::alternative($db,$contract)) {
+            $proof=$alternative['continuous_rental'] ?? null;
+            $message=$proof?'Аренда продолжается по подписанному договору № '.$proof['number'].'.':'Физический возврат не применяется.';
+            return ['file'=>null,'confirmed'=>false,'not_applicable'=>true,'message'=>$message,'continuous_rental'=>$proof];
         }
         try {
             $confirmed = self::currentConfirmation($db, $contract, $baseline);

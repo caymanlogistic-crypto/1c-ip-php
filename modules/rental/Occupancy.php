@@ -72,7 +72,9 @@ final class Occupancy
                 AND (t2.effective_date IS NULL OR t2.effective_date<=requested_period.starts_on)
                 ORDER BY t2.effective_date DESC,t2.id DESC LIMIT 1)
             WHERE '.ContractOccupancy::contractPredicate('co').' AND '.self::beforeOwnerRelease()." AND (? IS NULL OR co.object_id=?)
-            AND (c.status='reconciling' OR (c.status='active' AND ".self::overlapsRequestedPeriod().')
+            AND NOT (COALESCE(c.signed,0)=0 AND COALESCE(c.source_json->>'$.expiry_origin.mode','')='retained')
+            AND ((c.status='reconciling' AND NOT ".self::signedSuccessor('COALESCE(c.finish_date,t.end_date,c.end_date)','requested_period.starts_on').")
+                OR (c.status='active' AND ".self::overlapsRequestedPeriod().')
                 OR '.self::expiredWithoutReturn('COALESCE(t.end_date,c.end_date)','requested_period.starts_on','requested_period.starts_on').')
             ORDER BY c.id DESC',[$date,$date,$date,$object,$object]);
         $leases=[];
@@ -94,7 +96,12 @@ final class Occupancy
     /** A recorded, signed successor displaces only this predecessor and physical object from its first day. */
     public static function expiredWithoutReturn(string $end,string $cutoff,string $requested): string
     {
-        return "(c.status='active' AND $end<$cutoff AND c.return_confirmed IS NULL AND NOT EXISTS (
+        return "(c.status='active' AND $end<$cutoff AND c.return_confirmed IS NULL AND NOT ".self::signedSuccessor($end,$requested).")";
+    }
+
+    public static function signedSuccessor(string $end,string $requested): string
+    {
+        return "EXISTS (
             SELECT 1 FROM rental_facts x JOIN contracts successor
                 ON successor.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(x.fact_json,'$.id')) AS UNSIGNED)
             JOIN contract_terms successor_term ON successor_term.contract_id=successor.id AND successor_term.object_id=co.object_id
@@ -104,7 +111,7 @@ final class Occupancy
                 AND ".ContractOccupancy::contractPredicate('successor_object')."
                 AND JSON_UNQUOTE(JSON_EXTRACT(x.fact_json,'$.kind'))='contract'
                 AND successor.signed=1 AND successor.status IN ('active','reconciling','closed','ended')
-                AND successor.party_id=c.party_id AND successor_term.start_date<=$requested))";
+                AND successor.party_id=c.party_id AND successor_term.start_date<=$requested)";
     }
 
     public static function physical(?array $relation): bool

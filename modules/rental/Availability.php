@@ -12,8 +12,10 @@ final class Availability {
         $busy=[];$held=[];$reserved=[];$expired=[];
         $contracts='SELECT DISTINCT co.object_id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id'
             .Occupancy::REQUESTED_PERIOD.' WHERE '.\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease();
-        foreach (Controller::query($contracts." AND c.id<>? AND (c.status='reconciling' OR c.status='active' AND "
-            .Occupancy::overlapsRequestedPeriod().')',[$start,$end,$start,$except ?? 0]) as $row) $busy[$row['object_id']]=true;
+        foreach (Controller::query($contracts." AND c.id<>? AND (c.status='reconciling' AND c.id<>? AND NOT "
+            .Occupancy::signedSuccessor('COALESCE(c.finish_date,c.end_date)','requested_period.starts_on')
+            ." OR c.status='active' AND ".Occupancy::overlapsRequestedPeriod().')',
+            [$start,$end,$start,$except ?? 0,$predecessor ?? 0]) as $row) $busy[$row['object_id']]=true;
         foreach (Controller::query($contracts.' AND c.id<>? AND c.id<>? AND '
             .Occupancy::expiredWithoutReturn(Occupancy::boundary('end_date','co','c',Occupancy::RETURN_CHECK_DATE),Occupancy::RETURN_CHECK_DATE,'requested_period.starts_on'),
             [$start,$end,$start,$except ?? 0,$predecessor ?? 0]) as $row) $expired[$row['object_id']]=true;
@@ -61,7 +63,7 @@ final class Availability {
             'contracts-active'
         ]);
         $except = !empty($_GET['contract_id'])?(int)$_GET['contract_id']:null;
-        if ($except)Access::contract($except);
+        $record=$except?Access::contract($except):null;
         $booking = !empty($_GET['booking_id'])?(int)$_GET['booking_id']:null;
         if ($booking)BookingController::record($booking);
         $start = Service::date($_GET['start'] ?? $_GET['start_date'] ?? date('Y-m-d'));
@@ -69,6 +71,10 @@ final class Availability {
         $end = Service::date($endInput === '' ? $start : $endInput);
         $continuation=isset($_GET['expiry_contract']) ? ExpiryContinuation::editorContext(null,'contract') : [];
         $predecessor=$continuation && $start===$continuation['offer']['new_start'] ? $continuation['contract_id'] : null;
+        $origin=ExpiryContinuation::origin($record);
+        if ($record && ContinuousLease::retained($origin) && $start===$record['start_date']) {
+            $predecessor=ContinuousLease::context(\App\DB::pdo(),$record,$origin)['contract_id'];
+        }
         $mode=$_GET['mode'] ?? '';
         Http::json(['items' => self::items($start, $end, $except, $booking, in_array($mode,['booking','contract'],true),$predecessor,$mode==='contract')]);
     }

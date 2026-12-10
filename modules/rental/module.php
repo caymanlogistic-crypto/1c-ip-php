@@ -64,6 +64,7 @@ $routes['/rental/addendum-action']=[\Modules\Rental\AddendumController::class,'a
 $routes['/rental/addendum-preview']=[\Modules\Rental\AddendumController::class,'preview'];
 $routes['/rental/new-contract']=[\Modules\Rental\SourceCards::class,'draft'];
 $routes['/rental/edit-contract']=[\Modules\Rental\SourceCards::class,'draft'];
+$routes['/rental/contract-continuation']=[\Modules\Rental\ContinuousLease::class,'form'];
 $routes['/rental/invoice']=[\Modules\Rental\FinanceController::class,'card'];
 $routes['/rental/payment']=[\Modules\Rental\FinanceController::class,'payment'];
 $routes['/rental/pay-invoice']=[\Modules\Rental\FinanceController::class,'pay'];

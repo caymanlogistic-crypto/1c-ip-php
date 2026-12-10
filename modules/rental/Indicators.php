@@ -148,7 +148,7 @@ final class Indicators {
                 'reconciling',
                 'ended'
             ], true) && $c['finish_date']) {
-                $noReturn=OccupiedBilling::noPhysicalReturn(DB::pdo(),$c);
+                $noReturn=(bool)ReturnAct::alternative(DB::pdo(),$c);
                 $text='Финальная сверка: нужны актуальные финансовая и юридическая проверки'
                     .($noReturn?'':' и акт возврата');
                 foreach (['manager','lawyer','accountant','director'] as $role) {

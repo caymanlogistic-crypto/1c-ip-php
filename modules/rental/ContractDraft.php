@@ -39,6 +39,7 @@ final class ContractDraft
     {
         if(!self::deletable($pdo,$contract))throw new RuntimeException('Удалить можно только незавершённый черновик без счетов, документов и согласований.',409);
         ContractHistory::remember($pdo,$contract,$actor,$commandKey);
+        ContinuousLease::release($pdo,$contract);
         $source=json_decode($contract['source_json'],true) ?: [];
         $source['draft_deleted']=['at'=>date(DATE_ATOM),'actor_id'=>(int)$actor['id'],'command_key'=>$commandKey];
         $pdo->prepare('UPDATE contracts SET source_json=?,version=version+1 WHERE id=?')->execute([Importer::json($source),$contract['id']]);

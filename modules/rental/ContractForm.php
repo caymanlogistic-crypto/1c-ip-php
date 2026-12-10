@@ -96,6 +96,10 @@ final class ContractForm {
         if ($returned && !empty($c['reason']))
             $fields.=RentalUI::alert('Причина возврата',(string)$c['reason'],'warning');
         if ($continuation) $fields.=ExpiryContinuation::editorNote($continuation);
+        if ($c && $c['status']==='draft' && $draft!==null && (!$continuation || !empty($continuation['retained']))) {
+            $fields.='<div class="demo-row">'.RentalUI::button($continuation?'Изменить связь':'Связать с прежним договором',
+                '/rental/contract-continuation?id='.$id).'</div>';
+        }
         $fields.='<section class="registry-ui-modal-grid registry-ui-review-section"'.$section('party').'>'
         . '<div class="field"><h3 class="modal-title"><label for="contract-party">Контрагент <span class="req">*</span>'
         . '</label></h3>'
@@ -143,7 +147,7 @@ final class ContractForm {
         . ($c?'&contract_id='
         . $c['id']:($booking?'&booking_id='
         . $booking['id']:''));
-        if ($continuation) $availability.='&'.http_build_query(['expiry_contract'=>$continuation['contract_id'],'expiry_end'=>$continuation['end']]);
+        if ($continuation && empty($continuation['retained'])) $availability.='&'.http_build_query(['expiry_contract'=>$continuation['contract_id'],'expiry_end'=>$continuation['end']]);
         $hidden = '<input type="hidden" name="_csrf" value="'
         . View::e(Http::csrf())
         . '"><input type="hidden" name="command_key" value="'
@@ -161,7 +165,7 @@ final class ContractForm {
         . $booking['version']
         . '">':'');
         if (!$booking && !empty($draft['booking_id'])) $hidden.='<input type="hidden" name="booking_id" value="'.(int)$draft['booking_id'].'"><input type="hidden" name="booking_version" value="'.(int)($draft['booking_version'] ?? 0).'">';
-        if ($continuation) $hidden.=ExpiryContinuation::fields($continuation);
+        if ($continuation && empty($continuation['retained'])) $hidden.=ExpiryContinuation::fields($continuation);
         $body = '<form id="'
         . $fid
         . '" class="registry-ui-modal-grid" novalidate data-source-validation data-form-error-notification data-rental-contract-form data-rental-single-object-type="'

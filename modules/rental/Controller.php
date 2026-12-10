@@ -1272,6 +1272,7 @@ final class Controller {
                 }
             }
             if ($action===ManualAddendum::SAVE && isset($result['id'])) $target = '/rental/document?id='.(int)$result['id'];
+            if ($action===ContinuousLease::SAVE) $target='/rental/edit-contract?id='.(int)$result['id'];
             if (isset($result['id']) && in_array($action, [
                 'contract.create',
                 'document.create'
