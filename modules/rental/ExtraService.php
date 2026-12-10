@@ -387,7 +387,7 @@ final class ExtraService {
         if ($action==='document.send') {
             if (!$d) throw new RuntimeException('Документ не найден.',404);
             Service::roles(['accountant']);
-            $intent=Delivery::prepareDocument($p,$u,$d);
+            $intent=Delivery::prepareDocument($p,$u,$d,$in);
             Service::event($p,$u,$action,'Подготовлена отправка ДС и счетов; подтверждение транспорта ещё не получено.',(int)$c['id']);
             return ['id'=>$id,'intent'=>$intent,'message'=>$intent['send_error'] ?? (in_array($intent['status'],['unknown','claimed'],true)
                 ?'Результат прежней отправки требует сверки. Повторная отправка запрещена.':'Пакет ДС подготовлен. Отправка ещё не подтверждена.')];

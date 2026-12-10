@@ -385,12 +385,12 @@ final class AddendumController {
         \App\PagePolicy::requireCommand($action);
         if (in_array($action,['document.return','document.forward'],true)) return ApprovalDecision::returnForRevision($d,$action);
         if ($action==='document.send' && $d['status']==='approved' && PacketForm::requiresConfirmation('document',$id)) $action='document.packet';
+        if ($action==='document.send') return PacketSendCard::render('document',$d);
         $allowed = [
             'document.submit',
             'document.legal',
             'document.packet',
             'document.handed',
-            'document.send',
             'document.sign',
             'document.cancel',
             'document.return-removed'

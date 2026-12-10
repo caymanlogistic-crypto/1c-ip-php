@@ -280,6 +280,7 @@ final class SourceCards {
         if (in_array($action,['contract.return','contract.forward'],true)) return ApprovalDecision::returnForRevision($c,$action);
         if ($action===ContractRevision::ACTION) return ContractRevision::form($c);
         if ($action==='contract.send' && $c['status']==='approved' && PacketForm::requiresConfirmation('contract',$id)) $action='contract.packet';
+        if ($action==='contract.send') return PacketSendCard::render('contract',$c);
         if (Auth::user()['role']==='accountant' && AccountantReviewCard::available($c) && $action==='contract.packet') {
             return AccountantReviewCard::render($c,$previousPacket,$action);
         }
@@ -292,7 +293,6 @@ final class SourceCards {
             'contract.reconcile' => ActiveLeaseCard::TERMINATE_LABEL,
             'contract.cancel' => 'Аннулировать проект',
             'contract.delete' => 'Удалить черновик',
-            'contract.send' => 'Пакет и отправка',
             'contract.handed' => 'Документы переданы клиенту',
             'contract.close' => 'Завершить финальную сверку',
             'reconcile.finance' => 'Взаиморасчёты согласованы',
@@ -387,10 +387,6 @@ final class SourceCards {
         . '<input type="checkbox" name="confirmed" value="1" required>'
         . '<span>Проверка выполнена, подтверждаю результат</span>'
         . '</label>';
-        if ($action === 'contract.send')$extra = RentalUI::alert('Пакет ещё не отправлен', 'Отправка сохраняется как отдельная операция. Статус меняется только по подтверждению транспорта.')
-        . RentalUI::button('Документы переданы клиенту', '/rental/action-form?id='
-        . $id
-        . '&action=contract.handed');
         $body = '<form id="'
         . $formId
         . '"'.(in_array($action,['contract.legal','contract.packet','contract.submit'],true)?' class="registry-ui-modal-grid"':'')

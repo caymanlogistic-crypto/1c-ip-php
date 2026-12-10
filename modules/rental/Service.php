@@ -537,7 +537,7 @@ final class Service {
             $returnAct = null;
             $legalDecision = null;
             if ($action === 'contract.send') {
-                $intent = Delivery::prepare($p, $u, $c);
+                $intent = Delivery::prepare($p, $u, $c, $in);
                 self::event($p, $u, $action, 'Подготовлена отправка пакета; подтверждение транспорта ещё не получено.', $id);
                 return [
                     'id' => $id,
