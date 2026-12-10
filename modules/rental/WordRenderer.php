@@ -17,6 +17,9 @@ final class WordRenderer
     public static function configured(): self
     {
         $path=APP_ROOT.'/.local/word-renderer.json';
+        if (!file_exists($path) && !is_link($path) && getenv('APP_STAND')==='ui') {
+            $path='/etc/ipphp/word-renderer.json';
+        }
         if (!is_file($path) || is_link($path) || filesize($path)>16384) throw new RuntimeException('Обработчик Word PDF не настроен.');
         return new self(json_decode(file_get_contents($path),true,32,JSON_THROW_ON_ERROR));
     }
