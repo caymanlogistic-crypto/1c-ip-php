@@ -37,6 +37,7 @@ final class VariableExpensesPage
     public static function page(string $month): string
     {
         $registry = VariableExpenses::registry(DB::pdo(),$month);
+        if (($_GET['report'] ?? null)==='1') return VariableExpenseReportPage::page($month,$registry);
         $batch=$month===VariableExpenses::MONTH ? VariableExpenseIssue::current(DB::pdo()) : [];
         $busy=in_array($batch['state'] ?? '',['starting','running'],true) && VariableExpenseIssue::busy(DB::pdo(),$batch);
         $jobs=$batch['jobs'] ?? [];
@@ -142,7 +143,8 @@ final class VariableExpensesPage
         }
 
         $summary = $registry['summary'];
-        $back = '<a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">Вернуться к графику</a>';
+        $back = '<a class="btn btn-secondary" href="'.View::e(VariableExpenseReportPage::route($month)).'">Отчёт</a>'
+            .'<a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">Вернуться к графику</a>';
         $label = 'Офисы за '.mb_strtolower(MonthlyRentReconciliationPage::monthLabel($month));
         $body = View::heading(self::TITLE,$label,actions:$back).RentalUI::notice();
         if (!$summary['expected']) {
@@ -249,7 +251,7 @@ final class VariableExpensesPage
             .' <strong>'.$summary['received'].' из '.$summary['expected'].'</strong>';
     }
 
-    private static function rentedDays(array $days): string
+    public static function rentedDays(array $days): string
     {
         if (!$days) return '—';
         if (count($days)===30) return 'Весь ноябрь';

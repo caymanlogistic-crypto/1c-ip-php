@@ -20,13 +20,30 @@ final class MonthlyBankEvidence
         return $this->settled($targets,$invoices,$through,wholeOnly:true,purposeIssues:$purposeIssues);
     }
 
-    public function settled(array $targets,array $invoices,string $through,bool $wholeOnly=false,?array &$purposeIssues=null): array
+    public function settled(array $targets,array $invoices,string $through,bool $wholeOnly=false,?array &$purposeIssues=null,
+        ?string $since=null,?array &$review=null): array
     {
         if (!$targets) return [];
         $paid=[];
-        foreach ($this->records('bank_in',$through) as [$header,$record]) {
+        $unreadable=false;
+        foreach ($this->records('bank_in',$through,$since,$unreadable) as [$header,$record]) {
             $links=array_column($record['lines'],'СчетНаОплату_Key');
-            if (!array_intersect(array_keys($targets),$links)) continue;
+            $related=array_intersect_key($targets,array_fill_keys(array_filter($links,'is_string'),true));
+            if ($review!==null) {
+                foreach ($targets as $ref=>$target) {
+                    if (isset($related[$ref])) continue;
+                    if (preg_match('/^АЯИП-(\d{6})$/u',$target['number'],$number)
+                        && in_array((int)$number[1],$record['mentioned'],true)) $review[$ref]=true;
+                }
+            }
+            if (!$related) continue;
+            if ($since!==null) {
+                foreach (array_diff($links,array_keys($invoices)) as $otherRef) {
+                    if (is_string($otherRef) && ($original=$this->invoiceForPurpose($otherRef))) {
+                        $invoices[$otherRef]=$original;
+                    }
+                }
+            }
             try {
                 $conflict=[];
                 $links=self::payment($header['amount'],$record,$invoices,$conflict);
@@ -36,35 +53,65 @@ final class MonthlyBankEvidence
                 } elseif ($purposeIssues!==null && !empty($conflict['links'])) {
                     $purposeIssues+=array_fill_keys(array_keys(array_intersect_key($conflict['links'],$targets)),true);
                 }
+                if ($review!==null) $review+=array_fill_keys(array_keys(array_diff_key($related,$links)),true);
                 foreach (array_intersect_key($links,$targets) as $ref=>$amount) {
                     $paid[$ref]=bcadd($paid[$ref] ?? '0.00',$amount,2);
                 }
             } catch (DomainException) {
+                if ($review!==null) $review+=array_fill_keys(array_keys($related),true);
                 continue;
             }
         }
 
         foreach ($paid as $ref=>$amount) {
             $comparison=bccomp($amount,$targets[$ref]['amount'],2);
-            if ($wholeOnly ? $comparison!==0 : $comparison>0) unset($paid[$ref]);
+            if ($wholeOnly ? $comparison!==0 : $comparison>0) {
+                if ($review!==null) $review[$ref]=true;
+                unset($paid[$ref]);
+            }
         }
         $thirdParty=$this->confirmedThirdParty($targets,$through);
         foreach ($thirdParty as $ref=>$fact) $paid[$ref]=$fact['amount'];
-        if (!$paid) return [];
+        if (!$paid && $review===null) return [];
 
-        foreach ($this->records('bank_out',$through) as [$header,$record]) {
+        foreach ($this->records('bank_out',$through,$since,$unreadable) as [$header,$record]) {
             $links=array_filter(array_column($record['lines'],'СчетНаОплату_Key'),
                 static fn($ref)=>isset($invoices[$ref]));
-            foreach ($links as $ref) unset($paid[$ref]);
+            foreach ($links as $ref) {
+                if ($review!==null && isset($targets[$ref])) $review[$ref]=true;
+                unset($paid[$ref]);
+            }
             if ($links) continue;
             $party=$record['party'];
-            foreach ($paid as $ref=>$amount) {
+            foreach ($review===null ? $paid : $targets as $ref=>$value) {
                 if ($targets[$ref]['party_ref']===$party
-                    || (isset($thirdParty[$ref]) && $thirdParty[$ref]['payer_ref']===$party))
+                    || (isset($thirdParty[$ref]) && $thirdParty[$ref]['payer_ref']===$party)) {
+                    if ($review!==null) $review[$ref]=true;
                     unset($paid[$ref]);
+                }
             }
         }
+        if ($review!==null && $unreadable) $review+=array_fill_keys(array_keys($targets),true);
         return $paid;
+    }
+
+    private function invoiceForPurpose(string $ref): array
+    {
+        if (!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD',$ref)) return [];
+        $query=$this->db->prepare("SELECT number,status,raw_path,raw_sha256 FROM external_documents
+            WHERE provider=? AND account_id='invoices' AND source_id=?");
+        $query->execute([YakovlevImport::PROVIDER,'invoices:'.$ref]);
+        $row=$query->fetch();
+        if (!$row) return [];
+        try {
+            $record=Support::decode($this->store->read($row['raw_path'],$row['raw_sha256']))['fields']['record'];
+        } catch (\RuntimeException|\JsonException) {
+            return [];
+        }
+        if (($record['Ref_Key'] ?? null)!==$ref || ($record['Number'] ?? null)!==$row['number']
+            || ($record['Организация_Key'] ?? null)!==YakovlevImport::ORGANIZATION) return [];
+        return $row+['party_ref'=>$record['Контрагент_Key'] ?? $record['Контрагент'] ?? null,
+            'currency_ref'=>$record['ВалютаДокумента_Key'] ?? null];
     }
 
     public function purposeConflicts(string $invoiceRef,string $through): array
@@ -150,11 +197,12 @@ final class MonthlyBankEvidence
         return $credits;
     }
 
-    private function records(string $kind,string $through): iterable
+    private function records(string $kind,string $through,?string $since=null,bool &$unreadable=false): iterable
     {
         $query=$this->db->prepare("SELECT source_id,number,document_date,amount,raw_path,raw_sha256 FROM external_documents
-            WHERE provider=? AND account_id=? AND status='Проведён' AND document_date<=?");
-        $query->execute([YakovlevImport::PROVIDER,$kind,$through]);
+            WHERE provider=? AND account_id=? AND status='Проведён' AND document_date<=?"
+            .($since===null?'':' AND document_date>=?'));
+        $query->execute($since===null?[YakovlevImport::PROVIDER,$kind,$through]:[YakovlevImport::PROVIDER,$kind,$through,$since]);
         $path=APP_ROOT.'/runtime/monthly-rent-'.$kind.'-archive.json';
         $revision=hash_file('sha256',__FILE__).hash_file('sha256',__DIR__.'/YakovlevRentalSync.php');
         $cache=json_decode(@file_get_contents($path) ?: '',true);
@@ -163,12 +211,18 @@ final class MonthlyBankEvidence
         $changed=false;
         foreach ($query as $header) {
             $key=$header['source_id'].':'.$header['raw_sha256'];
-            $record=$prior[$key] ?? $this->record($header,$kind);
+            try {
+                $record=$prior[$key] ?? $this->record($header,$kind);
+            } catch (\RuntimeException|\JsonException $error) {
+                if ($since===null) throw $error;
+                $unreadable=true;
+                continue;
+            }
             $changed=$changed || !array_key_exists($key,$prior);
             $records[$key]=$record;
             if ($record) yield [$header,$record];
         }
-        if ($changed || count($records)!==count($prior))
+        if ($since===null && ($changed || count($records)!==count($prior)))
             MonthlyInvoiceArchive::saveCache($path,['revision'=>$revision,'records'=>$records]);
     }
 
