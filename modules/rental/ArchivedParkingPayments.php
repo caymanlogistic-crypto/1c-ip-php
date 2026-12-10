@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\Audit;
+use App\{Audit,ContractOccupancy,FeedbackTickets};
 use Modules\Integrations\{Config,Support,YakovlevImport};
 use PDO;
 use RuntimeException;
@@ -85,6 +85,47 @@ final class ArchivedParkingPayments
         Audit::record(ArchivedRentCorrection::ACTION,'invoice',$rows[0]['id'],null,$evidence);
         Service::event($db,$actor,ArchivedRentCorrection::ACTION,'Разнесена подтверждённая оплата '.$proof['bank'].'.',(int)$contract['id'],$evidence);
         return $evidence;
+    }
+
+    /** Apply the signed transfer reviewed in ticket 53 to the existing lease. */
+    public static function confirmFlyLedgerOccupancy(PDO $db,array $actor,array $input,array $contract): array
+    {
+        ArchivedRentCorrection::requireOperator();
+        $id=(int)$contract['id'];
+        $objectId=1043;
+        $date=self::RECEIPTS['64']['from'];
+        $source=Importer::decodeExact($contract['source_json']);
+        $exception=$source[ContractOccupancy::EXCEPTIONS][$objectId] ?? null;
+        $relations=Occupancy::relations($db,$id);
+        $object=Service::get($db,'rental_objects',$objectId);
+        $term=OccupiedBilling::term($db,$id,$objectId,true);
+        if (!$exception || (int)$contract['party_id']!==1016 || $contract['template_type']!=='parking'
+            || $contract['return_confirmed']!==null || $contract['start_date']!==$date
+            || $term['start_date']!==$date || $term['end_date']!==$contract['end_date']
+            || $term['end_date']<date('Y-m-d') || ($exception['until'] ?? '')!==$term['end_date']
+            || array_keys($relations)!==[$objectId] || (int)($relations[$objectId]['physical_occupancy'] ?? 1)!==1
+            || $object['name']!=='1.13' || !PremisesActs::parking($object)) {
+            throw new RuntimeException('Договор или исключение по месту 1.13 изменились. Сверьте карточку и акт.',409);
+        }
+
+        $attachment=FeedbackTickets::file(53,1,$actor);
+        $sha=hash('sha256',$attachment['contents']);
+        if ($attachment['mime']!=='application/pdf' || !str_starts_with($attachment['contents'],'%PDF-')
+            || !is_string($input['parking_transfer_sha256']) || !hash_equals($sha,$input['parking_transfer_sha256'])) {
+            throw new RuntimeException('Вложение №53 отличается от проверенного подписанного акта.',409);
+        }
+        Service::available($db,[$objectId],$date,$term['end_date'],$id);
+        $proof=['ticket_id'=>53,'attachment_position'=>1,'act_sha256'=>$sha,'transferred_on'=>$date,'object_id'=>$objectId];
+        ContractHistory::remember($db,$contract,$actor,$input['command_key'],$proof);
+        unset($source[ContractOccupancy::EXCEPTIONS][$objectId]);
+        if (!$source[ContractOccupancy::EXCEPTIONS]) unset($source[ContractOccupancy::EXCEPTIONS]);
+        $source['ownerConfirmedParkingTransfer']=$proof;
+        $db->prepare('UPDATE contracts SET source_json=?,version=version+1 WHERE id=?')
+            ->execute([Importer::json($source),$id]);
+        Audit::record(ArchivedRentCorrection::ACTION,'contract',$id,['billing_exception'=>$exception],$proof);
+        Service::event($db,$actor,ArchivedRentCorrection::ACTION,
+            'Подтверждена занятость места 1.13 по подписанному акту передачи от 03.11.2026 из тикета №53.',$id,$proof);
+        return ['id'=>$id]+$proof;
     }
 
     public static function correctFlyLedgerStart(PDO $db,array $actor,array $input,array $contract): array
