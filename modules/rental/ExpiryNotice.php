@@ -74,6 +74,26 @@ final class ExpiryNotice
         return $notice['review']['stage'] ?? '';
     }
 
+    public static function wordOffer(PDO $db,array $contract,array $notice): array
+    {
+        $offer=$notice['offer'];
+        if ($offer['template']!=='D27' || $notice['state']!=='draft'
+            || !in_array(self::reviewStage($notice),['','returned','legal'],true)
+            || $contract['status']!=='active' || $contract['end_date']!==$notice['old_end']
+            || (int)$contract['party_id']!==(int)$offer['party_id']) return $offer;
+
+        if (trim($offer['recipient_name'] ?? '')==='') {
+            $details=DirectoryDetails::read($db,'parties',(int)$offer['party_id']);
+            if (mb_strtolower(trim($details['signer_position'] ?? ''))==='генеральный директор'
+                && trim($details['signer'] ?? '')!=='') $offer['recipient_name']=$details['signer'];
+        }
+        if (!isset($offer['security_amount'])) {
+            $multiple=InitialInvoice::legalSecurityMultiple($db,$contract);
+            if ($multiple!==null) $offer['security_amount']=InitialInvoice::securityAmount($offer['new_amount'],$multiple);
+        }
+        return $offer;
+    }
+
     public static function reviewOwner(string $stage): string
     {
         return match($stage) {
@@ -203,6 +223,13 @@ final class ExpiryNotice
             };
             $reason=$action===self::BACK?DirectoryDetails::text($input,'review_reason',1200):'';
             if ($action===self::BACK && $reason==='') throw new RuntimeException('Укажите причину возврата.',422);
+            if ($action===self::LEGAL) {
+                $offer=self::wordOffer($db,$contract,$notice);
+                if ($offer!==$notice['offer']) {
+                    $notice['offer']=$offer;
+                    $notice['offer_revision']++;
+                }
+            }
             $notice['review']=['stage'=>$next,'actor_id'=>(int)$actor['id'],'reason'=>$reason];
             $notice['version']++;
             $message=match($action) {

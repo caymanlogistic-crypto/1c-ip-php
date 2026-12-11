@@ -36,8 +36,13 @@ final class ExpiryNoticeWord
         $values['party']=$offer['party_document_name'] ?? $offer['party'];
         // The channel recipient is retained for delivery, but the letter uses the party and its confirmed signer.
         $values['recipient_name']=$offer['recipient_name'] ?? '';
-        foreach (['notice_date','contract_date','old_end','new_start','new_end','response_due'] as $field) {
+        $indexed=$offer['template']==='D27';
+        foreach (['notice_date','contract_date'] as $field) {
             $values[$field]=Documents::dateText($offer[$field]);
+            if ($indexed) $values[$field].=' г.';
+        }
+        foreach (['old_end','new_start','new_end','response_due'] as $field) {
+            $values[$field]=$indexed ? WordGenerationData::dateWords($offer[$field]) : Documents::dateText($offer[$field]);
         }
         $vatClause=$reference==='' ? '' : ' (в т. ч. НДС '.$vat.' % ('.$reference.'))';
         // The approved letter prints these clauses in full. Saved review notes stay in the notice record.
@@ -47,24 +52,24 @@ final class ExpiryNoticeWord
             'utilities_terms'=>'Порядок оплаты коммунальных и эксплуатационных услуг: пропорционально занимаемой площади Помещения, оплата коммунальных платежей в размере, указанном в Счете Арендодателя'.$vatClause.', в срок, не позднее 5 (пяти) банковских дней с момента их получения.',
             'index_terms'=>'Индексация арендной платы не чаще одного раза в год, и не более чем на 10 (десять) %, установленной за предыдущий период.',
         ]);
-        $defaults=['recipient_title'=>'Руководителю'];
-        if ($offer['template']==='D26') {
+        $title=trim($values['recipient_title'] ?? '');
+        if (!$indexed) {
+            $values['recipient_title']=$title==='' ? 'Руководителю' : $title;
             $values['unchanged_terms']='Размер постоянной арендной платы и обеспечительного платежа остаются без изменения.';
         } else {
+            $values['recipient_title']=match (mb_strtolower($title)) {
+                '', 'руководитель', 'руководителю', 'генеральный директор'=>'Генеральному директору',
+                default=>$title,
+            };
             $values['new_amount']=self::amount($offer['new_amount'],$vat,$reference);
             $payment=self::term($offer['payment_terms'] ?? '');
-            $security=self::term($offer['security_terms'] ?? '');
             $values['payment_terms']=$payment===''
                 ? 'Порядок оплаты: Арендная плата вносится ежемесячно, не позднее 25-го числа текущего месяца за следующий месяц.'
                 : self::labelled('Порядок оплаты',$payment);
-            if ($security==='') {
-                $amount=$offer['security_amount'] ?? null;
-                $security=$amount===null?'размер будет указан в проекте нового договора':self::amount($amount,$vat,$reference);
-            }
-            $values['security_terms']=self::labelled('Обеспечительный платеж',$security);
-        }
-        foreach ($defaults as $field=>$text) {
-            if (trim((string)($values[$field] ?? ''))==='') $values[$field]=$text;
+            $amount=$offer['security_amount'] ?? null;
+            $security=$amount===null ? self::term($offer['security_terms'] ?? '') : self::amount($amount,$vat,$reference);
+            $values['security_terms']=self::labelled('Обеспечительный платеж',
+                $security==='' ? 'размер будет указан в проекте нового договора' : $security);
         }
         DocxTemplate::build($path,$values,'expiry',$target,[
             'landlord','number','notice_date','party','contract_number','contract_date','old_end','new_start','new_end','response_due','signer',
