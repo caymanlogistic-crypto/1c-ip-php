@@ -373,6 +373,13 @@ final class ExtraService {
         if ($d)Service::version($d, $in);
         $c = Service::get($p, 'contracts', (int)($d['contract_id'] ?? $in['contract_id'] ?? 0));
         if(ContractDraft::deleted($c))throw new RuntimeException('Договор не найден.',404);
+        if (in_array($action, AddendumCorrection::ACTIONS, true)) {
+            if (!$d) throw new RuntimeException('Документ не найден.',404);
+            return AddendumCorrection::execute($p,$u,$action,$d,$in);
+        }
+        if ($d && in_array($action,['document.send','document.handed','document.sign','document.apply'],true)) {
+            AddendumCorrection::assertCanProcess($p,$d);
+        }
         $manual = $action===ManualAddendum::SAVE;
         if ($d && ManualAddendum::isManual($d) && !$manual && !in_array($action,['document.cancel','document.return-removed'],true)) {
             throw new RuntimeException('Ручную запись можно обновить из её карточки.',409);

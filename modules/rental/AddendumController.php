@@ -233,13 +233,18 @@ final class AddendumController {
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         $body.=PacketEdoDelivery::afterEmail(\App\DB::pdo(),'document',$d);
         $body.=RentalUI::notice();
-        $body.=($manual && $d['status']!=='cancelled')
-            ? RentalUI::alert(ManualAddendum::stage($d),ManualAddendum::reason($d) ?: 'Условия договора обновлены.', $d['applied']?'info':'warning')
-            : RentalUI::alert($d['status'] === 'cancelled'?'Проект аннулирован':($d['status'] === 'returned'?'Возврат на доработку':($d['status'] === 'signed'?'Соглашение подписано':'Согласование допсоглашения')), $d['reason']?:($d['status'] === 'draft'?'Черновик допсоглашения. Согласование ещё не начато.':'Текущий исполнитель: '
-        . $target), in_array($d['status'], [
-            'returned',
-            'cancelled'
-        ], true)?'error':'info');
+        $correction=AddendumCorrection::eligible($d) || $d['status']==='cancelled' ? AddendumCorrection::read(DB::pdo(),$id) : null;
+        $correcting=$correction !== null && AddendumCorrection::eligible($d);
+        if ($correction !== null) $body.=AddendumCorrectionCard::banner($d,$correction);
+        if (!$correcting) {
+            $body.=($manual && $d['status']!=='cancelled')
+                ? RentalUI::alert(ManualAddendum::stage($d),ManualAddendum::reason($d) ?: 'Условия договора обновлены.', $d['applied']?'info':'warning')
+                : RentalUI::alert($d['status'] === 'cancelled'?'Проект аннулирован':($d['status'] === 'returned'?'Возврат на доработку':($d['status'] === 'signed'?'Соглашение подписано':'Согласование допсоглашения')), $d['reason']?:($d['status'] === 'draft'?'Черновик допсоглашения. Согласование ещё не начато.':'Текущий исполнитель: '
+            . $target), in_array($d['status'], [
+                'returned',
+                'cancelled'
+            ], true)?'error':'info');
+        }
         $body.=RentalUI::pairs([
             [
                 'Номер ДС',
@@ -251,8 +256,9 @@ final class AddendumController {
             ],
             [
                 'Стадия',
-                ManualAddendum::stage($d)
+                $correcting ? AddendumCorrection::stage($correction) : ManualAddendum::stage($d)
             ],
+            ...($correcting ? [['Исходная стадия в ERP', ManualAddendum::stage($d)]] : []),
             [
                 'Начало новых условий',
                 Documents::dateText($d['effective_date'])
@@ -317,7 +323,7 @@ final class AddendumController {
             . '&action='
             . $action, $primary, $danger);
         };
-        if (($role === $target || $role === 'admin') && !$d['applied'] && !in_array($d['status'], [
+        if ($correction === null && ($role === $target || $role === 'admin') && !$d['applied'] && !in_array($d['status'], [
             'cancelled'
         ], true)) {
             if ($d['status'] === 'draft' || ($d['status'] === 'returned' && $target === 'manager')) {
@@ -346,6 +352,14 @@ final class AddendumController {
             if ($d['status'] === 'approved')$add('Отправить ДС и счета', 'document.send', true);
             if ($delivery && $delivery['error'] && in_array($role,['admin','manager','accountant'],true)) $add('Документы переданы клиенту','document.handed');
             if ($d['status'] === 'sent')$add('Загрузить подписанное соглашение', 'document.sign', true);
+        }
+        foreach ([
+            AddendumCorrection::REQUEST=>'Передать юристу на исправление',
+            AddendumCorrection::CONFIRM=>'Подтвердить исправленную дату',
+        ] as $action=>$label) {
+            if (AddendumCorrection::available($action,$d,$correction) && AddendumCorrection::can($action,Auth::user())) {
+                $add($label,$action,$action===AddendumCorrection::CONFIRM);
+            }
         }
         if (in_array($role, [
             'admin',
@@ -384,6 +398,7 @@ final class AddendumController {
         $d = self::record($id);
         $action = (string)($_GET['action'] ?? '');
         \App\PagePolicy::requireCommand($action);
+        if (in_array($action,AddendumCorrection::ACTIONS,true)) return AddendumCorrectionCard::action($d,$action);
         if (in_array($action,['document.return','document.forward'],true)) return ApprovalDecision::returnForRevision($d,$action);
         if ($action==='document.send' && $d['status']==='approved' && PacketForm::requiresConfirmation('document',$id)) $action='document.packet';
         if ($action==='document.send') return PacketSendCard::render('document',$d);

@@ -183,15 +183,30 @@ final class Indicators {
         // Signed documents drill down through contracts-active, not the aggregate registry grant.
         // Check the actual user's READ scope before selecting these otherwise private records.
         $user=\App\Auth::user();
+        $corrections=$allow('approvals') || $allow('contracts-active') ? AddendumCorrection::all(DB::pdo()) : [];
+        if ($allow('approvals') && $user && $user['role']==='lawyer' && AddendumCorrection::can(AddendumCorrection::CONFIRM,$user)) {
+            foreach (array_filter($corrections,AddendumCorrection::pending(...)) as $id=>$case) {
+                try {
+                    $document=Access::document($id);
+                } catch (\RuntimeException $error) {
+                    if ($error instanceof \PDOException || !in_array($error->getCode(),[403,404],true)) throw $error;
+                    continue;
+                }
+                if (!AddendumCorrection::eligible($document)) continue;
+                $add('document',$id,'lawyer','yellow','approvals','Проверить дату допсоглашения',(int)$document['contract_id'],
+                    ['version'=>(int)$document['version'],'reason'=>$case['reason']]);
+            }
+        }
         $signedVisible=$user&&in_array($user['role'],['manager','director'],true)
             &&($allowedPages===null||in_array('contracts-active',$allowedPages,true))
             &&(empty($user['grants_configured'])||(!empty($user['workflow_role'])&&\App\PagePolicy::level('rental.contracts-active',$user)>=1));
         if($signedVisible)foreach(Controller::query("SELECT * FROM rental_documents WHERE status='signed' AND applied=0") as $d){
-            if($d['status']!=='signed'||!empty($d['applied']))continue;
+            if($d['status']!=='signed'||!empty($d['applied'])||isset($corrections[$d['id']]))continue;
             foreach(self::documentTasks($d) as $task)$add('document',(int)$d['id'],$task['role'],$task['severity'],'contracts-active',$task['text'],(int)$d['contract_id'],
                 ['version'=>(int)$d['version'],'legal_sla'=>['state'=>'NOT_APPLICABLE']]);
         }
         if ($allow('approvals'))foreach (Controller::query("SELECT * FROM rental_documents WHERE status IN ('legal','accounting','returned','approved','sent')") as $d) {
+            if (isset($corrections[$d['id']])) continue;
             $raw=json_decode($d['source_json'],true) ?: [];
             $resubmitted=!empty($raw['resubmittedFromManager']);
             if ($d['status']==='legal' && !$resubmitted) {

@@ -242,7 +242,7 @@ AJAX реестра `/rental/objects` посылает `X-Rental-Objects-Fragmen
 |---|---|---|---|
 | Контрагент | parties, party_bank_accounts | PartyDirectory, Service | Блокировка влияет на ограниченный набор проектов |
 | Договор | contracts, contract_objects, contract_terms | Service, ExtraService, ContractForm | Исторический и обслуживаемый договор различаются |
-| ДС | rental_documents, document_terms | Addenda, AddendumController, ExtraService | Собственный цикл согласования и применения |
+| ДС | rental_documents, document_terms, rental_facts (addendum_correction) | Addenda, AddendumController, ExtraService, AddendumCorrection | Собственный цикл согласования и применения. Проверка даты после передачи в ЭДО хранится отдельно от статуса документа и применённых условий |
 | Счёт | invoices, версии/базы выставления | FinanceService, InitialBilling, MonthlyBilling, InvoiceCalculation | Сумма и база выставления не меняются произвольно задним числом |
 | Деньги | payments, payment_allocations | Service, FinanceService | Оплата и распределение — отдельные факты |
 | Занятость | rental_objects, contract_objects, holds, reservations | Occupancy, ContractOccupancy, Availability, OccupiedBilling | Снятый с договора физический объект может удерживаться до акта возврата. Согласованная расчётная строка участвует только в начислениях |
