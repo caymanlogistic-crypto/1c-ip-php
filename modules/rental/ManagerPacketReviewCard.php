@@ -22,7 +22,7 @@ final class ManagerPacketReviewCard
         if ($return && !$can) throw new RuntimeException('Действие доступно менеджеру.',403);
         if (!ManagerPacketReview::pending($record)) throw new RuntimeException('Документ уже на другом этапе согласования.',409);
         $title=($kind==='contract'?'Договор №':'Допсоглашение №').$record['number'];
-        $form='manager-packet-review';
+        $form='manager-packet-'.($return?'return':'review').'-'.$kind.'-'.$id;
         $hidden=PremisesActsCard::hidden('_csrf',Http::csrf())
             .PremisesActsCard::hidden('id',$id)
             .PremisesActsCard::hidden('version',$record['version'])

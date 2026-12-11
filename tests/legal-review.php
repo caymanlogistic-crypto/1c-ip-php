@@ -8,7 +8,7 @@ set_exception_handler(static function(Throwable $error): void {
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Rental\{AccountantReviewCard, ContractPacketNext, ContractReviewFiles, Controller, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PacketEdoDelivery, PacketSendCard, PartyDeliveryChannel, PartyLegalReview, Service, SourceCards, WorkflowEvents};
-use Modules\Rental\{AddendumController, ApprovalRegistry, Evidence, ManagerPacketReview};
+use Modules\Rental\{AddendumController, ApprovalRegistry, Evidence, ManagerPacketReview, ManagerPacketReviewCard};
 
 // Run only against a verified, separately restored local worktree copy.
 $db=DB::pdo();
@@ -36,6 +36,13 @@ function denied(callable $fn,string $message,?int $code=null): void {
         return;
     }
     throw new RuntimeException('Expected rejection: '.$message);
+}
+function managerForms(array $record,string $kind,string $card): void {
+    $formId='manager-packet-return-'.$kind.'-'.$record['id'];
+    $nested=ManagerPacketReviewCard::render($kind,$record,true);
+    check(!str_contains($card,'id="'.$formId.'"') && str_contains($nested,'id="'.$formId.'"')
+        && str_contains($nested,'form="'.$formId.'"') && str_contains($nested,'name="reason"'),
+        'The nested return button must belong to its own form while the review form is still open');
 }
 function record(int $id): array { return Service::get(DB::pdo(),'contracts',$id); }
 function approveInput(int $id): array {
@@ -418,6 +425,7 @@ try {
     check(str_contains(ApprovalRegistry::page(),'Проверка менеджером</td>'),'Manager queue must contain the legal package');
     $_GET=['id'=>$rentalId];
     $managerCard=SourceCards::show();
+    managerForms($review,'contract',$managerCard);
     check(str_contains($managerCard,$agreementFiles[0]['filename']) && str_contains($managerCard,$agreementFiles[1]['filename'])
         && str_contains($managerCard,'Период аренды') && str_contains($managerCard,'Тестовое помещение юриста'),
         'The manager sees every legal file and the rental details');
@@ -495,6 +503,7 @@ try {
     actor('manager');
     $_GET=['id'=>$document];
     $dsCard=AddendumController::card();
+    managerForms(Service::get($db,'rental_documents',$document),'document',$dsCard);
     check(str_contains($dsCard,'ДС.pdf') && str_contains($dsCard,'Действуют с') && str_contains($dsCard,'Тестовое помещение юриста'),
         'The same step shows the saved DS and its terms');
     denied(fn()=>command('document.edit',$dsInput),'Редактирование ДС не назначено менеджеру');
