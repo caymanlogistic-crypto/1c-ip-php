@@ -52,7 +52,7 @@ final class WordSecurityTerms
         return in_array(self::FIELD,$source['fields'],true) || self::sourceClause($source)!==null;
     }
 
-    public static function wording(array $source,?array $security): array
+    public static function wording(array $source,?array $security,?string $vat=null): array
     {
         if ($security===null) return ['values'=>[],'phrases'=>[]];
         $sourceClause=self::sourceClause($source);
@@ -65,14 +65,39 @@ final class WordSecurityTerms
                 .' в течение 2 (двух) рабочих дней с момента подписания договора.';
         }
         $replacement=match($sourceClause) {
-            self::OFFICE => $multiple===0 ? '5.1. '.$zero : '5.1. Арендатор вносит Арендодателю обеспечительный платёж '
-                .'в размере '.$amount.' в течение 2 (двух) рабочих дней с момента подписания настоящего Договора.',
+            self::OFFICE => match (true) {
+                $multiple===0 => '5.1. '.$zero,
+                $multiple>1 => self::officeMultipleClause($multiple,$security['amount'],$vat),
+                default => '5.1. Арендатор вносит Арендодателю обеспечительный платёж в размере '.$amount
+                    .' в течение 2 (двух) рабочих дней с момента подписания настоящего Договора.',
+            },
             self::PARKING => $multiple===0 ? '2.2. '.$zero : '2.2. Помимо арендной платы Арендатор одновременно с первым платежом '
                 .'вносит обеспечительный платёж в размере '.$amount.'.',
             self::GENERIC => $multiple===0 ? $zero : $values[self::FIELD].' '.self::GENERIC,
             default => null,
         };
         return ['values'=>$values,'phrases'=>$replacement===null?[]:[$sourceClause=>$replacement]];
+    }
+
+    private static function officeMultipleClause(int $multiple,string $gross,?string $vat): string
+    {
+        $words=(new \NumberFormatter('ru_RU',\NumberFormatter::SPELLOUT))->format($multiple,\NumberFormatter::TYPE_INT64);
+        $month=match (true) {
+            $multiple%100>=11 && $multiple%100<=14 => 'месяцев',
+            $multiple%10===1 => 'месяц',
+            $multiple%10>=2 && $multiple%10<=4 => 'месяца',
+            default => 'месяцев',
+        };
+        $reference=match ($vat) {
+            '5','7' => ' (п. 8 ст. 164 НК)',
+            '20','22' => ' (п. 3 ст. 164 НК)',
+            default => '',
+        };
+        $total='всего с НДС — '.Documents::amountText($gross).' руб.';
+        $tax=$vat===null ? $total : 'кроме того НДС по ставке '.$vat.'%'.$reference.', '.$total;
+        return '5.1. Арендатор выплачивает Арендодателю Обеспечительный платеж в размере постоянной арендной платы за '
+            .($words===false?(string)$multiple:$words).' '.$month.' аренды ('.$tax
+            .') в течение 2 (двух) рабочих дней с момента подписания настоящего договора (далее – Обеспечительный платеж).';
     }
 
     public static function draftWording(array $source): array

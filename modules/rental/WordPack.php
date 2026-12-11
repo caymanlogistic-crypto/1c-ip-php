@@ -83,7 +83,7 @@ final class WordPack
         if (!$needsSecurity && !$auxiliary && in_array(WordSecurityTerms::FIELD,$source['fields'],true)) {
             throw new RuntimeException('Сначала согласуйте кратность обеспечения в карточке договора.',409);
         }
-        $securityWording=$draft?WordSecurityTerms::draftWording($source):WordSecurityTerms::wording($source,$security);
+        $securityWording=$draft?WordSecurityTerms::draftWording($source):WordSecurityTerms::wording($source,$security,$data['values']['vat']);
         $fields=array_values(array_diff($source['fields'],array_keys($source['template_values']??[])));
         if (in_array('party_intro',$fields,true) && !in_array($data['partyType'],['company','entrepreneur'],true)) {
             throw new RuntimeException('Проверьте тип контрагента в карточке клиента перед формированием Word.',422);
