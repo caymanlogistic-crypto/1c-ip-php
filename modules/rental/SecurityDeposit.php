@@ -156,7 +156,8 @@ final class SecurityDeposit
         $id=(int)($input['id'] ?? 0);
         self::access($id,$action);
         $basis=self::basis($db,$id);
-        $target=$action===self::BASIS?(int)($input['target'] ?? 0):($action===self::TRANSFER?(int)($basis['target'] ?? 0):0);
+        $selection=$action===self::BASIS?explode(':',DirectoryDetails::text($input,'target',130)):[];
+        $target=$action===self::BASIS?(int)($selection[0] ?? 0):($action===self::TRANSFER?(int)($basis['target'] ?? 0):0);
         if ($action===self::TRANSFER && isset($input['target']) && (int)$input['target']!==$target)
             throw new RuntimeException('Перенос доступен только на договор, подтверждённый в подписанном D20.',409);
         if ($target===$id) throw new RuntimeException('Укажите другой связанный договор.',422);
@@ -181,19 +182,36 @@ final class SecurityDeposit
             if ($mode!=='transfer' && $target)
                 throw new RuntimeException('Новый договор указывается только при переносе обеспечения.',422);
             $document=SecurityDepositEvidence::agreement($db,$contract);
-            $reference=$target?['source_number'=>DirectoryDetails::text($input,'source_number',100),
-                'target_number'=>DirectoryDetails::text($input,'target_number',100)]:[];
-            if ($target) SecurityDepositEvidence::successor($db,$contract,$contracts[$target],$reference);
             $amount=$mode==='full'?null:Service::money($input['amount'] ?? '');
             if ($target && bccomp($amount,'0',2)<=0) throw new RuntimeException('Укажите сумму из подписанного D20.',422);
+            $rent=self::rentPortion($input,$target?$contracts[$target]:null,$amount);
+            $reference=$target?self::transferReference($input,$selection,$rent!==null):[];
+            if ($target) SecurityDepositEvidence::successor($db,$contract,$contracts[$target],$reference);
             $value=compact('mode','target','amount','document','reference')+$by;
             $details=compact('mode','target','amount','document','reference','reason');
+            if ($rent!==null) {
+                $available=self::read($db,$contract);
+                if (!$available['question'] && bccomp($amount,$available['free'],2)>0)
+                    throw new RuntimeException('Общая сумма зачёта превышает подтверждённый остаток обеспечения.',409);
+                $destination=self::read($db,$contracts[$target]);
+                if ($destination['due']!==null && bccomp(bcsub($amount,$rent['amount'],2),$destination['due'],2)>0)
+                    throw new RuntimeException('Часть зачёта в новое обеспечение превышает сумму к доплате.',409);
+                $value['rent']=$rent;
+                $details['rent']=$rent;
+            }
             if (self::same(array_intersect_key($basis,$details),$details)) return self::already($id);
+            $sameAgreement=($basis['document']['sha256'] ?? null)===$document['sha256'];
+            if ($sameAgreement && isset($basis['rent']) && $rent===null)
+                throw new RuntimeException('По этому соглашению уже сохранён раздельный расчёт. Сверьте обе части зачёта.',409);
+            if ($target && FinalSettlement::fact($db,self::LEDGER,'transfer:'.$id.':'.$document['sha256']))
+                throw new RuntimeException('Зачёт по этому соглашению уже учтён. Сохранённое основание защищено от изменения.',409);
             self::save($db,self::BASIS_NS,(string)$id,$value);
-            return self::record($db,$id,$action,$basis,$value);
+            return self::record($db,$id,$action,$basis,$value,$rent===null?null:'Расчёт раздельного зачёта сохранён.');
         }
         if (!$basis || !self::same(SecurityDepositEvidence::agreement($db,$contract),$basis['document']))
             throw new RuntimeException('Наиль должен подтвердить текущее подписанное основание по обеспечению.',409);
+        if ($action===self::TRANSFER && isset($basis['rent']))
+            throw new RuntimeException('Для этого D20 сохранён раздельный расчёт. Зачёт пока не проведён.',409);
         $invoiceIds=[];
         foreach ($contracts as $record) {
             if ($invoice=self::obligation($db,(int)$record['id'])) $invoiceIds[]=(int)$invoice['id'];
@@ -265,11 +283,43 @@ final class SecurityDeposit
         return self::record($db,$id,$action,null,$event);
     }
 
-    private static function record(PDO $db,int $id,string $action,?array $before,array $value): array
+    private static function record(PDO $db,int $id,string $action,?array $before,array $value,?string $message=null): array
     {
         $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
         Audit::record($action,'contract',$id,$before,$value);
-        return ['id'=>$id,'message'=>'Операция по обеспечению учтена.'];
+        return ['id'=>$id,'message'=>$message ?? 'Операция по обеспечению учтена.'];
+    }
+
+    private static function transferReference(array $input,array $selection,bool $split): array
+    {
+        $reference=['source_number'=>DirectoryDetails::text($input,'source_number',100),
+            'target_number'=>DirectoryDetails::text($input,'target_number',100)];
+        if (!$split) return $reference;
+        if (count($selection)!==3 || !preg_match('/^[a-f0-9]{32}$/D',$selection[1])
+            || !preg_match('/^[a-f0-9]{64}$/D',$selection[2])
+            || ($input['target_verified'] ?? '')!=='1') {
+            throw new RuntimeException('Сверьте юридический номер в подписанном экземпляре выбранного нового договора и подтвердите сверку.',422);
+        }
+        $number=DirectoryDetails::text($input,'target_signed_number',100);
+        if ($number==='' || $number!==$reference['target_number'])
+            throw new RuntimeException('Номер в подписанном новом договоре должен совпадать с номером в D20.',422);
+        return $reference+['signed_target'=>['id'=>$selection[1],'sha256'=>$selection[2],'number'=>$number]];
+    }
+
+    private static function rentPortion(array $input,?array $target,?string $total): ?array
+    {
+        $value=DirectoryDetails::text($input,'rent_amount',30);
+        $period=DirectoryDetails::text($input,'rent_period',16);
+        if ($value==='' && $period==='') return null;
+        if (!$target || InvoicePeriods::month($period)==='')
+            throw new RuntimeException('Для раздельного зачёта укажите новый договор и месяц аренды в формате ГГГГ-ММ.',422);
+        $amount=Service::money(str_replace(',','.',$value));
+        if ($total===null || bccomp($amount,'0',2)<=0 || bccomp($amount,$total,2)>=0)
+            throw new RuntimeException('Сумма в аренду должна быть положительной и меньше общей суммы зачёта.',422);
+        [$from,$until]=InvoicePeriods::bounds($period);
+        if ($target['start_date']>$until || ($target['end_date']!==null && $target['end_date']<$from))
+            throw new RuntimeException('Месяц зачёта должен входить в срок нового договора.',422);
+        return compact('amount','period');
     }
 
     private static function already(int $id): array

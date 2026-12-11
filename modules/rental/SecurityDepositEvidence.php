@@ -117,13 +117,21 @@ final class SecurityDepositEvidence
 
     public static function successor(PDO $db,array $old,array $new,array $reference): void
     {
-        if ($reference['source_number']!==$old['number'] || $reference['target_number']!==$new['number']
-            || $old['party_id']!==$new['party_id'] || !$old['start_date'] || !$new['start_date']
+        if ($reference['source_number']!==$old['number'] || $old['party_id']!==$new['party_id']
+            || !$old['start_date'] || !$new['start_date']
             || $new['start_date']<=$old['start_date']
             || !$old['signed'] || !$new['signed'] || !in_array($new['status'],['sent','active'],true)
             || $new['id']===$old['id'])
             throw new RuntimeException('Сверьте оба номера и контрагента с подписанным D20 и выберите подписанный новый договор.',409);
-        Evidence::latest($db,'contract',(int)$new['id'],'signed-contract');
+        $file = Evidence::latest($db,'contract',(int)$new['id'],'signed-contract');
+        if (isset($reference['signed_target'])) {
+            $signed = $reference['signed_target'];
+            if ($signed['number']!==$reference['target_number'] || $signed['id']!==$file['id']
+                || !hash_equals($file['sha256'],$signed['sha256']))
+                throw new RuntimeException('Сверьте юридический номер с актуальным подписанным экземпляром выбранного договора.',409);
+        } elseif ($reference['target_number']!==$new['number']) {
+            throw new RuntimeException('Сверьте юридический номер с актуальным подписанным экземпляром выбранного договора.',409);
+        }
     }
 
     public static function outgoing(PDO $db,array $contract,string $document): array
