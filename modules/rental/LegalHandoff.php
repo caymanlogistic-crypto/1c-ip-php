@@ -65,11 +65,13 @@ final class LegalHandoff
         return is_string($saved) && hash_equals($saved,self::partyBasis($db,$contract,!str_starts_with($saved,self::PARTY_PROOF)));
     }
 
-    private static function continues(array $contract,array $draft): bool
+    private static function continues(PDO $db,array $contract,array $draft): bool
     {
-        return ($draft['version']??null)===(int)$contract['version']
-            || (($contract['status']==='returned' && $contract['return_to']==='lawyer')
-                && ($draft['version']??null)===(int)$contract['version']-2);
+        $draftVersion=$draft['version']??null;
+        $version=(int)$contract['version'];
+        return $draftVersion===$version || ($contract['status']==='returned' && $contract['return_to']==='lawyer'
+            && ($draftVersion===$version-2 || ($draftVersion===$version-3
+                && ManagerPacketReview::confirmedContractRevision($db,(int)$contract['id'],$draftVersion))));
     }
 
     private static function draft(PDO $db,array $contract): array
@@ -80,7 +82,7 @@ final class LegalHandoff
     public static function checks(PDO $db,array $contract): array
     {
         $draft=self::draft($db,$contract);
-        $allowed=self::continues($contract,$draft);
+        $allowed=self::continues($db,$contract,$draft);
         return [
             'party'=>$allowed && self::matchesParty($db,$contract,$draft),
             'terms'=>$allowed && ($draft['terms']??null)===self::termsBasis($db,$contract),
@@ -90,7 +92,7 @@ final class LegalHandoff
     public static function assertCounterparty(PDO $db,array $contract,bool $requireApproval=false): void
     {
         $draft=self::draft($db,$contract);
-        $eligible=self::continues($contract,$draft) || !empty($draft['sealed']);
+        $eligible=self::continues($db,$contract,$draft) || !empty($draft['sealed']);
         if (!str_starts_with((string)($draft['party']??''),self::PARTY_PROOF)) {
             if ($requireApproval && $eligible && self::matchesParty($db,$contract,$draft)) {
                 PartyLegalReview::assertCurrent($db,(int)$contract['party_id'],allowNewOnlyBlock:true);
@@ -140,7 +142,7 @@ final class LegalHandoff
         $current=(int)$contract['version'];
         if (($draft['version']??null)!==$current) {
             $draft=['version'=>$current,'files'=>[]]+array_intersect_key(
-                self::continues($contract,$draft)?$draft:[],['party'=>true,'terms'=>true]);
+                self::continues($db,$contract,$draft)?$draft:[],['party'=>true,'terms'=>true]);
         }
         if ($action===self::PARTY) {
             $basis=self::partyBasis($db,$contract);
@@ -263,6 +265,18 @@ final class LegalHandoff
         $valid=self::verifyFiles($db,$id,$bundle['files']);
         if (($valid[0]['id']??null)!==$primary['id']) throw new RuntimeException('Комплект юриста изменился.',409);
         return $bundle['files'];
+    }
+
+    public static function managerReviewFiles(PDO $db,array $contract,array $primary): array
+    {
+        $id=(int)$contract['id'];
+        $bundle=self::fact($db,self::SENT,$id.':'.$primary['version']);
+        if (!$bundle || !self::matchesParty($db,$contract,['party'=>$bundle['party_proof']??null])
+            || ($bundle['terms_proof']??null)!==self::termsBasis($db,$contract)
+            || ($bundle['security_multiple']??null)!==InitialInvoice::legalSecurityMultiple($db,$contract)) {
+            throw new RuntimeException('Реквизиты или условия изменились. Верните договор юристу для повторной проверки.',409);
+        }
+        return self::approvedFiles($db,$id,$primary);
     }
 
     public static function securityMultipleChange(PDO $db,array $contract): ?array

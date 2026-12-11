@@ -220,6 +220,7 @@ final class AddendumController {
         Auth::requirePermission('rental.read');
         $id = (int)($_GET['id'] ?? 0);
         $d = self::record($id);
+        if (ManagerPacketReview::pending($d)) return ManagerPacketReviewCard::render('document',$d);
         $c = Controller::query('SELECT id,status FROM contracts WHERE id=?', [
             (int)$d['contract_id']
         ])[0] ?? throw new RuntimeException('Договор не найден.', 404);
@@ -406,6 +407,10 @@ final class AddendumController {
         $d = self::record($id);
         $action = (string)($_GET['action'] ?? '');
         \App\PagePolicy::requireCommand($action);
+        if (in_array($action,ManagerPacketReview::ACTIONS,true) && str_starts_with($action,'document.')) {
+            if (!ManagerPacketReview::can(Auth::user())) throw new RuntimeException('Действие доступно менеджеру.',403);
+            return ManagerPacketReviewCard::render('document',$d,$action==='document.manager-return');
+        }
         if (in_array($action,AddendumCorrection::ACTIONS,true)) return AddendumCorrectionCard::action($d,$action);
         if (in_array($action,['document.return','document.forward'],true)) return ApprovalDecision::returnForRevision($d,$action);
         if ($action==='document.send' && $d['status']==='approved' && PacketForm::requiresConfirmation('document',$id)) $action='document.packet';
@@ -456,6 +461,7 @@ final class AddendumController {
         . '</span></label>';
         if ($legalReview) {
             $fields.='<input type="hidden" name="approval_file_id" value="'.View::e($reviewFile['id'] ?? '').'">';
+            if ($reviewFile!==null) $fields.=ManagerPacketReviewCard::option();
             $extra=AddendumReviewWord::presentation($d)
                 .($reviewFile?self::reviewFileLink($reviewFile):RentalUI::alert('Редакция для согласования ещё не сохранена',
                     'Выберите исправленный Word или сформируйте его из условий ДС.'))

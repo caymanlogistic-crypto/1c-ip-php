@@ -11,6 +11,7 @@ final class RegistryState
 
     public static function stage(array $contract): string
     {
+        if (ManagerPacketReview::pending($contract)) return ManagerPacketReview::STAGE;
         $raw=json_decode($contract['source_json'],true) ?: [];
         if (!self::managed($contract) && empty($contract['finish_date'])) return $raw['sourceStatus'] ?? '—';
         return match($contract['status']) {
@@ -27,6 +28,7 @@ final class RegistryState
 
     public static function owner(array $record): ?string
     {
+        if (ManagerPacketReview::pending($record)) return 'manager';
         return match($record['status']) {
             'legal'=>'lawyer','accounting','approved'=>'accountant','returned'=>($record['return_to'] ?? null) ?: 'manager',
             'draft','sent'=>'manager',default=>null,
@@ -59,6 +61,7 @@ final class RegistryState
             'sent'=>'Ожидает подписи','signed'=>!empty($record['applied'])?'Условия действуют':'Подписано, ожидает вступления','cancelled'=>'Аннулировано',default=>Controller::status($record['status']),
         }:self::stage($record));
         $severity=self::severity($mine);
+        if (ManagerPacketReview::pending($record)) $stage=ManagerPacketReview::STAGE;
         if ($kind==='document' && $record['status']==='signed' && !$record['applied'] && in_array($role,['manager','director'],true)) $severity='blue';
         $comment=$cancelled?($record['reason'] ?: 'Проект аннулирован. История сохранена.')
             :($source?'Исходные сведения. Назначение этапа согласования не подтверждено.':implode('; ',array_unique(array_column($mine,'text'))));

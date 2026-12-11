@@ -91,6 +91,7 @@ final class Service {
 
     /** Same coarse grant for command execution and its later typed workflow notification. */
     public static function commandGrant(string $action,array $actor): string {
+        if (in_array($action,ManagerPacketReview::ACTIONS,true)) return 'rental.write';
         if ($action===AddendumCorrection::REQUEST) return 'finance.write';
         if ($action===AddendumCorrection::CONFIRM) return 'rental.approve.legal';
         if (in_array($action,LegalHandoff::ACTIONS,true)) return 'rental.approve.legal';
@@ -367,6 +368,7 @@ final class Service {
             if ($old) {
                 if(ContractDraft::deleted($old))throw new RuntimeException('Договор не найден.',404);
                 self::version($old, $in);
+                if (ManagerPacketReview::pending($old)) throw new RuntimeException('Согласованный комплект на проверке менеджера.',409);
                 if (!in_array($old['status'], [
                     'draft',
                     'returned',
@@ -576,7 +578,7 @@ final class Service {
                 if (!in_array($status, [
                     'draft',
                     'returned'
-                ], true) || ($status === 'returned' && $c['return_to'] === 'lawyer'))throw new RuntimeException('Договор не готов к отправке юристу.');
+                ], true) || ($status === 'returned' && $c['return_to'] === 'lawyer') || ManagerPacketReview::pending($c))throw new RuntimeException('Договор не готов к отправке юристу.',409);
                 if (($draft = ContractDraft::input($c)) !== null) {
                     return self::execute($p, $u, 'contract.edit', array_merge($draft, ['id'=>$id,'version'=>$c['version'],'number'=>$c['number'],'command_key'=>$in['command_key'],'intent'=>'submit']), 'contract.submit',$materials);
                 }
@@ -596,6 +598,9 @@ final class Service {
                     'lawyer'
                 ]);
                 if (!LegalReview::assigned($c))throw new RuntimeException('Договор не у юриста.');
+                if (ManagerPacketReview::request($in) && !RegistryState::managed($c)) {
+                    throw new RuntimeException('Для проверки менеджером нужен сохранённый комплект юриста.',409);
+                }
                 if (RegistryState::managed($c)) {
                     $legalFile=LegalHandoff::seal($p,$u,$c,$in);
                 } else {
@@ -616,7 +621,15 @@ final class Service {
                     $u['id']
                 ]);
                 $legalDecision=['version'=>(int)$c['version'],'file_id'=>$fileId,'file_sha256'=>$legalFile['sha256'],'baseline_hash'=>$signature];
-                $next = 'accounting';
+                $next = ManagerPacketReview::request($in)?'returned':'accounting';
+                $return = $next==='returned'?ManagerPacketReview::TARGET:null;
+                break;
+                case 'contract.manager-review':
+                case 'contract.manager-return':
+                Access::contract($id,2);
+                $reason=ManagerPacketReview::verify($p,$u,'contract',$c,$action,$in);
+                $next=$reason===null?'accounting':'returned';
+                $return=$reason===null?null:'lawyer';
                 break;
                 case 'contract.return':self::roles($status === 'accounting'?[
                     'accountant'
@@ -790,12 +803,16 @@ final class Service {
             ]);
             if ($action==='contract.submit') ContractReviewFiles::save($p,$id,$materials);
             if ($next==='active' && $status!=='active')CustomerBookings::cancelOthers($p,$id);
+            $transitionLabel=match(true) {
+                $return===ManagerPacketReview::TARGET=>'Передан менеджеру на проверку',
+                $action==='contract.manager-review'=>'Менеджер проверил условия и передал комплект бухгалтеру',
+                $action==='contract.manager-return'=>'Менеджер вернул комплект юристу',
+                default=>$status.' → '.$next,
+            };
             self::event($p, $u, $action, 'Договор №'
             . $c['number']
             . ': '
-            . $status
-            . ' → '
-            . $next
+            . $transitionLabel
             . ($reason?' · '
             . $reason:''), $id);
             Audit::record($action, 'contract', $id, $c, [

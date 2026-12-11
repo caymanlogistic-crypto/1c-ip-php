@@ -435,7 +435,7 @@ final class ExtraService {
             'closed',
             'cancelled'
         ], true))throw new RuntimeException('Работа по договору завершена.');
-        if ($d && $d['base_hash'] !== Evidence::documentBase($p, (int)$c['id']))throw new RuntimeException('Исходные условия договора изменились. Создайте ДС по актуальным условиям.');
+        if ($d && $action!=='document.manager-return' && $d['base_hash'] !== Evidence::documentBase($p, (int)$c['id']))throw new RuntimeException('Исходные условия договора изменились. Создайте ДС по актуальным условиям.');
         if (in_array($action, [
             'document.create',
             'document.edit',
@@ -613,7 +613,15 @@ final class ExtraService {
                 $file['id'],
                 $u['id']
             ]);
-            $next = 'accounting';
+            $next = ManagerPacketReview::request($in)?'returned':'accounting';
+            $return = $next==='returned'?ManagerPacketReview::TARGET:null;
+            break;
+            case 'document.manager-review':
+            case 'document.manager-return':
+            Access::document($id,2);
+            $reason=ManagerPacketReview::verify($p,$u,'document',$d,$action,$in);
+            $next=$reason===null?'accounting':'returned';
+            $return=$reason===null?null:'lawyer';
             break;
             case 'document.return':Service::roles($status === 'accounting'?[
                 'accountant'
@@ -724,10 +732,16 @@ final class ExtraService {
             $reason,
             $id
         ]);
+        $transitionLabel=match(true) {
+            $return===ManagerPacketReview::TARGET=>'Передано менеджеру на проверку',
+            $action==='document.manager-review'=>'Менеджер проверил условия и передал комплект бухгалтеру',
+            $action==='document.manager-return'=>'Менеджер вернул комплект юристу',
+            default=>Controller::status($next),
+        };
         Service::event($p, $u, $action, 'ДС №'
         . $d['number']
         . ': '
-        . Controller::status($next), (int)$c['id']);
+        . $transitionLabel.($reason?' · '.$reason:''), (int)$c['id']);
         return [
             'id' => $id,
             'message' => 'Допсоглашение сохранено.'

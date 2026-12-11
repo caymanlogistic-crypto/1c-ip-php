@@ -30,6 +30,7 @@ final class SourceCards {
         $id = (int)($_GET['id'] ?? 0);
         $c = self::contract($id);
         $role = Auth::user()['role'];
+        if (ManagerPacketReview::pending($c)) return ManagerPacketReviewCard::render('contract',$c);
         if ($role==='lawyer' && Auth::can('rental.approve.legal') && LegalReview::assigned($c)
             && RegistryState::managed($c) && \App\PagePolicy::level('rental.approvals',Auth::user())>=2) {
             return LegalHandoffCard::render($c);
@@ -273,6 +274,10 @@ final class SourceCards {
         $c = self::contract($id);
         $action = (string)($_GET['action'] ?? '');
         \App\PagePolicy::requireCommand($action);
+        if (in_array($action,ManagerPacketReview::ACTIONS,true) && str_starts_with($action,'contract.')) {
+            if (!ManagerPacketReview::can(Auth::user())) throw new RuntimeException('Действие доступно менеджеру.',403);
+            return ManagerPacketReviewCard::render('contract',$c,$action==='contract.manager-return');
+        }
         if ($action==='contract.legal' && Auth::user()['role']==='lawyer' && RegistryState::managed($c)) {
             if (!LegalReview::assigned($c)) throw new RuntimeException('Договор не у юриста.',409);
             return LegalHandoffCard::render($c);
@@ -334,7 +339,7 @@ final class SourceCards {
             Service::roles(['manager']);
             Auth::requirePermission('rental.write');
             Access::contract($id,2);
-            if (!in_array($c['status'],['draft','returned'],true) || $c['return_to']==='lawyer')
+            if (!in_array($c['status'],['draft','returned'],true) || $c['return_to']==='lawyer' || ManagerPacketReview::pending($c))
                 throw new RuntimeException('Договор не готов к отправке юристу.',409);
             $fields.=ContractReviewFiles::fields($c);
         }

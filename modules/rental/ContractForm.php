@@ -17,7 +17,7 @@ final class ContractForm {
         if ($c && (!empty(json_decode($c['source_json'], true)['imported']) || !in_array($c['status'], [
             'draft',
             'returned'
-        ], true) || $c['return_to'] === 'lawyer'))throw new RuntimeException('Проект не доступен для редактирования.', 403);
+        ], true) || $c['return_to'] === 'lawyer' || ManagerPacketReview::pending($c)))throw new RuntimeException('Проект не доступен для редактирования.', 403);
         $returned = ($c['status'] ?? null) === 'returned';
         $draft = ContractDraft::input($c);
         if ($draft !== null) foreach (['party_id','document_date','start_date','end_date'] as $field) $c[$field]=$draft[$field] ?? '';
