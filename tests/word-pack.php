@@ -700,12 +700,16 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
     }
 }
 
-function assertPersonParkingRenewal(PDO $db,string $out): void
+function assertPersonParkingRenewal(PDO $db,string $out,array &$createdFiles): void
 {
     $contractId=fixture('Машиноместо',rates:['24000.00'],partyType:'person',documentDate:'2026-02-11');
     $db->prepare("UPDATE contracts SET status='active',signed=1,end_date='2027-01-10' WHERE id=?")->execute([$contractId]);
     $db->prepare("UPDATE contract_terms SET end_date='2027-01-10' WHERE contract_id=?")->execute([$contractId]);
     $contract=Service::get($db,'contracts',$contractId);
+    $bank=$db->prepare('INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
+        VALUES(?,?,?,?,?,?,\'{}\')');
+    $bank->execute([$contract['party_id'],'Учебный банк арендатора','40817810000000000001','044525555','30101810000000000005',1]);
+    $bank->execute([$contract['party_id'],'Прежний банк арендатора','40817810000000000002','044525556','30101810000000000006',0]);
     $query=$db->prepare('SELECT object_id FROM contract_objects WHERE contract_id=?');
     $query->execute([$contractId]);
     $object=(int)$query->fetchColumn();
@@ -730,8 +734,20 @@ function assertPersonParkingRenewal(PDO $db,string $out): void
         && !str_contains($text,'на основании Устава') && !str_contains($text,'м.п.')
         && !str_contains($text,'доплату обеспечительного платежа') && !str_contains($text,'{{'),
         'The private tenant signs in their own name and the form leaves rent and security intact');
+    $requisites=['Паспорт: Учебные паспортные сведения','Р/с: 40817810000000000001','Банк: Учебный банк арендатора',
+        'К/с: 30101810000000000005','БИК: 044525555'];
+    foreach ($requisites as $line) ok(str_contains($text,$line),'The project uses the tenant requisites from the directory');
+    ok(!str_contains($text,'Прежний банк арендатора'),'The inactive bank account is omitted');
     ok(Service::get($db,'rental_documents',$id)===$draft
         && Service::get($db,'contracts',$contractId)===$contract,'Downloading Word leaves both records intact');
+
+    command('document.submit',['id'=>$id,'version'=>$draft['version']]);
+    actor('lawyer');
+    $review=Service::get($db,'rental_documents',$id);
+    $generated=Documents::produce($db,'document',$id,(int)$review['version']);
+    $createdFiles[]=$generated['path'];
+    $reviewText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($generated['path']),'text'));
+    foreach ($requisites as $line) ok(str_contains($reviewText,$line),'The saved review edition uses the same requisites');
 }
 
 $created=[];$db->beginTransaction();
@@ -752,7 +768,7 @@ try{
     if (!is_dir($out)) mkdir($out,0700,true);
 
     assertParkingIndexationWord($db,$created);
-    assertPersonParkingRenewal($db,$out);
+    assertPersonParkingRenewal($db,$out,$created);
     assertNailForms($db,$created,$out);
 
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
