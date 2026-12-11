@@ -11,7 +11,9 @@ final class Indicators {
         $raw=json_decode($document['source_json'] ?? '{}',true) ?: [];
         $title=$raw['type'] ?? ($document['kind']==='termination'?'Соглашение о досрочном расторжении':'Допсоглашение о пролонгации');
         $target=RegistryState::owner($document);
-        $severity=$document['status']==='returned' || $sendError?'red':($document['status']==='legal' && $resubmitted?'blue':'yellow');
+        $pending=ManagerPacketReview::pending($document);
+        $severity=($document['status']==='returned' && !$pending) || $sendError?'red':($document['status']==='legal' && $resubmitted?'blue':'yellow');
+        if ($pending) $title='Проверить условия аренды и редакцию юриста';
         $tasks=[['role'=>$target,'severity'=>$severity,'text'=>$title.(!empty($document['reason'])?': '.$document['reason']:'')]];
         $observers=['manager','director'];
         if (in_array($document['status'],['accounting','approved','returned'],true)) $observers=array_merge($observers,['lawyer','accountant']);
@@ -124,8 +126,10 @@ final class Indicators {
             ], true)) {
                 $target = RegistryState::owner($c);
                 $sla=$legalInfo('contract',$c);
-                $severity=$status==='returned'?'red':($sla['severity']??'yellow');
-                $message=$status==='returned'?'Исправить замечания: '.$c['reason']:($status==='sent'?'Получить подписи или оплату':'Согласовать и подготовить пакет');
+                $pending=ManagerPacketReview::pending($c);
+                $severity=$status==='returned' && !$pending?'red':($sla['severity']??'yellow');
+                $message=$pending?'Проверить условия аренды и редакцию юриста'
+                    :($status==='returned'?'Исправить замечания: '.$c['reason']:($status==='sent'?'Получить подписи или оплату':'Согласовать и подготовить пакет'));
                 if(($sla['state']??null)==='UNKNOWN')$message.=' · Срок проверки не подтверждён';
                 if(($sla['working_seconds']??0)>=21600)$message.=' · Истекли 6 рабочих часов юридической проверки';
                 $add('contract',$id,$target,$severity,'approvals',$message,$id,['version'=>(int)$c['version'],'legal_sla'=>$sla]);

@@ -1125,7 +1125,8 @@ final class Controller {
         }
         if ($action === 'contract.delete') return '/rental/contracts';
         if (in_array($action, ['contract.submit','contract.return','contract.forward','contract.legal',LegalHandoff::BLOCK,
-            'document.return','document.forward'],true)) return '/rental/approvals';
+            'document.return','document.forward',...ManagerPacketReview::ACTIONS],true)
+            || ($action==='document.legal' && ManagerPacketReview::request($input))) return '/rental/approvals';
         if (str_starts_with($action, 'reservation.')) return '/rental/contracts?flag=booking';
         if (str_starts_with($action,'party.')) return '/rental/parties';
         if (str_starts_with($action,'organization.')) return '/rental/organization';

@@ -2,12 +2,13 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 set_exception_handler(static function(Throwable $error): void {
-    fwrite(STDERR,'FAIL: '.$error->getMessage().PHP_EOL);
+    fwrite(STDERR,'FAIL: '.$error->getMessage().PHP_EOL.$error->getTraceAsString().PHP_EOL);
     exit(1);
 });
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Rental\{AccountantReviewCard, ContractPacketNext, ContractReviewFiles, Controller, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PacketEdoDelivery, PacketSendCard, PartyDeliveryChannel, PartyLegalReview, Service, SourceCards, WorkflowEvents};
+use Modules\Rental\{AddendumController, ApprovalRegistry, Evidence, ManagerPacketReview, ManagerPacketReviewCard};
 
 // Run only against a verified, separately restored local worktree copy.
 $db=DB::pdo();
@@ -35,6 +36,13 @@ function denied(callable $fn,string $message,?int $code=null): void {
         return;
     }
     throw new RuntimeException('Expected rejection: '.$message);
+}
+function managerForms(array $record,string $kind,string $card): void {
+    $formId='manager-packet-return-'.$kind.'-'.$record['id'];
+    $nested=ManagerPacketReviewCard::render($kind,$record,true);
+    check(!str_contains($card,'id="'.$formId.'"') && str_contains($nested,'id="'.$formId.'"')
+        && str_contains($nested,'form="'.$formId.'"') && str_contains($nested,'name="reason"'),
+        'The nested return button must belong to its own form while the review form is still open');
 }
 function record(int $id): array { return Service::get(DB::pdo(),'contracts',$id); }
 function approveInput(int $id): array {
@@ -391,7 +399,134 @@ try {
     $r=command('contract.legal',approveInput($parkingId));
     check($r['status']==='accounting' && LegalHandoff::history($db,$parkingId)[0]['security_multiple']===0,
         'An explicit zero enables legal handoff for two parking spaces');
-    echo "PASS: legal handoff, separate multiplier, stale terms, permissions, idempotency, documents, multiple parking spaces\n";
+
+    $rentalId=fixture('7701234567');
+    $rental=record($rentalId);
+    actor('lawyer');
+    $reviewInput=['id'=>$rentalId,'version'=>$rental['version']];
+    command(LegalHandoff::PARTY,$reviewInput+['party_basis'=>LegalHandoff::partyBasis($db,$rental)]);
+    command(LegalHandoff::SECURITY_MULTIPLE,$reviewInput+['multiple'=>'1']);
+    command(LegalHandoff::TERMS,$reviewInput);
+    stageFiles($db,$rental,2,$files);
+    $agreementFiles=LegalHandoff::files($db,$rental);
+    $legalInput=approveInput($rentalId)+['review_by_manager'=>'1','command_key'=>bin2hex(random_bytes(16))];
+    $handoff=Service::command('contract.legal',$legalInput);
+    check($handoff===Service::command('contract.legal',$legalInput),'Exact legal replay changed the receipt');
+    $review=record($rentalId);
+    check(ManagerPacketReview::pending($review) && WorkflowEvents::latest($db,'contract',$rentalId)['event_kind']==='submit',
+        'The manager step must remain internal until it reaches accounting');
+    actor('accountant');
+    $_GET=['flag'=>'mine','q'=>$rental['number']];
+    check(!str_contains(ApprovalRegistry::page(),'Проверка менеджером</td>'),'The accountant cannot act while it is with the manager');
+    $managerInput=['id'=>$rentalId,'version'=>$review['version'],'review_confirmed'=>'1','approval_file_id'=>$agreementFiles[0]['id']];
+    denied(fn()=>command('contract.manager-review',$managerInput),'Недостаточно прав',403);
+    actor('manager');
+    $_GET=['flag'=>'mine','q'=>$rental['number']];
+    check(str_contains(ApprovalRegistry::page(),'Проверка менеджером</td>'),'Manager queue must contain the legal package');
+    $_GET=['id'=>$rentalId];
+    $managerCard=SourceCards::show();
+    managerForms($review,'contract',$managerCard);
+    check(str_contains($managerCard,$agreementFiles[0]['filename']) && str_contains($managerCard,$agreementFiles[1]['filename'])
+        && str_contains($managerCard,'Период аренды') && str_contains($managerCard,'Тестовое помещение юриста'),
+        'The manager sees every legal file and the rental details');
+    denied(fn()=>command('contract.edit',$managerInput+['number'=>$rental['number']]),'комплект на проверке менеджера',409);
+    denied(fn()=>command('contract.submit',$managerInput),'не готов к отправке юристу',409);
+    denied(fn()=>command('contract.manager-review',array_replace($managerInput,['approval_file_id'=>$agreementFiles[1]['id']])),
+        'актуальной редакции',409);
+    command('contract.manager-return',$managerInput+['reason'=>'Проверьте формулировку аренды']);
+    actor('lawyer');
+    $returned=record($rentalId);
+    check(LegalReview::assigned($returned) && LegalHandoff::ready($db,$returned)
+        && str_contains(SourceCards::show(),'Проверьте формулировку аренды'),'Manager return belongs to the lawyer with a reason');
+    stageFiles($db,$returned,1,$files);
+    $replacement=LegalHandoff::files($db,$returned)[0];
+    $db->prepare('UPDATE rental_files SET filename=? WHERE id=?')->execute([$agreementFiles[0]['filename'],$replacement['id']]);
+    $draftQuery=$db->prepare("SELECT fact_json FROM rental_facts WHERE namespace='legal_handoff_draft' AND source_key=?");
+    $draftQuery->execute([$rentalId]);
+    $draft=Importer::decodeExact($draftQuery->fetchColumn());
+    $draft['files'][0]['filename']=$agreementFiles[0]['filename'];
+    $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='legal_handoff_draft' AND source_key=?")
+        ->execute([Importer::json($draft),$rentalId]);
+    command('contract.legal',approveInput($rentalId)+['review_by_manager'=>'1']);
+    actor('manager');
+    denied(fn()=>command('contract.manager-review',$managerInput),'Запись изменена другим сотрудником',409);
+    $managerInput['version']=record($rentalId)['version'];
+    denied(fn()=>command('contract.manager-review',$managerInput),'актуальной редакции',409);
+    $managerInput['approval_file_id']=$replacement['id'];
+    $managerInput['command_key']=bin2hex(random_bytes(16));
+    $checked=Service::command('contract.manager-review',$managerInput);
+    check($checked===Service::command('contract.manager-review',$managerInput),'Manager replay changed the receipt');
+    check(WorkflowEvents::latest($db,'contract',$rentalId)['event_kind']==='submit',
+        'Internal manager review does not emit a second lawyer approval event');
+    actor('accountant');
+    $_GET=['flag'=>'mine','q'=>$rental['number']];
+    check(str_contains(ApprovalRegistry::page(),'На проверке у бухгалтера</td>'),'Accounting receives the checked package');
+    $accounting=record($rentalId);
+    $packet=NativePacket::preview($db,'contract',$rentalId,Auth::user());
+    check(str_contains(Importer::json($packet),$replacement['id']) && $accounting['status']==='accounting',
+        'The accountant sees the exact unchanged legal file');
+    command('contract.return',['id'=>$rentalId,'version'=>$accounting['version'],'reason'=>'Сверить текст после проверки']);
+    actor('lawyer');
+    $accountantReturn=record($rentalId);
+    check(LegalHandoff::ready($db,$accountantReturn) && !LegalHandoff::files($db,$accountantReturn),
+        'The accounting return preserves legal checks and requires current-version files after manager review');
+    stageFiles($db,$accountantReturn,1,$files);
+    check(command('contract.legal',approveInput($rentalId))['status']==='accounting','The prior direct path still works');
+
+    $db->prepare("UPDATE contracts SET status='active' WHERE id=?")->execute([$rentalId]);
+    $document=(int)$db->query('SELECT COALESCE(MAX(id),900000)+1 FROM rental_documents')->fetchColumn();
+    $db->prepare("INSERT INTO rental_documents(id,contract_id,number,kind,status,document_date,effective_date,start_date,end_date,amount,base_hash,source_json)
+        VALUES(?,?,'ДС-МП','renewal','legal','2026-12-01','2026-12-01','2026-12-01','2027-11-30',10000,?,'{}')")
+        ->execute([$document,$rentalId,Evidence::documentBase($db,$rentalId)]);
+    $db->prepare('INSERT INTO document_terms(document_id,object_id,start_date,end_date,amount)
+        SELECT ?,object_id,start_date,end_date,amount FROM contract_terms WHERE contract_id=?')
+        ->execute([$document,$rentalId]);
+    $documentFile=static function(int $version) use($db,$document,&$files): array {
+        $id=bin2hex(random_bytes(16));
+        $name=$id.'.pdf';
+        $path=Documents::directory().'/'.$name;
+        $files[]=$path;
+        file_put_contents($path,Documents::renderPdf('<p>Учебная редакция ДС '.$version.'</p>'));
+        $hash=hash_file('sha256',$path);
+        $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
+            VALUES(?,'document',?,?,'lawyer-file','ДС.pdf',?,?,'application/pdf')")
+            ->execute([$id,$document,$version,$name,$hash]);
+        FileOrder::assign($db,$id);
+        return ['id'=>$id,'hash'=>$hash];
+    };
+    $dsFile=$documentFile(1);
+    $legalDs=['id'=>$document,'version'=>1,'approval_file_id'=>$dsFile['id'],'review_by_manager'=>'1'];
+    command('document.legal',$legalDs);
+    $dsInput=['id'=>$document,'version'=>2,'approval_file_id'=>$dsFile['id'],'review_confirmed'=>'1'];
+    actor('accountant');
+    denied(fn()=>command('document.manager-review',$dsInput),'Недостаточно прав',403);
+    actor('manager');
+    $_GET=['id'=>$document];
+    $dsCard=AddendumController::card();
+    managerForms(Service::get($db,'rental_documents',$document),'document',$dsCard);
+    check(str_contains($dsCard,'ДС.pdf') && str_contains($dsCard,'Действуют с') && str_contains($dsCard,'Тестовое помещение юриста'),
+        'The same step shows the saved DS and its terms');
+    denied(fn()=>command('document.edit',$dsInput),'Редактирование ДС не назначено менеджеру');
+    denied(fn()=>command('document.submit',$dsInput),'ДС не готово');
+    command('document.manager-return',$dsInput+['reason'=>'Сверить дату ДС']);
+    actor('lawyer');
+    $dsReplacement=$documentFile(3);
+    command('document.legal',array_replace($legalDs,['version'=>3,'approval_file_id'=>$dsReplacement['id'],'review_by_manager'=>'']));
+    check(Service::get($db,'rental_documents',$document)['status']==='accounting','Direct DS route survives manager return');
+    actor('accountant');
+    command('document.return',['id'=>$document,'version'=>4,'reason'=>'Сверить отредактированную дату']);
+    actor('lawyer');
+    $dsReplacement=$documentFile(5);
+    command('document.legal',array_replace($legalDs,['version'=>5,'approval_file_id'=>$dsReplacement['id']]));
+    actor('manager');
+    denied(fn()=>command('document.manager-review',$dsInput),'Запись изменена другим сотрудником',409);
+    $reviewedDs=array_replace($dsInput,['version'=>6,'approval_file_id'=>$dsReplacement['id'],'command_key'=>bin2hex(random_bytes(16))]);
+    $checkedDs=Service::command('document.manager-review',$reviewedDs);
+    check($checkedDs===Service::command('document.manager-review',$reviewedDs),'DS replay changed the receipt');
+    check(Service::get($db,'rental_documents',$document)['status']==='accounting'
+        && Evidence::addendumApprovalFile($db,$document)['sha256']===$dsReplacement['hash'],
+        'The accountant receives the saved DS unchanged');
+    echo "PASS: legal handoff, manager review for contracts and addenda, separate multiplier, stale terms, permissions, idempotency and files\n";
 } finally {
     $db->rollBack();
     foreach ($files as $path) if (is_file($path)) unlink($path);

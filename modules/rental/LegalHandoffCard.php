@@ -20,7 +20,7 @@ final class LegalHandoffCard
         $multiple=InitialInvoice::legalSecurityMultiple($db,$contract);
         $body=RentalUI::notice().ContractDraft::managerNoteSection($contract);
         if ($contract['status']==='returned') {
-            $body.=RentalUI::alert('Бухгалтерия: отказ в согласовании',(string)$contract['reason'],'warning');
+            $body.=RentalUI::alert('Замечание к согласованию',(string)$contract['reason'],'warning');
         }
         $body.='<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
             .self::party($contract,$party,$details,$review['party'])
@@ -32,9 +32,10 @@ final class LegalHandoffCard
         $body.='<form id="'.$formId.'" method="post" action="/rental/action" data-form-error-notification>'
             .self::fields($contract,'contract.legal')
             .PremisesActsCard::hidden('security_multiple',$multiple??'')
-            .PremisesActsCard::hidden('packet_fingerprint',LegalHandoff::fingerprint($files)).'</form>';
+            .PremisesActsCard::hidden('packet_fingerprint',LegalHandoff::fingerprint($files))
+            .($canTransfer?ManagerPacketReviewCard::option():'').'</form>';
         $footer='<button class="btn btn-primary" type="submit" form="'.$formId.'"'
-            .($canTransfer?' data-legal-transfer-ready':' disabled').'>Согласовать и передать бухгалтеру</button>';
+            .($canTransfer?' data-legal-transfer-ready':' disabled').'>Согласовать и передать</button>';
         return RentalUI::modal('Договор №'.$contract['number'].' · проверка юристом',$body,$footer,'approvals',wide:true);
     }
 
