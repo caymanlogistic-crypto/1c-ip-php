@@ -238,7 +238,14 @@ final class PacketEdoDelivery
                 if (in_array($current['status'],['claimed','unknown'],true)) self::store($db,$id,'draft',$receipt);
                 return 'Пакет ещё в черновиках Диадока.';
             }
-            self::store($db,$id,'accepted',$receipt+['accepted'=>true,'outgoing_id'=>$result]);
+            if ($current['entity_type']==='document' && isset($receipt['observation']['outgoing_id'])
+                && $receipt['observation']['outgoing_id']!==$result['outgoing_id']) {
+                throw new RuntimeException('Исходящий пакет отличается от ранее проверенного. Сверьте его в Диадоке.',409);
+            }
+            if (in_array($receipt['observation']['status']??null,['review','rejected','revoked'],true)) {
+                return 'Соглашение требует сверки в Диадоке.';
+            }
+            self::store($db,$id,'accepted',$receipt+['accepted'=>true,'outgoing_id'=>$result['outgoing_id']]);
             $record=self::record($current['entity_type'],(int)$current['entity_id']);
             $party=self::party($db,$current['entity_type'],$record);
             if ($record['status']==='approved' && PartyDeliveryChannel::read($db,(int)$party['id'])['mode']==='edo') {

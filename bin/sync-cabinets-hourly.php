@@ -5,6 +5,7 @@ if (PHP_SAPI!=='cli' || getenv('APP_STAND')!=='ui') exit(2);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use Modules\Integrations\{CabinetFileArchive,CabinetSyncAdmission,Config,ProviderService,Support};
+use Modules\Rental\AddendumEdoStatus;
 
 $profiles = CabinetSyncAdmission::configured();
 $selected=array_slice($argv,1);
@@ -41,6 +42,14 @@ foreach (array_keys($profiles) as $provider) {
     }
     $failed = $failed||$result['status']!=='success';
     echo Support::json($result),PHP_EOL;
+    if ($provider==='diadoc') {
+        try {
+            $statuses=AddendumEdoStatus::sync($db);
+            echo Support::json(['provider'=>$provider,'operation'=>'addendum-status']+$statuses),PHP_EOL;
+        } catch (Throwable) {
+            echo Support::json(['provider'=>$provider,'operation'=>'addendum-status','status'=>'failed']),PHP_EOL;
+        }
+    }
 }
 // Save registries for every admitted cabinet before slow file generation starts.
 $deadline=hrtime(true)/1e9+25*60;
