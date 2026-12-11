@@ -318,31 +318,38 @@ final class ExtraService {
         }
         if (str_starts_with($action, 'template.')) return TemplateService::execute($p,$u,$action,$in);
         if (str_starts_with($action, 'document.'))return self::document($p, $u, $action, $in,$reviewWord,$createdFiles);
-        if ($action === 'reconcile.finance' || $action === 'reconcile.legal') {
+        if ($action === FinalSettlement::APPROVE_FINANCE || $action === 'reconcile.legal') {
             $c = Service::get($p, 'contracts', $id);
             Service::version($c, $in);
             if (!in_array($c['status'], [
                 'reconciling',
                 'ended'
             ], true))throw new RuntimeException('Договор не на финальной сверке.');
-            $field = $action === 'reconcile.finance'?'finance_review':'legal_review';
-            Service::roles($field === 'finance_review'?[
+            $financeReview=$action===FinalSettlement::APPROVE_FINANCE;
+            $field=$financeReview?'finance_review':'legal_review';
+            Service::roles($financeReview?[
                 'accountant'
             ]:[
                 'lawyer'
             ]);
             if (empty($in['confirmed']))throw new RuntimeException('Подтвердите результат сверки.');
-            $reviewKind=$action==='reconcile.finance'?'finance':'legal';
-            FinalReview::assertApproval($p,$c,$u,$reviewKind);
+            $reviewKind=$financeReview?'finance':'legal';
+            $finance=null;
+            if ($financeReview && ($in['with_financial_basis'] ?? '')==='1') {
+                Access::contract($id,2);
+                $finance=FinalSettlement::financialInput($p,$id,$in);
+            }
+            FinalReview::assertApproval($p,$c,$u,$reviewKind,$finance);
             $previous=FinalReview::approvals($p,$id)[$reviewKind] ?? null;
-            if ($field==='finance_review') {
+            if ($finance!==null) FinalSettlement::recordApprovedFinance($p,$u,$id,$finance);
+            if ($financeReview) {
                 $scope=FinalSettlement::scoped($p,$id) ? " AND COALESCE(kind,'')<>'Обеспечительный платёж'" : '';
                 $p->prepare("UPDATE invoices SET manual_review=0,control_closed=1 WHERE contract_id=? AND status='active'".$scope)->execute([$id]);
             }
             $signature = Evidence::signature($p, $id);
             $p->prepare('INSERT INTO rental_reviews(contract_id,kind,baseline_hash,actor_id) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE baseline_hash=VALUES(baseline_hash),actor_id=VALUES(actor_id),confirmed_at=CURRENT_TIMESTAMP')->execute([
                 $id,
-                $field === 'finance_review'?'finance':'legal',
+                $reviewKind,
                 $signature,
                 $u['id']
             ]);

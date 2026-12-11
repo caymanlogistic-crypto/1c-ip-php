@@ -184,7 +184,7 @@ final class SourceCards {
             if (in_array($c['status'], [
                 'reconciling',
                 'ended'
-            ], true) && empty($reviewStates['finance']))$add('Взаиморасчёты согласованы', 'reconcile.finance', true);
+            ], true) && empty($reviewStates['finance']))$add('Взаиморасчёты согласованы', FinalSettlement::APPROVE_FINANCE, true);
         }
         return RentalUI::modal('Договор '
         . $c['number'], $body, $actions, 'contracts-active');
@@ -301,7 +301,6 @@ final class SourceCards {
             'contract.delete' => 'Удалить черновик',
             'contract.handed' => 'Документы переданы клиенту',
             'contract.close' => 'Завершить финальную сверку',
-            'reconcile.finance' => 'Взаиморасчёты согласованы',
             'reconcile.legal' => 'Претензий нет',
             ...FinalSettlementCard::TITLES,
             ...SecurityDeposit::TITLES,
@@ -310,7 +309,10 @@ final class SourceCards {
         $title = $allowed[$action] ?? throw new RuntimeException('Действие не найдено.', 404);
         if ($action === 'contract.return-act') return ReturnAct::form($c);
         if (isset(SecurityDeposit::TITLES[$action])) return SecurityDepositCard::action($id,$action);
-        if (isset(FinalSettlementCard::TITLES[$action])) return FinalSettlementCard::action($c,$action);
+        if (isset(FinalSettlementCard::TITLES[$action])
+            && ($action!==FinalSettlement::APPROVE_FINANCE || FinalSettlement::scoped(\App\DB::pdo(),$id))) {
+            return FinalSettlementCard::action($c,$action);
+        }
         $legalFile=null;
         if ($action==='contract.legal') {
             Service::roles(['lawyer']);
@@ -386,7 +388,7 @@ final class SourceCards {
             $extra = AuxController::uploadForm($c, 'signed-contract', 'Подписанный файл');
         }
         if (in_array($action, [
-            'reconcile.finance',
+            FinalSettlement::APPROVE_FINANCE,
             'reconcile.legal',
             'contract.handed'
         ], true))$fields.='<label class="registry-ui-checkbox">'

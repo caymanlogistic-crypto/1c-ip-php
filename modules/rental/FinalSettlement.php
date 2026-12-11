@@ -11,6 +11,7 @@ final class FinalSettlement
 {
     public const TERMS='closing.terms';
     public const FINANCE='closing.financial-basis';
+    public const APPROVE_FINANCE='reconcile.finance';
     public const AGREEMENT='closing.agreement';
     public const AGREEMENT_FILE='closing-agreement';
     public const ACTIONS=[self::TERMS,self::FINANCE,self::AGREEMENT];
@@ -104,12 +105,12 @@ final class FinalSettlement
         return (bool)self::read($db,$id);
     }
 
-    public static function assertReview(PDO $db,array $contract,string $kind): void
+    public static function assertReview(PDO $db,array $contract,string $kind,?array $finance=null): void
     {
         $id=(int)$contract['id'];
         $data=self::read($db,$id);
         // A legacy in-flight review keeps its original rules until its closing basis is recorded.
-        if (!$data) return;
+        if (!$data && $finance===null) return;
         if ($kind==='legal') {
             $decision=$data['agreement'] ?? [];
             $mode=$decision['state'] ?? 'unresolved';
@@ -122,7 +123,7 @@ final class FinalSettlement
             Evidence::integrity($file);
             return;
         }
-        $finance=$data['finance'] ?? [];
+        $finance??=$data['finance'] ?? [];
         if (($finance['variable'] ?? 'open')==='open')
             throw new RuntimeException('Переменные расходы остаются открытыми. Подтвердите сумму или основание, по которому они не применяются.',409);
         $balance=self::balance($db,$id,$finance);
@@ -175,9 +176,8 @@ final class FinalSettlement
             return ['id'=>$id,'message'=>'Это основание уже сохранено.'];
         $keys=match($kind){'timeline'=>['finance','legal'],'finance'=>['finance'],default=>['legal']};
         foreach ($keys as $key) FinalReview::clear($db,$id,$key);
-        self::store($db,$id,array_replace($before,[$kind=>$value]));
+        self::saveBasis($db,$actor,$action,$id,$kind,$before,$value);
         $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
-        Audit::record($action,'contract',$id,$before[$kind] ?? null,$value+['actor'=>$actor['name'],'when'=>date(DATE_ATOM)]);
         return ['id'=>$id,'message'=>'Основание финальной сверки сохранено.'];
     }
 
@@ -204,7 +204,7 @@ final class FinalSettlement
             +($mode==='signed'?['signed_on'=>self::signedDate($input)]:[]);
     }
 
-    private static function financialInput(PDO $db,int $id,array $input): array
+    public static function financialInput(PDO $db,int $id,array $input): array
     {
         $variable=(string)($input['variable'] ?? '');
         $variableSource=DirectoryDetails::text($input,'variable_source',1000);
@@ -222,6 +222,20 @@ final class FinalSettlement
             throw new RuntimeException('Окончательный счёт должен принадлежать этому договору.',422);
         return ['variable'=>$variable,'variable_source'=>$variableSource,'variable_amount'=>$amount,'finance_source'=>$source,
             'debt'=>$debt===''?null:Service::money($debt),'penalty'=>$penalty===''?null:Service::money($penalty),'invoice_ids'=>$ids];
+    }
+
+    public static function recordApprovedFinance(PDO $db,array $actor,int $id,array $finance): void
+    {
+        $before=self::read($db,$id);
+        if (Importer::canonicalJson($before['finance'] ?? null)!==Importer::canonicalJson($finance)) {
+            self::saveBasis($db,$actor,self::FINANCE,$id,'finance',$before,$finance);
+        }
+    }
+
+    private static function saveBasis(PDO $db,array $actor,string $action,int $id,string $kind,array $before,array $value): void
+    {
+        self::store($db,$id,array_replace($before,[$kind=>$value]));
+        Audit::record($action,'contract',$id,$before[$kind] ?? null,$value+['actor'=>$actor['name'],'when'=>date(DATE_ATOM)]);
     }
 
     private static function store(PDO $db,int $id,array $data): void

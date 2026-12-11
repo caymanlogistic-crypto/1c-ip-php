@@ -12,6 +12,7 @@ final class FinalSettlementCard
         FinalReview::RETURN_FINANCE=>'Вернуть на доработку',FinalReview::RETURN_LEGAL=>'Вернуть на доработку',
         FinalReview::RESUBMIT=>'Передать на повторную проверку',FinalSettlement::TERMS=>'Причина и сроки завершения',
         FinalSettlement::FINANCE=>'Итоговые расчёты',FinalSettlement::AGREEMENT=>'Юридическое основание завершения',
+        FinalSettlement::APPROVE_FINANCE=>'Взаиморасчёты согласованы',
         ReturnAct::RECORD_ONE=>'Односторонний акт возврата',
     ];
 
@@ -164,7 +165,7 @@ final class FinalSettlementCard
         Access::contract($id,2);
         PagePolicy::requireCommand($action);
         $role=match($action) {
-            FinalReview::RETURN_FINANCE,FinalSettlement::FINANCE=>'accountant',
+            FinalReview::RETURN_FINANCE,FinalSettlement::FINANCE,FinalSettlement::APPROVE_FINANCE=>'accountant',
             FinalReview::RETURN_LEGAL,FinalSettlement::AGREEMENT=>'lawyer',default=>'manager',
         };
         Service::roles([$role]);
@@ -173,6 +174,7 @@ final class FinalSettlementCard
         $data=FinalSettlement::read(DB::pdo(),$id);
         $extra='';
         $label=match($action){FinalReview::RETURN_FINANCE,FinalReview::RETURN_LEGAL=>'Вернуть на доработку',
+            FinalSettlement::APPROVE_FINANCE=>'Подтвердить расчёты',
             FinalReview::RESUBMIT=>'Передать на проверку',default=>'Сохранить'};
         if (in_array($action,FinalReview::ACTIONS,true)) {
             $fields='<label class="field"><span class="field-label">Комментарий необязателен</span>'
@@ -188,6 +190,10 @@ final class FinalSettlementCard
         } elseif ($action===FinalSettlement::TERMS) {
             $fields=Controller::input('reason','Причина завершения',$contract['finish_reason'] ?? '')
                 .self::timelineFields($data['timeline'] ?? []);
+        } elseif ($action===FinalSettlement::APPROVE_FINANCE) {
+            $fields=RentalUI::pairs([['Договор',$contract['number']],['Контрагент',$contract['party_name']]])
+                .PremisesActsCard::hidden('with_financial_basis','1')
+                .self::financeFields($id,$data['finance'] ?? [],true);
         } elseif ($action===FinalSettlement::FINANCE) {
             $fields=self::financeFields($id,$data['finance'] ?? []);
         } elseif ($action===FinalSettlement::AGREEMENT) {
@@ -224,12 +230,11 @@ final class FinalSettlementCard
         return RentalUI::modal(self::TITLES[$action],$body,'','reconciliation');
     }
 
-    private static function financeFields(int $id,array $data): string
+    private static function financeFields(int $id,array $data,bool $approval=false): string
     {
         $body=Controller::input('debt','Подтверждённый долг, включая переменные расходы, ₽',$data['debt'] ?? '','text',false)
             .Controller::input('penalty','Подтверждённая неустойка, ₽',$data['penalty'] ?? '','text',false)
             .Controller::input('finance_source','Основание сумм',$data['finance_source'] ?? '','text',false)
-            .self::confirm('Суммы сверены с основанием',false)
             .DirectoryUi::select('variable','Переменные расходы',FinalSettlement::VARIABLES,$data['variable'] ?? 'open',true)
             .Controller::input('variable_amount','Переменные расходы, ₽',$data['variable_amount'] ?? '','text',false)
             .Controller::input('variable_source','Исходные данные или причина ожидания',$data['variable_source'] ?? '','text',false);
@@ -237,11 +242,12 @@ final class FinalSettlementCard
         foreach (FinalSettlement::invoices(DB::pdo(),$id) as $invoice) {
             $i=(int)$invoice['id'];
             $rows[]=['<label class="registry-ui-checkbox"><input type="checkbox" name="invoice_ids[]" value="'.$i.'"'
-                .(in_array($i,$data['invoice_ids'] ?? [],true)?' checked':'').'><span>Окончательный</span></label>',
+                .' aria-label="'.View::e('Учесть окончательный счёт № '.$invoice['number']).'"'
+                .(in_array($i,$data['invoice_ids'] ?? [],true)?' checked':'').'><span>Учесть</span></label>',
                 View::e($invoice['number']),View::e(Controller::money($invoice['amount'])),View::e(Controller::money($invoice['paid']))];
         }
-        if ($rows) $body.=Controller::table(['Связь','Счёт','Сумма','Оплачено'],$rows);
-        return $body;
+        if ($rows) $body.=Controller::table(['Связь','Счёт','Сумма','Оплачено'],$rows,compact:true);
+        return $body.self::confirm('Суммы сверены с основанием',$approval);
     }
 
     private static function confirm(string $text,bool $required=true): string
