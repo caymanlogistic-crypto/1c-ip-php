@@ -290,7 +290,8 @@ function stageGeneratedWord(PDO $db,array $contract,array $pack,array &$created,
 function assertWordSecurity(PDO $db,array &$created): void {
     foreach (['office'=>'Офис','parking'=>'Машиноместо'] as $kind=>$type) {
         $partyType=$kind==='office'?'company':'entrepreneur';
-        $id=fixture($type,partyType:$partyType,confirmSecurity:false,documentDate:date('Y-m-d'));
+        $gross=$kind==='office'?'284742.40':'10500.01';
+        $id=fixture($type,rates:[$gross],partyType:$partyType,confirmSecurity:false,documentDate:date('Y-m-d'));
         $contract=Service::get($db,'contracts',$id);
         $version=(int)$contract['version'];
         $selection=[$kind=>0];
@@ -316,7 +317,7 @@ function assertWordSecurity(PDO $db,array &$created): void {
                 'Same calculation and request reuse the original generated file');
             $doc=wordText($db,$pack['files'][0]);
             $calc=InitialInvoice::preview($db,$contract,date('Y-m-d'));
-            $amount=InitialInvoice::securityAmount('10500.01',$multiple);
+            $amount=InitialInvoice::securityAmount($gross,$multiple);
             $security=array_values(array_filter($calc['rows'],static fn(array $row): bool =>
                 $row['kind']==='Обеспечительный платёж'));
             ok(WordSecurityTerms::matches(['multiple'=>$multiple,'amount'=>$amount],$pack['security']),
@@ -329,10 +330,18 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     'Zero has no security invoice and neutralizes payment obligations in the contract');
             } else {
                 $expected=preg_replace('/[\p{Z}\s]+/u',' ',Documents::amountText($amount));
+                $printedAmount=$kind==='office' && $multiple===2
+                    ? 'всего с НДС — '.$expected.' руб.'
+                    : $expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')';
                 ok(count($security)===1 && $security[0]['amount']===$amount
-                    && str_contains($doc,$expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')'),
+                    && str_contains($doc,$printedAmount),
                     'Word and first calculation report the same exact gross amount');
-                ok(str_contains($doc,$kind==='office'?'в течение 2 (двух) рабочих дней с момента подписания настоящего Договора':
+                if ($kind==='office' && $multiple===2) {
+                    ok(str_contains($doc,'в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5%')
+                        && !str_contains($doc,'кратность к месячной арендной плате'),
+                        'Office lease uses the original clause for security equal to two months of rent');
+                }
+                ok(str_contains(mb_strtolower($doc),$kind==='office'?'в течение 2 (двух) рабочих дней с момента подписания настоящего договора':
                     'одновременно с первым платежом вносит обеспечительный платёж'), 'Keep the original payment deadline');
             }
             if ($multiple===1) {
@@ -727,12 +736,16 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
     }
 }
 
-function assertPersonParkingRenewal(PDO $db,string $out): void
+function assertPersonParkingRenewal(PDO $db,string $out,array &$createdFiles): void
 {
     $contractId=fixture('Машиноместо',rates:['24000.00'],partyType:'person',documentDate:'2026-02-11');
     $db->prepare("UPDATE contracts SET status='active',signed=1,end_date='2027-01-10' WHERE id=?")->execute([$contractId]);
     $db->prepare("UPDATE contract_terms SET end_date='2027-01-10' WHERE contract_id=?")->execute([$contractId]);
     $contract=Service::get($db,'contracts',$contractId);
+    $bank=$db->prepare('INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
+        VALUES(?,?,?,?,?,?,\'{}\')');
+    $bank->execute([$contract['party_id'],'Учебный банк арендатора','40817810000000000001','044525555','30101810000000000005',1]);
+    $bank->execute([$contract['party_id'],'Прежний банк арендатора','40817810000000000002','044525556','30101810000000000006',0]);
     $query=$db->prepare('SELECT object_id FROM contract_objects WHERE contract_id=?');
     $query->execute([$contractId]);
     $object=(int)$query->fetchColumn();
@@ -757,8 +770,20 @@ function assertPersonParkingRenewal(PDO $db,string $out): void
         && !str_contains($text,'на основании Устава') && !str_contains($text,'м.п.')
         && !str_contains($text,'доплату обеспечительного платежа') && !str_contains($text,'{{'),
         'The private tenant signs in their own name and the form leaves rent and security intact');
+    $requisites=['Паспорт: Учебные паспортные сведения','Р/с: 40817810000000000001','Банк: Учебный банк арендатора',
+        'К/с: 30101810000000000005','БИК: 044525555'];
+    foreach ($requisites as $line) ok(str_contains($text,$line),'The project uses the tenant requisites from the directory');
+    ok(!str_contains($text,'Прежний банк арендатора'),'The inactive bank account is omitted');
     ok(Service::get($db,'rental_documents',$id)===$draft
         && Service::get($db,'contracts',$contractId)===$contract,'Downloading Word leaves both records intact');
+
+    command('document.submit',['id'=>$id,'version'=>$draft['version']]);
+    actor('lawyer');
+    $review=Service::get($db,'rental_documents',$id);
+    $generated=Documents::produce($db,'document',$id,(int)$review['version']);
+    $createdFiles[]=$generated['path'];
+    $reviewText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($generated['path']),'text'));
+    foreach ($requisites as $line) ok(str_contains($reviewText,$line),'The saved review edition uses the same requisites');
 }
 
 $created=[];$db->beginTransaction();
@@ -783,7 +808,7 @@ try{
     assertDraftDownload($db);
     assertDraftDownload($db,'company');
     assertParkingIndexationWord($db,$created);
-    assertPersonParkingRenewal($db,$out);
+    assertPersonParkingRenewal($db,$out,$created);
     assertExpiryNoticeForms($db,$out);
     assertNailForms($db,$created,$out);
 
