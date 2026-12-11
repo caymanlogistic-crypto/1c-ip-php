@@ -254,7 +254,8 @@ function stageGeneratedWord(PDO $db,array $contract,array $pack,array &$created,
 function assertWordSecurity(PDO $db,array &$created): void {
     foreach (['office'=>'Офис','parking'=>'Машиноместо'] as $kind=>$type) {
         $partyType=$kind==='office'?'company':'entrepreneur';
-        $id=fixture($type,partyType:$partyType,confirmSecurity:false,documentDate:date('Y-m-d'));
+        $gross=$kind==='office'?'284742.40':'10500.01';
+        $id=fixture($type,rates:[$gross],partyType:$partyType,confirmSecurity:false,documentDate:date('Y-m-d'));
         $contract=Service::get($db,'contracts',$id);
         $version=(int)$contract['version'];
         $selection=[$kind=>0];
@@ -280,7 +281,7 @@ function assertWordSecurity(PDO $db,array &$created): void {
                 'Same calculation and request reuse the original generated file');
             $doc=wordText($db,$pack['files'][0]);
             $calc=InitialInvoice::preview($db,$contract,date('Y-m-d'));
-            $amount=InitialInvoice::securityAmount('10500.01',$multiple);
+            $amount=InitialInvoice::securityAmount($gross,$multiple);
             $security=array_values(array_filter($calc['rows'],static fn(array $row): bool =>
                 $row['kind']==='Обеспечительный платёж'));
             ok(WordSecurityTerms::matches(['multiple'=>$multiple,'amount'=>$amount],$pack['security']),
@@ -293,10 +294,18 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     'Zero has no security invoice and neutralizes payment obligations in the contract');
             } else {
                 $expected=preg_replace('/[\p{Z}\s]+/u',' ',Documents::amountText($amount));
+                $printedAmount=$kind==='office' && $multiple===2
+                    ? 'всего с НДС — '.$expected.' руб.'
+                    : $expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')';
                 ok(count($security)===1 && $security[0]['amount']===$amount
-                    && str_contains($doc,$expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')'),
+                    && str_contains($doc,$printedAmount),
                     'Word and first calculation report the same exact gross amount');
-                ok(str_contains($doc,$kind==='office'?'в течение 2 (двух) рабочих дней с момента подписания настоящего Договора':
+                if ($kind==='office' && $multiple===2) {
+                    ok(str_contains($doc,'в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5%')
+                        && !str_contains($doc,'кратность к месячной арендной плате'),
+                        'Office lease uses the original clause for security equal to two months of rent');
+                }
+                ok(str_contains(mb_strtolower($doc),$kind==='office'?'в течение 2 (двух) рабочих дней с момента подписания настоящего договора':
                     'одновременно с первым платежом вносит обеспечительный платёж'), 'Keep the original payment deadline');
             }
             if ($multiple===1) {

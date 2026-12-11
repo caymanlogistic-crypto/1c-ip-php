@@ -591,7 +591,8 @@ final class Documents {
             if (!WordSecurityTerms::compatible($source)) {
                 throw new RuntimeException('Нужен утверждённый Word-шаблон с условием об обеспечительном платеже. Готовый договор можно приложить вручную.',422);
             }
-            $wording=WordSecurityTerms::wording($source,$security);
+            $vat=$org['vat']===null?null:rtrim(rtrim($org['vat'],'0'),'.');
+            $wording=WordSecurityTerms::wording($source,$security,$vat);
             $values+=$wording['values'];
             $phrases=$wording['phrases'];
         }
