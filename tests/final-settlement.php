@@ -141,11 +141,22 @@ try {
     FinalSettlement::start($db,$oldLease,['closing_scope'=>'1']);
     $offsetBefore=FinalSettlement::read($db,$oldLease);
     $offset=['id'=>$oldLease,'version'=>1,'command_key'=>bin2hex(random_bytes(16)),'confirmed'=>'1',
-        'finance_method'=>FinalSettlement::OFFSET,'offset_target'=>$targetLease,'offset_amount'=>'600,25',
+        'finance_method'=>FinalSettlement::OFFSET,'offset_target'=>$targetLease,'offset_amount'=>'238 333,34',
         'offset_reference'=>'Корректировка задолженности №7 от 30.10.2026','offset_remaining'=>'0'];
     rejectFinanceCommand(array_replace($offset,['offset_target'=>$unrelatedLease]),422,'Выберите новый договор');
     rejectFinanceCommand(array_replace($offset,['offset_reference'=>'']),422,'укажите документ о зачёте');
-    rejectFinanceCommand(array_replace($offset,['offset_remaining'=>'25.00']),409,'осталась задолженность');
+    rejectFinanceCommand(array_replace($offset,['offset_remaining'=>"1\u{202F}025.00"]),409,'осталась задолженность');
+    foreach (['offset_amount'=>'amount','offset_remaining'=>'remaining'] as $field=>$savedField) {
+        foreach (['238333.34','238 333,34',"238\u{00A0}333,34","238\u{202F}333,34"] as $formatted) {
+            $parsed=FinalSettlement::recordedOffsetInput($db,$oldLease,array_replace($offset,[$field=>$formatted]));
+            if ($parsed['offset'][$savedField]!=='238333.34') {
+                throw new RuntimeException('Thousands separators must preserve exact kopecks.');
+            }
+        }
+        foreach (['23 83 33,34','238  333,34','238 333,3 4','238 333,345','-238 333,34','238,333.34'] as $invalid) {
+            rejectFinanceCommand(array_replace($offset,[$field=>$invalid]),0,'Укажите неотрицательную сумму');
+        }
+    }
     if ($offsetBefore!==FinalSettlement::read($db,$oldLease) || FinalReview::approvals($db,$oldLease)) {
         throw new RuntimeException('Invalid offset data must not be recorded as confirmation.');
     }
@@ -159,7 +170,7 @@ try {
     $reviewResult=Service::command(FinalSettlement::APPROVE_FINANCE,$offset);
     $saved=FinalSettlement::read($db,$oldLease)['finance']['offset'];
     if (Service::get($db,'contracts',$oldLease)['status']!=='reconciling'
-        || $saved['target_id']!==$targetLease || $saved['amount']!=='600.25' || $saved['remaining']!=='0.00'
+        || $saved['target_id']!==$targetLease || $saved['amount']!=='238333.34' || $saved['remaining']!=='0.00'
         || Service::get($db,'invoices',$offsetInvoice)['paid']!=='400.00'
         || Service::command(FinalSettlement::APPROVE_FINANCE,$offset)!==$reviewResult) {
         throw new RuntimeException('Verified offset must preserve payments, require legal review, and be repeatable.');
