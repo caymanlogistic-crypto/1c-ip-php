@@ -19,9 +19,10 @@ final class ApprovalRegistry
         foreach (Controller::query("SELECT c.*,COALESCE(p.name,'—') party_name,p.inn party_inn FROM contracts c LEFT JOIN parties p ON p.id=c.party_id WHERE c.status IN ('legal','accounting','returned','approved','sent','cancelled') AND ".ContractDraft::visibleSql()." ORDER BY c.id") as $contract) {
             $entries[]=self::entry('contract',$contract,$contract,$role,$tasks);
         }
+        $corrections=AddendumCorrection::all(\App\DB::pdo());
         foreach (Controller::query("SELECT d.* FROM rental_documents d WHERE d.status<>'draft' AND ".WorkspaceReset::visibleSql('d')." ORDER BY d.id") as $document) {
             $contract=Controller::query('SELECT c.*,COALESCE(p.name,\'—\') party_name,p.inn party_inn FROM contracts c LEFT JOIN parties p ON p.id=c.party_id WHERE c.id=?',[$document['contract_id']])[0] ?? null;
-            if ($contract) $entries[]=self::entry('document',$document,$contract,$role,$tasks);
+            if ($contract) $entries[]=self::entry('document',$document,$contract,$role,$tasks,$corrections[$document['id']] ?? null);
         }
         foreach (PartyLegalReview::work($actor) as $party) {
             $entries[]=['kind'=>'party','record'=>$party,'filter'=>'party:'.$party['status'],'view'=>[
@@ -74,12 +75,12 @@ final class ApprovalRegistry
             $searched[]=$entry;
         }
         $tabs=['all'=>['Все',count($searched)],'mine'=>['Моё действие',count(array_filter($searched,fn($entry)=>$entry['view']['actionNeeded']))],
-            'returned'=>['Возвращённые',count(array_filter($searched,fn($entry)=>$entry['record']['status']==='returned'))],
+            'returned'=>['Возвращённые',count(array_filter($searched,self::isReturned(...)))],
             'cancelled'=>['Аннулированные',count(array_filter($searched,fn($entry)=>$entry['view']['cancelled']))]];
         $rows=[];
         foreach ($searched as $entry) {
             $record=$entry['record'];$view=$entry['view'];$kind=$entry['kind'];
-            if ($flag==='mine' && !$view['actionNeeded'] || $flag==='returned' && $record['status']!=='returned' || $flag==='cancelled' && !$view['cancelled']) continue;
+            if ($flag==='mine' && !$view['actionNeeded'] || $flag==='returned' && !self::isReturned($entry) || $flag==='cancelled' && !$view['cancelled']) continue;
             if ($kind==='party') {
                 $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['severity']).'" data-rental-url="/rental/party?id='.(int)$record['id'].'" tabindex="0"',
                     'Карточка клиента',View::e($record['name']).($record['inn']?'<div class="doc-meta">ИНН '.View::e($record['inn']).'</div>':''),
@@ -117,13 +118,29 @@ final class ApprovalRegistry
         return View::page('Согласование документов',$body,'approvals');
     }
 
-    private static function entry(string $kind,array $record,array $contract,string $role,array $tasks): array
+    private static function isReturned(array $entry): bool
+    {
+        return $entry['record']['status']==='returned' || !empty($entry['view']['dateCorrectionPending']);
+    }
+
+    private static function entry(string $kind,array $record,array $contract,string $role,array $tasks,?array $correction=null): array
     {
         $view=RegistryState::approval($kind,$record,$contract,$role,$tasks);
+        $filter=$view['source']?'source:'.$view['stage']:($view['edo_filter']??$record['status']);
+        if ($correction !== null && AddendumCorrection::eligible($record)) {
+            $pending=AddendumCorrection::pending($correction);
+            $view['dateCorrectionPending']=$pending;
+            $view['stage']=AddendumCorrection::stage($correction);
+            $view['comment']=$pending?$correction['reason']:Documents::dateText($correction['approved_date']);
+            $view['responsible']=$pending?'lawyer':null;
+            $view['actionNeeded']=$pending && $role==='lawyer';
+            $view['severity']=$view['actionNeeded']?'yellow':'';
+            $filter=$pending?'date-correction:pending':'date-correction:confirmed';
+        }
         $objects=Controller::query($kind==='contract'?'SELECT o.name FROM contract_objects co JOIN rental_objects o ON o.id=co.object_id WHERE co.contract_id=? ORDER BY o.id'
             :'SELECT o.name FROM document_terms t JOIN rental_objects o ON o.id=t.object_id WHERE t.document_id=? ORDER BY o.id',[$record['id']]);
         if ($kind==='contract' && ($draft=ContractDraft::input($record)) !== null) $objects=ContractDraft::objects(\App\DB::pdo(),$draft);
         return ['kind'=>$kind,'record'=>$record,'contract'=>$contract,'view'=>$view,'objects'=>implode(', ',array_column($objects,'name')),
-            'filter'=>$view['source']?'source:'.$view['stage']:($view['edo_filter']??$record['status'])];
+            'filter'=>$filter];
     }
 }

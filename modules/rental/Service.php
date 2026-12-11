@@ -91,6 +91,8 @@ final class Service {
 
     /** Same coarse grant for command execution and its later typed workflow notification. */
     public static function commandGrant(string $action,array $actor): string {
+        if ($action===AddendumCorrection::REQUEST) return 'finance.write';
+        if ($action===AddendumCorrection::CONFIRM) return 'rental.approve.legal';
         if (in_array($action,LegalHandoff::ACTIONS,true)) return 'rental.approve.legal';
         if (in_array($action,OnecRequest::ACTIONS,true)) return $action===OnecRequest::SUBMIT?'rental.write':'finance.write';
         if (in_array($action,PacketEdoDelivery::ACTIONS,true) || $action===ExpiryNoticeDelivery::RETRY) return 'finance.write';
@@ -313,7 +315,12 @@ final class Service {
             return LegalHandoff::execute($p,$u,$action,$in,$materials);
         if (in_array($action,OnecRequest::ACTIONS,true)) return OnecRequest::execute($p,$u,$action,$in);
         if ($action===ContinuousLease::SAVE) return ContinuousLease::save($p,$u,$in);
-        if (in_array($action,PacketEdoDelivery::ACTIONS,true)) return PacketEdoDelivery::reserve($p,$u,$action,$in);
+        if (in_array($action,PacketEdoDelivery::ACTIONS,true)) {
+            if ($action==='document.edo-draft') {
+                AddendumCorrection::assertCanProcess($p, Access::document((int)($in['id'] ?? 0),2));
+            }
+            return PacketEdoDelivery::reserve($p,$u,$action,$in);
+        }
         if (isset(SecurityDeposit::TITLES[$action])) return SecurityDeposit::execute($p,$u,$action,$in);
         if (in_array($action,FinalReview::ACTIONS,true)) return FinalReview::execute($p,$u,$action,$in);
         if (in_array($action,FinalSettlement::ACTIONS,true)) return FinalSettlement::execute($p,$u,$action,$in);
