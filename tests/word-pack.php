@@ -691,6 +691,40 @@ function assertParkingIndexationWord(PDO $db,array &$createdFiles): void
     }
 }
 
+function assertPersonParkingRenewal(PDO $db,string $out): void
+{
+    $contractId=fixture('Машиноместо',rates:['24000.00'],partyType:'person',documentDate:'2026-02-11');
+    $db->prepare("UPDATE contracts SET status='active',signed=1,end_date='2027-01-10' WHERE id=?")->execute([$contractId]);
+    $db->prepare("UPDATE contract_terms SET end_date='2027-01-10' WHERE contract_id=?")->execute([$contractId]);
+    $contract=Service::get($db,'contracts',$contractId);
+    $query=$db->prepare('SELECT object_id FROM contract_objects WHERE contract_id=?');
+    $query->execute([$contractId]);
+    $object=(int)$query->fetchColumn();
+    actor('manager');
+    $result=command('document.create',[
+        'contract_id'=>$contractId,'base_version'=>$contract['version'],'number'=>'TEST-PERSON-PARKING',
+        'kind'=>'renewal','intent'=>'draft','object_scope'=>'same','document_date'=>'2026-12-11',
+        'effective_date'=>'2027-01-11','start_date'=>'2027-01-11','end_date'=>'2027-12-10',
+        'objects'=>[$object],'term_start'=>[$object=>'2027-01-11'],'term_end'=>[$object=>'2027-12-10'],
+        'term_amount'=>[$object=>'24000.00'],'amount'=>'24000.00',
+    ]);
+    $id=(int)$result['id'];
+    $draft=Service::get($db,'rental_documents',$id);
+    $path=$out.'/person-parking-renewal.docx';
+    file_put_contents($path,Documents::draftAddendum($id,(int)$draft['version'],true));
+    $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+    ok(str_contains($text,'к Договору аренды машино-места №')
+        && str_contains($text,'с 11.01.2027 г. по 10.12.2027 г. включительно')
+        && str_contains($text,'Остальные условия Договора являются действующими и остаются без изменений.'),
+        'A private parking tenant receives the extension-only Word with the new term');
+    ok(str_contains($text,'Петров Пётр Петрович') && str_contains($text,'Петров П.П.')
+        && !str_contains($text,'на основании Устава') && !str_contains($text,'м.п.')
+        && !str_contains($text,'доплату обеспечительного платежа') && !str_contains($text,'{{'),
+        'The private tenant signs in their own name and the form leaves rent and security intact');
+    ok(Service::get($db,'rental_documents',$id)===$draft
+        && Service::get($db,'contracts',$contractId)===$contract,'Downloading Word leaves both records intact');
+}
+
 $created=[];$db->beginTransaction();
 try{
     if (in_array('--owner-template-only',$argv,true)) {
@@ -709,6 +743,7 @@ try{
     if (!is_dir($out)) mkdir($out,0700,true);
 
     assertParkingIndexationWord($db,$created);
+    assertPersonParkingRenewal($db,$out);
     assertNailForms($db,$created,$out);
 
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'

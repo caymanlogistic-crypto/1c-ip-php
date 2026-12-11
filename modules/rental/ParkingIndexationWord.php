@@ -67,7 +67,8 @@ final class ParkingIndexationWord
         if ($extendsLease && $type==='') {
             throw new RuntimeException('Укажите тип арендатора в карточке контрагента перед формированием ДС.',422);
         }
-        if ($type!=='company') return null;
+        $personRenewal=$type==='person' && $kind===self::EXTENSION_KIND;
+        if ($type!=='company' && !$personRenewal) return null;
         $payment=LeasePaymentTerms::facts($db,(int)$contract['id']);
         if ($kind!==self::EXTENSION_KIND && isset($payment['exception']) && ($payment['decision']['decision'] ?? '')!=='self') {
             return null;
@@ -80,7 +81,7 @@ final class ParkingIndexationWord
         $signer=$details['signer'] ?? '';
         $title=$details['signer_position'] ?? '';
         $basis=$details['signer_basis'] ?? '';
-        if ($signer==='' || $title==='' || $basis==='') {
+        if (!$personRenewal && ($signer==='' || $title==='' || $basis==='')) {
             throw new RuntimeException('Заполните подписанта, должность и основание полномочий в карточке арендатора.',422);
         }
         $authority=in_array(mb_strtolower(trim($basis)),['устав','устава'],true) ? 'Устава' : 'документа «'.$basis.'»';
@@ -95,9 +96,10 @@ final class ParkingIndexationWord
             'organization_name'=>$name,
             'organization_signer_short'=>self::shortName(preg_replace('/^(?:ИП|Индивидуальный предприниматель)\s+/u','',$name)),
             'party_full_name'=>$partyName,
-            'party_intro'=>$partyName.', именуемое далее по тексту «Арендатор», от имени которого действует '.$title.' '.$signer.' на основании '.$authority,
-            'party_signer_position'=>$title,
-            'party_signer_short'=>self::shortName($signer),
+            'party_intro'=>$partyName.($personRenewal ? ' (далее — «Арендатор»)'
+                : ', именуемое далее по тексту «Арендатор», от имени которого действует '.$title.' '.$signer.' на основании '.$authority),
+            'party_signer_position'=>$personRenewal?'Арендатор':$title,
+            'party_signer_short'=>self::shortName($personRenewal?$partyName:$signer),
         ];
         if ($extendsLease) {
             $renewalStart=(new DateTimeImmutable($contract['end_date']))->modify('+1 day')->format('Y-m-d');
@@ -167,6 +169,7 @@ final class ParkingIndexationWord
             'kind'=>$kind,
             'template'=>['id'=>0,'version'=>1,'asset'=>['path'=>$path,'sha256'=>$hash]],
             'values'=>$values,
+            'phrases'=>$personRenewal?['м.п.'=>'']:[],
         ];
     }
 
