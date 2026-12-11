@@ -38,6 +38,7 @@ final class SecurityDepositCard
                 ['Основание решения',$basis['reason']],['Согласовал',self::reviewer($basis)],
                 ['Дата подписания соглашения',Documents::dateText($basis['document']['date'])]])
                 .'<div class="demo-row">'.self::file($basis['document']).'</div>';
+            if (isset($basis['rent'])) $body.=self::splitPreview($basis);
         } elseif ($closing) {
             $body.=RentalUI::alert('Нужно решение юриста','Сверьте подписанное соглашение и применимый порядок по обеспечению.');
         }
@@ -124,7 +125,7 @@ final class SecurityDepositCard
             'full'=>array_filter([empty($preview['deadline']['date'])?null:SecurityDeposit::PLAN,
                 isset($preview['amount'])?SecurityDeposit::RETURNED:null]),
             'claims'=>[SecurityDeposit::HOLD,SecurityDeposit::RETAIN,SecurityDeposit::RETURNED],
-            'transfer'=>[SecurityDeposit::TRANSFER],
+            'transfer'=>isset($ledger['basis']['rent'])?[]:[SecurityDeposit::TRANSFER],
             default=>[],
         };
         $actions=array_merge($actions,$finance);
@@ -144,7 +145,8 @@ final class SecurityDepositCard
         $basis=SecurityDeposit::basis($db,$id);
         $proof=$action===SecurityDeposit::BASIS?(FinalSettlement::read($db,$id)['agreement'] ?? []):[];
         $file=($proof['state'] ?? '')==='signed' ? FinalSettlement::files($db,$id)[$proof['id'] ?? ''] ?? null : null;
-        $successors=$action===SecurityDeposit::BASIS?self::successors($contract):[];
+        [$successors,$signedCopies]=$action===SecurityDeposit::BASIS?self::successors($contract):[[],''];
+        $selected=self::successorSelection($basis,$successors);
         $body=match($action) {
             SecurityDeposit::BASIS=>($file?'<div class="demo-row">'.self::file(['id'=>$file['id'],'name'=>$file['filename']]).'</div>'
                 :RentalUI::alert('Итоговое соглашение не подтверждено','Загрузите и подтвердите подписанное соглашение в юридическом основании завершения.','warning'))
@@ -152,15 +154,18 @@ final class SecurityDepositCard
                     'Для D20 в программе должны быть подтверждены подписи по обоим договорам. Новый договор выбирается после сохранения подписанного файла.','warning'):'')
                 .DirectoryUi::select('mode','Применимый порядок',SecurityDeposit::MODES,$basis['mode'] ?? 'full',true)
                 .Controller::input('amount','Сумма переноса или согласованный предел удержания, ₽',$basis['amount'] ?? '','text',false)
-                .DirectoryUi::select('target','Связанный новый договор для D20',$successors,(string)($basis['target'] ?? '0'))
+                .DirectoryUi::select('target','Связанный новый договор для D20',$successors,$selected)
+                .$signedCopies
                 .Controller::input('source_number','Номер прежнего договора в подписанном D20',$basis['reference']['source_number'] ?? '','text',false)
-                .Controller::input('target_number','Номер нового договора в подписанном D20',$basis['reference']['target_number'] ?? '','text',false),
+                .Controller::input('target_number','Номер нового договора в подписанном D20',$basis['reference']['target_number'] ?? '','text',false)
+                .self::splitFields($basis),
             SecurityDeposit::HOLD=>Controller::input('amount','Всего временно оставить до сверки, ₽'),
             SecurityDeposit::RETAIN=>Controller::input('amount','Сумма удержания, ₽')
                 .'<label class="registry-ui-checkbox"><input type="checkbox" name="from_hold" value="1"><span>Взять из суммы, оставленной до сверки</span></label>',
             SecurityDeposit::RETURNED=>Controller::input('bank_document','Номер или ID проведённого списания из сохранённой выписки')
                 .'<div class="demo-row">'.Controller::link('/connections/onec-yakovlev?tab=bank','Сохранённая выписка 1С').'</div>',
-            SecurityDeposit::TRANSFER=>RentalUI::pairs([['К переносу по соглашению',Controller::money($basis['amount'] ?? null)]]),
+            SecurityDeposit::TRANSFER=>isset($basis['rent'])?self::splitPreview($basis)
+                :RentalUI::pairs([['К переносу по соглашению',Controller::money($basis['amount'] ?? null)]]),
             default=>'',
         };
         $confirm=$action===SecurityDeposit::BASIS?'Подтверждаю условие по подписанному соглашению. Для D20 сверил оба договора и сумму.':
@@ -168,20 +173,85 @@ final class SecurityDepositCard
         $reason=Controller::input('reason','Пункт документа или пояснение к операции')
             .'<label class="registry-ui-checkbox"><input type="checkbox" name="confirmed" value="1" required><span>'.View::e($confirm).'</span></label>';
         return RentalUI::modal(SecurityDeposit::TITLES[$action],
-            RentalUI::notice().Controller::form($action,$id,(int)$contract['version'],$body.$reason,'Сохранить'),
+            RentalUI::notice().($action===SecurityDeposit::TRANSFER && isset($basis['rent'])?$body
+                :Controller::form($action,$id,(int)$contract['version'],$body.$reason,'Сохранить')),
             '','reconciliation');
+    }
+
+    private static function splitFields(array $basis): string
+    {
+        return '<h3 class="registry-ui-modal-summary">Раздельный зачёт по D20</h3>'
+            .'<p class="registry-ui-modal-help">Заполните этот блок, если часть обеспечения направляется в аренду. Остаток общей суммы пойдёт в обеспечение. Сохранение фиксирует расчёт.</p>'
+            .Controller::input('rent_amount','Часть зачёта в аренду, ₽',$basis['rent']['amount'] ?? '','text',false)
+            .Controller::input('rent_period','Месяц аренды, ГГГГ-ММ',$basis['rent']['period'] ?? '','month',false)
+            .Controller::input('target_signed_number','Номер в подписанном экземпляре нового договора',$basis['reference']['signed_target']['number'] ?? '','text',false)
+            .'<label class="registry-ui-checkbox"><input type="checkbox" name="target_verified" value="1">'
+            .'<span>Сверил юридический номер и помещение по подписанному экземпляру выбранного договора</span></label>';
+    }
+
+    private static function splitPreview(array $basis): string
+    {
+        $rent=$basis['rent'];
+        $money=Controller::money(...);
+        $period=MonthlyRentReconciliationPage::monthLabel($rent['period']);
+        return RentalUI::alert('Расчёт раздельного зачёта','Расчёт сохранён. Зачёт пока не проведён.')
+            .RentalUI::pairs([
+                ['Подписанный новый договор','№ '.$basis['reference']['signed_target']['number']],
+                ['Всего к зачёту',$money($basis['amount'])],
+                ['В обеспечение',$money(bcsub($basis['amount'],$rent['amount'],2))],
+                ['В аренду · '.$period,$money($rent['amount'])],
+            ]).'<div class="demo-row">'
+            .Controller::link('/rental/contract?id='.$basis['target'],'Карточка нового договора')
+            .' · '.self::file(['id'=>$basis['reference']['signed_target']['id'],'name'=>'Подписанный экземпляр'])
+            .'</div>';
+    }
+
+    private static function successorSelection(array $basis,array $options): string
+    {
+        $file=$basis['reference']['signed_target'] ?? null;
+        $target=(string)($basis['target'] ?? '0');
+        if ($file!==null) return $target.':'.$file['id'].':'.$file['sha256'];
+        foreach (array_keys($options) as $key) {
+            if (str_starts_with((string)$key,$target.':')) return (string)$key;
+        }
+        return '0';
     }
 
     private static function successors(array $old): array
     {
-        $rows=Controller::query("SELECT c.id,c.number FROM contracts c
+        $rows=Controller::query("SELECT c.id,c.number,
+                (SELECT GROUP_CONCAT(o.name ORDER BY o.name SEPARATOR ', ')
+                    FROM contract_objects co JOIN rental_objects o ON o.id=co.object_id
+                    WHERE co.contract_id=c.id) objects
+            FROM contracts c
             WHERE c.party_id=? AND c.start_date>? AND c.signed=1
                 AND c.status IN ('sent','active')
                 AND EXISTS (SELECT 1 FROM rental_files f WHERE f.entity_type='contract'
                     AND f.entity_id=c.id AND f.kind='signed-contract')
             ORDER BY c.id",[$old['party_id'],$old['start_date']]);
-        $options=['0'=>$rows?'Выберите договор':'Нет подписанных договоров'];
-        foreach ($rows as $row) $options[$row['id']]='№ '.$row['number'];
-        return $options;
+        $options=$documents=[];
+        $readable=Access::readableContractIds(array_column($rows,'id'));
+        foreach ($rows as $row) {
+            if (!isset($readable[$row['id']])) continue;
+            try {
+                $file=Evidence::findLatest(DB::pdo(),'contract',(int)$row['id'],'signed-contract');
+            } catch (\RuntimeException $error) {
+                if ($error instanceof \PDOException) throw $error;
+                continue;
+            }
+            if (!$file) continue;
+            $key=$row['id'].':'.$file['id'].':'.$file['sha256'];
+            $options[$key]='Карточка № '.$row['number'].($row['objects']?' · '.$row['objects']:'');
+            $documents[]=[
+                Controller::link('/rental/contract?id='.$row['id'],'№ '.$row['number']),
+                View::e($row['objects'] ?: '—'),
+                self::file(['id'=>$file['id'],'name'=>$file['filename']]),
+            ];
+        }
+        $copies=$documents?'<details class="registry-ui-form-disclosure">'
+            .'<summary class="btn btn-secondary">Подписанные экземпляры новых договоров</summary>'
+            .'<div class="registry-ui-form-section">'.Controller::table(['Карточка','Помещения','Подписанный файл'],$documents)
+            .'</div></details>':'';
+        return [['0'=>$options?'Выберите договор':'Нет подписанных договоров']+$options,$copies];
     }
 }

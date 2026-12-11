@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{Importer, SecurityDeposit, SecurityDepositEvidence};
+use Modules\Rental\{FinalSettlement, Importer, SecurityDeposit, SecurityDepositCard, SecurityDepositEvidence, Service};
 
 function check(bool $result,string $message): void {
     if (!$result) throw new RuntimeException($message);
@@ -53,17 +53,20 @@ try {
     $add->execute([$target,'D20-TO-'.$target,$party,'2020-02-04','2020-12-31','active']);
     $old=['id'=>$source,'number'=>'D20-FROM-'.$source,'party_id'=>$party,'start_date'=>'2020-01-01','signed'=>1];
     $new=['id'=>$target,'number'=>'D20-TO-'.$target,'party_id'=>$party,'start_date'=>'2020-02-04','signed'=>1,'status'=>'active'];
-    $makeFile=static function(string $entity,int $id,string $kind) use($db,&$paths): void {
+    $makeFile=static function(string $entity,int $id,string $kind) use($db,&$paths): array {
         $file=bin2hex(random_bytes(16));
         $name=$file.'.pdf';
         $path=APP_ROOT.'/.local/documents/'.$name;
         file_put_contents($path,'Test evidence '.$file);
         $paths[]=$path;
-        $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
-            VALUES(?,?,?,1,?,'Evidence.pdf',?,?,'application/pdf')")
-            ->execute([$file,$entity,$id,$kind,$name,hash_file('sha256',$path)]);
+        $sha=hash_file('sha256',$path);
+        $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime,upload_order)
+            VALUES(?,?,?,1,?,'Evidence.pdf',?,?,'application/pdf',
+                (SELECT COALESCE(MAX(f.upload_order),0)+1 FROM (SELECT upload_order FROM rental_files) f))")
+            ->execute([$file,$entity,$id,$kind,$name,$sha]);
+        return ['id'=>$file,'sha256'=>$sha];
     };
-    $makeFile('contract',$target,'signed-contract');
+    $signedTarget=$makeFile('contract',$target,'signed-contract');
     SecurityDepositEvidence::successor($db,$old,$new,['source_number'=>$old['number'],'target_number'=>$new['number']]);
     try {
         SecurityDepositEvidence::successor($db,$old,$new,['source_number'=>$old['number'],'target_number'=>'unrelated']);
@@ -86,7 +89,61 @@ try {
     $proof=SecurityDeposit::read($db,$old);
     check($proof['received']==='100000.00' && !$proof['unverified'] && $proof['free']==='100000.00',
         'An identified, allocated bank receipt is real coverage.');
-    echo "PASS deposit evidence, exact refund purpose and D20 linkage across a gap.\n";
+
+    $agreement=$makeFile('contract',$source,FinalSettlement::AGREEMENT_FILE)+[
+        'state'=>'signed','signed_on'=>'2020-01-31'];
+    $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative)
+        VALUES('rental_closing_basis',?,?,1)")
+        ->execute([(string)$source,Importer::json(compact('agreement'))]);
+    $signIn=static function(string $role) use($db): void {
+        $db->prepare("INSERT INTO users(name,username,role,password_hash,active)
+            VALUES('D20 test',?,?,?,1)")->execute([bin2hex(random_bytes(6)).'@test.invalid',$role,'unused']);
+        $_SESSION=['user_id'=>(int)$db->lastInsertId(),'auth_version'=>1];
+    };
+    $signIn('lawyer');
+    $input=['id'=>$source,'version'=>1,'command_key'=>bin2hex(random_bytes(16)),'mode'=>'transfer',
+        'amount'=>'100000.00','target'=>$target.':'.$signedTarget['id'].':'.$signedTarget['sha256'],
+        'source_number'=>$old['number'],'target_number'=>'D20-LEGAL-'.(string)$target,
+        'target_signed_number'=>'D20-LEGAL-'.(string)$target,'target_verified'=>'1',
+        'rent_amount'=>'9523,81','rent_period'=>'2020-03','confirmed'=>'1','reason'=>'Пункт 3 подписанного D20'];
+    $reject=static function(string $action,array $fields,int $status) use($input): void {
+        try {
+            Service::command($action,array_replace($input,['command_key'=>bin2hex(random_bytes(16))],$fields));
+        } catch (RuntimeException $error) {
+            check($error->getCode()===$status,'Unexpected rejection: '.$error->getMessage());
+            return;
+        }
+        throw new LogicException('Invalid D20 command succeeded.');
+    };
+    $reject(SecurityDeposit::BASIS,['target_verified'=>''],422);
+    $reject(SecurityDeposit::BASIS,['target_signed_number'=>'another legal number'],422);
+    $reject(SecurityDeposit::BASIS,['rent_period'=>'2021-01'],422);
+    $reject(SecurityDeposit::BASIS,['rent_amount'=>'100000.00'],422);
+    $reject(SecurityDeposit::BASIS,['amount'=>'100000.01'],409);
+    $reject(SecurityDeposit::BASIS,['target'=>$target.':'.$agreement['id'].':'.$agreement['sha256']],409);
+    $result=Service::command(SecurityDeposit::BASIS,$input);
+    check($result['message']==='Расчёт раздельного зачёта сохранён.','The receipt must acknowledge the calculation only.');
+    check(Service::command(SecurityDeposit::BASIS,$input)===$result,'Retry must return the same command receipt.');
+
+    $basis=SecurityDeposit::basis($db,$source);
+    $signed=$basis['reference']['signed_target'];
+    check($basis['target']===$target && $signed['id']===$signedTarget['id'] && $signed['sha256']===$signedTarget['sha256']
+        && $signed['number']===$input['target_number'] && $basis['rent']['amount']==='9523.81' && $basis['rent']['period']==='2020-03',
+        'The legal number and calculation must be bound to the exact signed successor file.');
+    $reject(SecurityDeposit::BASIS,['version'=>2,'rent_amount'=>'','rent_period'=>'','target_number'=>$new['number']],409);
+    $makeFile('contract',$target,'signed-contract');
+    $reject(SecurityDeposit::BASIS,['version'=>2,'reason'=>'Повтор после замены подписанного файла'],409);
+    $signIn('accountant');
+    $reject(SecurityDeposit::BASIS,['version'=>2],403);
+    $reject(SecurityDeposit::TRANSFER,['version'=>2,'target'=>$target],409);
+    $before=SecurityDeposit::read($db,$old);
+    check($before['free']==='100000.00' && !$before['moves'] && !SecurityDeposit::movements($db,$target),
+        'Preparing a split cannot move or reuse any money.');
+    $preview=SecurityDepositCard::action($source,SecurityDeposit::TRANSFER);
+    check(str_contains($preview,'Зачёт пока не проведён.') && !str_contains($preview,'action="/rental/action"'),
+        'The old transfer dialog must show the split without submitting a transfer.');
+
+    echo "PASS deposit evidence, legacy D20, split preparation, permissions and no transfer.\n";
 } finally {
     $db->rollBack();
     foreach ($paths as $path) if (is_file($path)) unlink($path);
