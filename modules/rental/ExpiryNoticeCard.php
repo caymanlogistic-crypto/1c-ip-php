@@ -43,7 +43,7 @@ final class ExpiryNoticeCard
         $notice=ExpiryNotice::read(DB::pdo(),$id,$end);
         if (isset($_GET['download'])) {
             if (!$notice) throw new RuntimeException('Проект уведомления не найден.',404);
-            self::download($notice);
+            self::download($contract,$notice);
         }
         return self::content($contract,$end,$notice);
     }
@@ -236,13 +236,14 @@ final class ExpiryNoticeCard
         return (new \DateTimeImmutable($value))->format('d.m.Y H:i').' МСК';
     }
 
-    private static function download(array $notice): never
+    private static function download(array $contract,array $notice): never
     {
-        $offer=$notice['offer'];
+        $db=DB::pdo();
+        $offer=ExpiryNotice::wordOffer($db,$contract,$notice);
         $target=tempnam(APP_ROOT.'/runtime/tmp','expiry-');
         if ($target===false) throw new RuntimeException('Не удалось подготовить Word.');
         try {
-            ExpiryNoticeWord::build(DB::pdo(),$offer,$target);
+            ExpiryNoticeWord::build($db,$offer,$target);
             header('Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document');
             header('Content-Disposition: attachment; filename="notice-'.$offer['template'].'.docx"');
             header('Cache-Control: private, no-store');

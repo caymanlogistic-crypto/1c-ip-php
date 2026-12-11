@@ -2,45 +2,81 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 use App\{DB,Http,PagePolicy};
-use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms,ClosingWord,ExpiryNoticeWord};
+use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms,ClosingWord,ExpiryNotice,ExpiryNoticeWord};
 set_exception_handler(static function(Throwable $e):void{fwrite(STDERR,$e->getMessage().' @ '.$e->getFile().':'.$e->getLine().PHP_EOL);exit(1);});
 $db=DB::pdo();$receipt=json_decode(file_get_contents(APP_ROOT.'/.local/copy-verification.json'),true,512,JSON_THROW_ON_ERROR);
 if($db->query('SELECT DATABASE()')->fetchColumn()!==$receipt['database']||!str_starts_with($receipt['database'],'ipphp_task_')||realpath($receipt['app_root'])!==APP_ROOT||!$receipt['isolated_test_data'])throw new RuntimeException('Isolated verified data required');
 function ok(bool $v,string $m):void{if(!$v)throw new RuntimeException($m);}
-function assertNailForms(PDO $db,array &$created,string $out): void
+function assertExpiryNoticeForms(PDO $db,string $out): void
 {
     $offer=[
         'template'=>'D26','number'=>'WORD-142','notice_date'=>'2026-12-09','signer'=>'Яковлев А. А.',
         'landlord'=>'ИП Яковлев Андрей Анатольевич','landlord_ids'=>'ИНН 390613939405','landlord_address'=>'Москва',
         'party'=>'ООО «Проверка уведомления»','recipient'=>'2BM-6319212219-631901001-201702010332330584195',
-        'recipient_title'=>'Директору','contract_number'=>'142','contract_date'=>'2026-01-01','old_end'=>'2026-12-31',
+        'recipient_title'=>'Директору','recipient_name'=>'Петрову Петру Петровичу',
+        'contract_number'=>'142','contract_date'=>'2026-01-01','old_end'=>'2026-12-31',
         'new_start'=>'2027-01-01','new_end'=>'2027-11-30','response_due'=>'2026-12-20','vat'=>'5',
-        'price_basis'=>'Согласование с Яковлевым соблюдено','new_amount'=>'10500.00','security_amount'=>'10500.00',
+        'price_basis'=>'Согласование с Яковлевым соблюдено','new_amount'=>'10500.00','security_amount'=>'21000.00',
         'renewal_basis'=>'Согласованнее с Яковлевым А.А. соблюдено','notice_basis'=>'',
         'utilities_terms'=>'оплачивается отдельным счетом после окончания отчетного периода','index_terms'=>'не более 10% в год',
     ];
     foreach (['D26','D27'] as $mode) {
         $path=$out.'/notice-'.strtolower($mode).'.docx';
-        ExpiryNoticeWord::build($db,array_replace($offer,['template'=>$mode]),$path);
+        $notice=array_replace($offer,['template'=>$mode]);
+        if ($mode==='D27') $notice['recipient_title']='Руководитель';
+        ExpiryNoticeWord::build($db,$notice,$path);
         $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
-        ok(str_contains($text,'преимущественным правом') && str_contains($text,'20.12.2026')
+        ok(str_contains($text,'преимущественным правом') && str_contains($text,'Петрову Петру Петровичу')
             && str_contains($text,'ООО «Проверка уведомления»') && !str_contains($text,'2BM-')
             && str_contains($text,'Пунктом 5.2.20.') && str_contains($text,'не чаще одного раза в год')
             && str_contains($text,'5 (пяти) банковских дней') && !str_contains($text,'соблюдено')
             && str_contains($text,'ОГРНИП') && !str_contains($text,'{{'),
             'The complete expiry form uses printable recipient and agreed dates');
-        ok(str_contains($text,$mode==='D26'?'остаются без изменения':'НДС по ставке 5% в размере 500,00'),
-            'Both expiry forms use their own terms');
+        if ($mode==='D26') {
+            ok(str_contains($text,'Директору') && str_contains($text,'20.12.2026')
+                && str_contains($text,'остаются без изменения'),'A notice without indexation retains its dates and terms');
+        } else {
+            ok(str_contains($text,'Генеральному директору') && str_contains($text,'09.12.2026 г.')
+                && str_contains($text,'01.01.2026 г.') && str_contains($text,'«31» декабря 2026 года')
+                && str_contains($text,'«01» января 2027 года') && str_contains($text,'«30» ноября 2027 года')
+                && str_contains($text,'«20» декабря 2026 года'),'D27 uses the original salutation and date formats');
+            ok(str_contains($text,'НДС по ставке 5% в размере 500,00')
+                && preg_match('/Обеспечительный платеж:.*?двадцать тысяч.*?НДС по ставке 5% в размере 1[\p{Z}\s]?000,00/u',$text)===1,
+                'D27 prints distinct rent and confirmed deposit amounts with VAT');
+        }
     }
     $path=$out.'/notice-d27-existing.docx';
-    $legacy=array_replace($offer,['template'=>'D27','payment_terms'=>'в Договоре аренды','security_terms'=>'в Договоре аренды','security_amount'=>null]);
+    $legacy=array_replace($offer,['template'=>'D27','recipient_title'=>'','recipient_name'=>'',
+        'payment_terms'=>'в Договоре аренды','security_terms'=>'в Договоре аренды','security_amount'=>null]);
     ExpiryNoticeWord::build($db,$legacy,$path);
     $legacyText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
     ok(str_contains($legacyText,'Порядок оплаты: Арендная плата вносится ежемесячно, не позднее 25-го числа')
         && str_contains($legacyText,'Обеспечительный платеж: размер будет указан в проекте нового договора.')
+        && str_contains($legacyText,'Генеральному директору') && !str_contains($legacyText,'Петрову')
         && !str_contains($legacyText,'в Договоре аренды в Договоре аренды'),
         'A saved notice prints its payment terms and leaves an unknown deposit for the new contract');
 
+    $party=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM parties')->fetchColumn();
+    $contractId=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM contracts')->fetchColumn();
+    $contract=['id'=>$contractId,'status'=>'active','end_date'=>$offer['old_end'],'party_id'=>$party,
+        'amount'=>'10000.00','source_json'=>'{"imported":true}'];
+    $notice=['state'=>'draft','review'=>['stage'=>'legal'],'old_end'=>$offer['old_end'],'offer'=>$legacy+['party_id'=>$party]];
+    DirectoryDetails::store($db,'parties',$party,['signer'=>'Первый Контакт','signer_position'=>'Менеджер']);
+    ok(ExpiryNotice::wordOffer($db,$contract,$notice)===$notice['offer'],'D27 does not substitute a different position');
+    DirectoryDetails::store($db,'parties',$party,['signer'=>'Петров Пётр Петрович','signer_position'=>'Генеральный Директор']);
+    InitialInvoice::confirmLegalSecurityMultiple($db,['id'=>1],$contract,['multiple'=>2,'command_key'=>bin2hex(random_bytes(16))]);
+    $enriched=ExpiryNotice::wordOffer($db,$contract,$notice);
+    ok($enriched['recipient_name']==='Петров Пётр Петрович' && $enriched['security_amount']==='21000.00',
+        'A D27 draft already with the lawyer can use verified registry fields');
+    foreach (['accounting','approved'] as $stage) {
+        $archived=array_replace($notice,['review'=>['stage'=>$stage]]);
+        ok(ExpiryNotice::wordOffer($db,$contract,$archived)===$notice['offer'],
+            'Later D27 review stages retain the saved offer data');
+    }
+}
+
+function assertNailForms(PDO $db,array &$created,string $out): void
+{
     $id=fixture('Офис',partyType:'person',documentDate:'2026-11-18',asApartment:true);
     $contract=Service::get($db,'contracts',$id);
     ok(\Modules\Rental\ApartmentLease::marked($contract),'The contract retains the apartment form without changing the property type');
@@ -727,6 +763,13 @@ function assertPersonParkingRenewal(PDO $db,string $out): void
 
 $created=[];$db->beginTransaction();
 try{
+    $out=APP_ROOT.'/.local/generated';
+    if (!is_dir($out)) mkdir($out,0700,true);
+    if (in_array('--expiry-notice-only',$argv,true)) {
+        assertExpiryNoticeForms($db,$out);
+        echo "PASS: D26, indexed D27, and legacy D27 with unconfirmed data\n";
+        return;
+    }
     if (in_array('--owner-template-only',$argv,true)) {
         assertOwnerTemplates($db,$created);
         echo "PASS: owner replacement, permissions, replay, single slot, stale Word request, new act, frozen generated evidence and legacy signatures\n";
@@ -739,11 +782,9 @@ try{
     }
     assertDraftDownload($db);
     assertDraftDownload($db,'company');
-    $out=APP_ROOT.'/.local/generated';
-    if (!is_dir($out)) mkdir($out,0700,true);
-
     assertParkingIndexationWord($db,$created);
     assertPersonParkingRenewal($db,$out);
+    assertExpiryNoticeForms($db,$out);
     assertNailForms($db,$created,$out);
 
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'
