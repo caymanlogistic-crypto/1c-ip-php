@@ -52,6 +52,6 @@ final class AddendumCorrectionCard
         }
         return RentalUI::modal($title, $body.'</form>',
             '<button type="submit" form="'.$form.'" class="btn btn-primary">'.View::e($button).'</button>',
-            'approvals', closeLabel:'Вернуться', confirmation:true);
+            'approvals', closeLabel:'Вернуться');
     }
 }
