@@ -73,6 +73,11 @@ try {
     check(YakovlevRentalDraft::outgoingStatus($signed+['AmendmentRequestMetadata'=>['AmendmentFlags'=>'Requested']],$out,$main,$buyer)==='review',
         'A request to correct the document is not a clean signature.');
     rejected(fn()=>YakovlevRentalDraft::outgoingStatus(array_replace($signed,['CounteragentBoxId'=>$other]),$out,$main,$buyer));
+    $agreement=array_replace($signed,['TypeNamedId'=>'SupplementaryAgreement']);
+    check(YakovlevRentalDraft::outgoingStatus($agreement,$out,$main,$buyer)==='signed',
+        'A matched outgoing addendum can use the dedicated Diadoc document type.');
+    rejected(fn()=>YakovlevRentalDraft::outgoingStatus($agreement,$out,$main,$other));
+    rejected(fn()=>YakovlevRentalDraft::outgoingStatus(array_replace($signed,['TypeNamedId'=>'Contract']),$out,$main,$buyer));
 } finally {
     foreach ($files as $file) unlink($file['path']);
 }
