@@ -8,6 +8,8 @@ use RuntimeException;
 
 final class ExpiryNoticeWord
 {
+    public const DIRECTOR_TITLE='Генеральному директору';
+
     private const TEMPLATES=[
         'D26'=>['expiry-d26.docx','d67660ccebb6e6378c56838b1dd229908b34a1d9d27e78031ae472296001ec43'],
         'D27'=>['expiry-d27.docx','61c7c3b66667b11f6eafd038ccfb28aeebca4f540ae04d44ef010d429151e18c'],
@@ -57,10 +59,7 @@ final class ExpiryNoticeWord
             $values['recipient_title']=$title==='' ? 'Руководителю' : $title;
             $values['unchanged_terms']='Размер постоянной арендной платы и обеспечительного платежа остаются без изменения.';
         } else {
-            $values['recipient_title']=match (mb_strtolower($title)) {
-                '', 'руководитель', 'руководителю', 'генеральный директор'=>'Генеральному директору',
-                default=>$title,
-            };
+            $values['recipient_title']=self::indexedRecipientTitle($title);
             $values['new_amount']=self::amount($offer['new_amount'],$vat,$reference);
             $payment=self::term($offer['payment_terms'] ?? '');
             $values['payment_terms']=$payment===''
@@ -74,6 +73,15 @@ final class ExpiryNoticeWord
         DocxTemplate::build($path,$values,'expiry',$target,[
             'landlord','number','notice_date','party','contract_number','contract_date','old_end','new_start','new_end','response_due','signer',
         ]);
+    }
+
+    public static function indexedRecipientTitle(string $title): string
+    {
+        $title=trim($title);
+        return match (mb_strtolower($title)) {
+            '', 'руководитель', 'руководителю', 'генеральный директор', 'генеральному директору'=>self::DIRECTOR_TITLE,
+            default=>$title,
+        };
     }
 
     private static function term(string $value): string

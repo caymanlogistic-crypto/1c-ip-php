@@ -68,6 +68,13 @@ function assertExpiryNoticeForms(PDO $db,string $out): void
     $enriched=ExpiryNotice::wordOffer($db,$contract,$notice);
     ok($enriched['recipient_name']==='Петров Пётр Петрович' && $enriched['security_amount']==='21000.00',
         'A D27 draft already with the lawyer can use verified registry fields');
+    foreach (['Руководитель','Генеральному директору','Финансовому директору'] as $title) {
+        $addressed=$notice;
+        $addressed['offer']['recipient_title']=$title;
+        $name=ExpiryNotice::wordOffer($db,$contract,$addressed)['recipient_name'];
+        ok($name===($title==='Финансовому директору'?'':'Петров Пётр Петрович'),
+            'A verified general director is only used for the standard or explicit general director addressee');
+    }
     foreach (['accounting','approved'] as $stage) {
         $archived=array_replace($notice,['review'=>['stage'=>$stage]]);
         ok(ExpiryNotice::wordOffer($db,$contract,$archived)===$notice['offer'],

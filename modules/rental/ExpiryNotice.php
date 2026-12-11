@@ -82,16 +82,23 @@ final class ExpiryNotice
             || $contract['status']!=='active' || $contract['end_date']!==$notice['old_end']
             || (int)$contract['party_id']!==(int)$offer['party_id']) return $offer;
 
-        if (trim($offer['recipient_name'] ?? '')==='') {
+        if (trim($offer['recipient_name'] ?? '')===''
+            && ExpiryNoticeWord::indexedRecipientTitle($offer['recipient_title'] ?? '')===ExpiryNoticeWord::DIRECTOR_TITLE) {
             $details=DirectoryDetails::read($db,'parties',(int)$offer['party_id']);
-            if (mb_strtolower(trim($details['signer_position'] ?? ''))==='генеральный директор'
-                && trim($details['signer'] ?? '')!=='') $offer['recipient_name']=$details['signer'];
+            $name=self::directorName($details);
+            if ($name!=='') $offer['recipient_name']=$name;
         }
         if (!isset($offer['security_amount'])) {
             $multiple=InitialInvoice::legalSecurityMultiple($db,$contract);
             if ($multiple!==null) $offer['security_amount']=InitialInvoice::securityAmount($offer['new_amount'],$multiple);
         }
         return $offer;
+    }
+
+    private static function directorName(array $details): string
+    {
+        return mb_strtolower(trim($details['signer_position'] ?? ''))==='генеральный директор'
+            ? trim($details['signer'] ?? '') : '';
     }
 
     public static function reviewOwner(string $stage): string
@@ -336,10 +343,15 @@ final class ExpiryNotice
             $texts[$field]=DirectoryDetails::text($input,$field,600);
         }
         $details=DirectoryDetails::read($db,'parties',(int)$party['id']);
+        $recipientName=$details['signer'] ?? '';
+        if ($mode!=='same') {
+            $recipientName=ExpiryNoticeWord::indexedRecipientTitle($texts['recipient_title'])===ExpiryNoticeWord::DIRECTOR_TITLE
+                ? self::directorName($details) : '';
+        }
         $securityMultiple=InitialInvoice::legalSecurityMultiple($db,$contract);
         return $texts+[
             'party_document_name'=>DirectoryRules::partyDocumentName($party,$details),
-            'recipient_name'=>$details['signer'] ?? '',
+            'recipient_name'=>$recipientName,
             'vat'=>$sender['vat'],
             'security_amount'=>$securityMultiple===null ? null : InitialInvoice::securityAmount($amount,$securityMultiple),
             'contract_id'=>(int)$contract['id'],'party_id'=>(int)$party['id'],'party'=>$party['name'],'channel'=>$channel,'recipient'=>$recipient,
