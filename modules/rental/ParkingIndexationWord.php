@@ -16,7 +16,7 @@ final class ParkingIndexationWord
     private const HASHES = [
         self::KIND => 'bf8455ed014637d009195b3e522b5defd91bd883223808cf175bc8ceb854a9c8',
         self::RENEWAL_KIND => '868c1e5bb3fcc982d02f9b1b640ac74c591caf9c6d85448c85eac7320d57a43f',
-        self::EXTENSION_KIND => '82b7bd0eb2a391f603ddfd5be2d8da9e6da4cab82d422e4bb00ec39f1561a539',
+        self::EXTENSION_KIND => '2ffc493be5f9bbcef55c01db928623d864c29b87982de7ff3f1739272d4528c2',
     ];
 
     private const COMMON_FIELDS = [
@@ -160,6 +160,10 @@ final class ParkingIndexationWord
         if (in_array('',array_map(static fn($field): string => trim((string)$field),$values),true)) {
             throw new RuntimeException('Заполните реквизиты арендатора, арендодателя и его основной банковский счёт, если он указан в форме ДС.',422);
         }
+        if ($kind===self::EXTENSION_KIND) {
+            $values['party_person_requisites']=$personRenewal
+                ? self::personRequisites($db,(int)$party['id'],$details['passport'] ?? '') : '';
+        }
         $hash=self::HASHES[$kind];
         $path=__DIR__.'/templates/'.$kind.'.docx';
         if (!is_file($path) || !hash_equals($hash,hash_file('sha256',$path))) {
@@ -171,6 +175,23 @@ final class ParkingIndexationWord
             'values'=>$values,
             'phrases'=>$personRenewal?['м.п.'=>'']:[],
         ];
+    }
+
+    private static function personRequisites(PDO $db,int $partyId,string $passport): string
+    {
+        $query=$db->prepare('SELECT bank,account,bik,correspondent_account FROM party_bank_accounts
+            WHERE party_id=? AND operational=1 ORDER BY id LIMIT 1');
+        $query->execute([$partyId]);
+        $bank=$query->fetch() ?: [];
+        $lines=[];
+        if (trim($passport)!=='') {
+            $lines[]=preg_match('/^паспорт\b/iu',trim($passport)) ? trim($passport) : 'Паспорт: '.trim($passport);
+        }
+        foreach (['account'=>'Р/с','bank'=>'Банк','correspondent_account'=>'К/с','bik'=>'БИК'] as $field=>$label) {
+            $value=trim((string)($bank[$field] ?? ''));
+            if ($value!=='') $lines[]=$label.': '.$value;
+        }
+        return implode("\n",$lines);
     }
 
     private static function rentText(array $rent,string $vat,string $reference): string
