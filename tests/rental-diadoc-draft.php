@@ -49,6 +49,30 @@ try {
     $changed=$entities;
     $changed[0]['Content']['Data']=base64_encode('%PDF-1.4 changed');
     rejected(fn()=>YakovlevRentalDraft::message(array_replace($message,['Entities'=>$changed]),$seller,$buyer,$files,true));
+    $out='00000000-0000-0000-0000-000000000008';
+    $main='00000000-0000-0000-0000-000000000009';
+    $entities[0]['EntityId']=$main;
+    $entities[0]['FileName']='Дополнительное соглашение №4.pdf';
+    $outgoing=array_replace($message,['MessageId'=>$out,'Entities'=>$entities,'IsDraft'=>false]);
+    check(YakovlevRentalDraft::message($outgoing,$seller,$buyer,$files,false)===$out
+        && YakovlevRentalDraft::signatureEntity($outgoing,$files)===$main,'A renamed outgoing file matches the approved bytes and exact attachment.');
+    rejected(fn()=>YakovlevRentalDraft::message(array_replace($message,['Entities'=>$entities]),$seller,$buyer,$files,true));
+    rejected(fn()=>YakovlevRentalDraft::message(array_replace($outgoing,['Entities'=>$changed]),$seller,$buyer,$files,false));
+    $document=['MessageId'=>$out,'EntityId'=>$main,'CounteragentBoxId'=>$buyer,'DocumentDirection'=>'Outbound',
+        'SendTimestampTicks'=>'12345','TypeNamedId'=>'Nonformalized','SenderSignatureStatus'=>'SenderSignatureCheckedAndValid'];
+    foreach ([
+        ['WaitingForRecipientSignature','sent'],['WithRecipientSignature','signed'],
+        ['RecipientSignatureRequestRejected','rejected'],['WithRecipientPartiallySignature','review'],
+    ] as [$response,$status]) {
+        check(YakovlevRentalDraft::outgoingStatus($document+['RecipientResponseStatus'=>$response],$out,$main,$buyer)===$status,
+            'Recipient response maps to its own state.');
+    }
+    $signed=$document+['RecipientResponseStatus'=>'WithRecipientSignature'];
+    check(YakovlevRentalDraft::outgoingStatus($signed+['RevocationStatus'=>'RevocationAccepted'],$out,$main,$buyer)==='revoked',
+        'Revocation takes precedence over an earlier signature.');
+    check(YakovlevRentalDraft::outgoingStatus($signed+['AmendmentRequestMetadata'=>['AmendmentFlags'=>'Requested']],$out,$main,$buyer)==='review',
+        'A request to correct the document is not a clean signature.');
+    rejected(fn()=>YakovlevRentalDraft::outgoingStatus(array_replace($signed,['CounteragentBoxId'=>$other]),$out,$main,$buyer));
 } finally {
     foreach ($files as $file) unlink($file['path']);
 }

@@ -232,6 +232,13 @@ final class AddendumController {
         $delivery=Delivery::presentation(\App\DB::pdo(),'document',$id);
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         $body.=PacketEdoDelivery::afterEmail(\App\DB::pdo(),'document',$d);
+        $edo=AddendumEdoStatus::forDocument(DB::pdo(),$d);
+        if (($edo['status']??null)==='signed') {
+            $next=$d['status']==='approved'
+                ?'Сверьте подписанный файл с согласованной редакцией. Подтвердите отправку в окне «Отправить ДС и счета», затем приложите подписанный файл.'
+                :'Сверьте подписанный файл с согласованной редакцией и приложите его перед применением условий.';
+            $body.=RentalUI::alert($edo['label'],$next,'info');
+        }
         $body.=RentalUI::notice();
         $body.=($manual && $d['status']!=='cancelled')
             ? RentalUI::alert(ManualAddendum::stage($d),ManualAddendum::reason($d) ?: 'Условия договора обновлены.', $d['applied']?'info':'warning')
@@ -251,7 +258,7 @@ final class AddendumController {
             ],
             [
                 'Стадия',
-                ManualAddendum::stage($d)
+                $edo['label']??ManualAddendum::stage($d)
             ],
             [
                 'Начало новых условий',

@@ -124,6 +124,6 @@ final class ApprovalRegistry
             :'SELECT o.name FROM document_terms t JOIN rental_objects o ON o.id=t.object_id WHERE t.document_id=? ORDER BY o.id',[$record['id']]);
         if ($kind==='contract' && ($draft=ContractDraft::input($record)) !== null) $objects=ContractDraft::objects(\App\DB::pdo(),$draft);
         return ['kind'=>$kind,'record'=>$record,'contract'=>$contract,'view'=>$view,'objects'=>implode(', ',array_column($objects,'name')),
-            'filter'=>$view['source']?'source:'.$view['stage']:$record['status']];
+            'filter'=>$view['source']?'source:'.$view['stage']:($view['edo_filter']??$record['status'])];
     }
 }

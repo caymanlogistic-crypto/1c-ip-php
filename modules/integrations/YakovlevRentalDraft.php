@@ -70,18 +70,61 @@ final class YakovlevRentalDraft
             throw new RuntimeException('Диадок вернул другой документ или ящик. Проверьте пакет в Диадоке.',409);
         }
         $expected=[];
-        foreach ($files as $index=>$file) $expected[$file['filename']]=[$file['sha256'],$file['need_recipient_signature'] ?? ($index===0)];
+        foreach ($files as $index=>$file) {
+            $key=$draft?$file['filename']:$file['sha256'];
+            $expected[$key][]=[$file['sha256'],$file['need_recipient_signature'] ?? ($index===0)];
+        }
         foreach ($message['Entities'] ?? [] as $entity) {
             if (($entity['EntityType'] ?? null)!=='Attachment') continue;
-            $name=$entity['FileName'] ?? '';
             $body=base64_decode((string)($entity['Content']['Data'] ?? ''),true);
-            if (!is_string($body) || !isset($expected[$name])
-                || $expected[$name]!==[hash('sha256',$body),!empty($entity['NeedRecipientSignature'])]) {
+            $hash=is_string($body)?hash('sha256',$body):'';
+            $key=$draft?($entity['FileName'] ?? ''):$hash;
+            $index=array_search([$hash,!empty($entity['NeedRecipientSignature'])],$expected[$key]??[],true);
+            if ($index===false) {
                 throw new RuntimeException('Состав вложений в Диадоке отличается от согласованного пакета.',409);
             }
-            unset($expected[$name]);
+            unset($expected[$key][$index]);
+            if (!$expected[$key]) unset($expected[$key]);
         }
         if ($expected) throw new RuntimeException('В Диадоке найдены не все файлы пакета.',409);
         return $id;
+    }
+
+    public static function signatureEntity(array $message,array $files): string
+    {
+        $matches=[];
+        foreach ($message['Entities']??[] as $entity) {
+            if (($entity['EntityType']??null)!=='Attachment' || empty($entity['NeedRecipientSignature'])) continue;
+            $content=base64_decode((string)($entity['Content']['Data']??''),true);
+            $id=self::box($entity['EntityId']??null);
+            if ($id!==null && is_string($content) && hash_equals($files[0]['sha256'],hash('sha256',$content))) {
+                $matches[]=$id;
+            }
+        }
+        if (count($matches)!==1) throw new RuntimeException('Диадок не подтвердил файл соглашения для проверки подписи.',409);
+        return $matches[0];
+    }
+
+    public static function outgoingStatus(array $document,string $messageId,string $entityId,string $recipient): string
+    {
+        if (self::box($document['MessageId']??null)!==$messageId || self::box($document['EntityId']??null)!==$entityId
+            || self::box($document['CounteragentBoxId']??null)!==$recipient
+            || ($document['DocumentDirection']??null)!=='Outbound' || empty($document['SendTimestampTicks'])
+            || ($document['TypeNamedId']??null)!=='Nonformalized' || !empty($document['IsDeleted'])) {
+            throw new RuntimeException('Диадок не подтвердил исходящее соглашение в указанном ящике.',409);
+        }
+        if (($document['RevocationStatus']??null)==='RevocationAccepted') return 'revoked';
+        foreach (['AmendmentRequestMetadata','RecipientResponseAmendmentRequestMetadata'] as $name) {
+            if (!in_array($document[$name]['AmendmentFlags']??'None',['None',0],true)) return 'review';
+        }
+        if (!in_array($document['RevocationStatus']??'RevocationStatusNone',
+            ['RevocationStatusNone','RevocationRejected'],true)) return 'review';
+        return match ($document['RecipientResponseStatus']??null) {
+            'WithRecipientSignature'=>($document['SenderSignatureStatus']??null)==='SenderSignatureCheckedAndValid'?'signed':'review',
+            'RecipientSignatureRequestRejected'=>'rejected',
+            'InvalidRecipientSignature','WithRecipientPartiallySignature'=>'review',
+            'WaitingForRecipientSignature'=>'sent',
+            default=>'review',
+        };
     }
 }
