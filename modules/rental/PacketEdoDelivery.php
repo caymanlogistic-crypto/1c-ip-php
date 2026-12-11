@@ -34,6 +34,11 @@ final class PacketEdoDelivery
         return PartyDeliveryChannel::read($db,(int)self::party($db,$kind,$record)['id'])['mode'];
     }
 
+    public static function activeUnsignedContract(string $kind,array $record): bool
+    {
+        return $kind==='contract' && $record['status']==='active' && empty($record['signed']);
+    }
+
     public static function afterEmail(PDO $db,string $kind,array $record): string
     {
         if ($record['status']!=='sent' || (Auth::user()['role'] ?? '')!=='accountant') return '';
@@ -85,7 +90,9 @@ final class PacketEdoDelivery
             if (!self::canCheck($old)) throw new RuntimeException('Черновик Диадока ещё не подтверждён.',409);
             return ['id'=>$id,'edo_intent'=>$old['id'],'edo_check'=>true];
         }
-        if ($record['status']!=='approved') throw new RuntimeException('Пакет ещё не подтверждён бухгалтером.',409);
+        if ($record['status']!=='approved' && !self::activeUnsignedContract($kind,$record)) {
+            throw new RuntimeException('Пакет ещё не подтверждён бухгалтером.',409);
+        }
         $party=self::party($db,$kind,$record);
         $channel=PartyDeliveryChannel::read($db,(int)$party['id']);
         if ($channel['mode']==='email') throw new RuntimeException('Выберите ЭДО в карточке контрагента.',409);
@@ -93,6 +100,9 @@ final class PacketEdoDelivery
         if (($approved['state'] ?? '')!=='confirmed') throw new RuntimeException('Подтвердите актуальный пакет.',409);
         $packet=PacketInvoiceSelection::forCommand($approved,$input);
         $invoiceIds=array_map('intval',$packet['invoice_ids']);
+        if (self::activeUnsignedContract($kind,$record) && $invoiceIds) {
+            throw new RuntimeException('Счета по действующему договору отправляются отдельно из раздела «Счета и оплаты».',409);
+        }
         if ($old && in_array($old['status'],['claimed','unknown'],true)) {
             throw new RuntimeException('Сначала проверьте результат прежней попытки в Диадоке.',409);
         }
@@ -137,11 +147,12 @@ final class PacketEdoDelivery
 
     private static function verify(PDO $db,array $intent,array $record,array $payload,bool $check=false): void
     {
+        $kind=$intent['entity_type'];
         if (!hash_equals($intent['baseline_hash'],hash('sha256',Importer::canonicalJson($payload)))
-            || (int)$record['version']!==(int)$intent['entity_version'] || $record['status']!=='approved') {
+            || (int)$record['version']!==(int)$intent['entity_version']
+            || ($record['status']!=='approved' && !self::activeUnsignedContract($kind,$record))) {
             throw new RuntimeException('Подтверждённый пакет изменился.',409);
         }
-        $kind=$intent['entity_type'];
         $party=self::party($db,$kind,$record);
         if ((!$check && Importer::canonicalJson(PartyDeliveryChannel::read($db,(int)$party['id']))!==Importer::canonicalJson($payload['channel']))
             || Importer::canonicalJson(PartyDeliveryChannel::edoRecipient($party))!==Importer::canonicalJson($payload['recipient'])) {
@@ -188,7 +199,9 @@ final class PacketEdoDelivery
             $record=self::record($kind,(int)$intent['entity_id']);
             if ($check) {
                 if (!self::canCheck($intent)) throw new RuntimeException('Черновик Диадока ещё не подтверждён.',409);
-                if ($record['status']==='approved') self::verify($db,$intent,$record,self::payload($intent),true);
+                if ($record['status']==='approved' || self::activeUnsignedContract($kind,$record)) {
+                    self::verify($db,$intent,$record,self::payload($intent),true);
+                }
             } elseif ($intent['status']==='prepared') {
                 if ((int)$intent['actor_id']!==(int)$user['id']) throw new RuntimeException('Черновик подготовил другой бухгалтер.',403);
                 self::verify($db,$intent,$record,self::payload($intent));
@@ -238,10 +251,19 @@ final class PacketEdoDelivery
                 if (in_array($current['status'],['claimed','unknown'],true)) self::store($db,$id,'draft',$receipt);
                 return 'Пакет ещё в черновиках Диадока.';
             }
-            self::store($db,$id,'accepted',$receipt+['accepted'=>true,'outgoing_id'=>$result]);
+            if ($current['entity_type']==='document' && isset($receipt['observation']['outgoing_id'])
+                && $receipt['observation']['outgoing_id']!==$result['outgoing_id']) {
+                throw new RuntimeException('Исходящий пакет отличается от ранее проверенного. Сверьте его в Диадоке.',409);
+            }
+            if (in_array($receipt['observation']['status']??null,['review','rejected','revoked'],true)) {
+                return 'Соглашение требует сверки в Диадоке.';
+            }
+            self::store($db,$id,'accepted',$receipt+['accepted'=>true,'outgoing_id'=>$result['outgoing_id']]);
             $record=self::record($current['entity_type'],(int)$current['entity_id']);
             $party=self::party($db,$current['entity_type'],$record);
-            if ($record['status']==='approved' && PartyDeliveryChannel::read($db,(int)$party['id'])['mode']==='edo') {
+            if (self::activeUnsignedContract($current['entity_type'],$record)) {
+                self::verify($db,$current,$record,$payload,true);
+            } elseif ($record['status']==='approved' && PartyDeliveryChannel::read($db,(int)$party['id'])['mode']==='edo') {
                 self::verify($db,$current,$record,$payload,true);
                 DeliveryRetry::completeEdoAccepted($db,$current,$payload,$user);
             }

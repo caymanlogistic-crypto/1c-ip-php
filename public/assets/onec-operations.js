@@ -63,13 +63,14 @@ window.OnecOperations = Object.freeze({
   });
   async function open(event) {
     const row = event.target.closest('[data-onec-payload]');
-    if (!row || event.target.closest('button,a,input,select,textarea')) return;
-    if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
+    if (!row || (!row.matches('[data-onec-subject]') && event.target.closest('button,a,input,select,textarea'))) return;
+    if (event.type === 'keydown' && (row.matches('[data-onec-subject]') || !['Enter', ' '].includes(event.key))) return;
     if (busy || (event.type === 'click' && window.getSelection()?.toString())) return;
     event.preventDefault();
     identity = JSON.parse(row.dataset.onecPayload); intent = identity.intent_id || null;
     const current = ++selection;
-    dialog.querySelector('[data-onec-selection]').textContent = row.innerText.replace(/\s*\n+\s*/g, ' · ');
+    dialog.querySelector('[data-onec-selection]').textContent =
+      row.dataset.onecSubject || row.innerText.replace(/\s*\n+\s*/g, ' · ');
     buttons('loading'); show(output, {title: 'Проверка данных…'}); dialog.showModal();
     try {
       const result = await window.OnecOperations.call(connection, intent ? 'state' : 'preview', identity, csrf);
@@ -82,6 +83,9 @@ window.OnecOperations = Object.freeze({
   }
   root.addEventListener('click', open); root.addEventListener('keydown', open);
   dialog.addEventListener('close', () => { ++selection; });
+  if (root.querySelector('[data-onec-subject]')) {
+    dialog.querySelectorAll('[data-dialog-close]').forEach(button => button.addEventListener('click', () => dialog.close()));
+  }
   for (const button of commands) button.addEventListener('click', async () => {
     if (busy) return;
     busy = true; for (const item of commands) item.disabled = true;

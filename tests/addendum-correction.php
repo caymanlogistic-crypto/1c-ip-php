@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{AddendumController, AddendumCorrection, ApprovalRegistry, Scheduler, Service};
+use Modules\Rental\{AddendumController, AddendumCorrection, AddendumEdoStatus, ApprovalRegistry, Evidence, Importer, PacketEdoDelivery, Scheduler, Service};
 
 if (PHP_SAPI !== 'cli') throw new RuntimeException('Run this test from the command line.');
 set_exception_handler(static function(Throwable $error): never {
@@ -50,7 +50,9 @@ try {
     $nextId = static fn(string $table): int => (int)$db->query('SELECT COALESCE(MAX(id),900000)+1 FROM '.$table)->fetchColumn();
     $today = date('Y-m-d');
     $party = $nextId('parties');
-    $db->prepare("INSERT INTO parties(id,name,source_json) VALUES(?,'Учебный контрагент для исправления ДС','{}')")->execute([$party]);
+    $recipient=['inn'=>'7701234560','kpp'=>'770101001','edo_id'=>'00000000-0000-0000-0000-000000000022'];
+    $db->prepare("INSERT INTO parties(id,name,inn,kpp,edo,edo_id,source_json)
+        VALUES(?,'Учебный контрагент для исправления ДС',?,?,'Диадок',?,'{}')")->execute([$party,...array_values($recipient)]);
     $contract = $nextId('contracts');
     $db->prepare("INSERT INTO contracts(id,number,party_id,document_date,start_date,end_date,amount,status,signed,source_json)
         VALUES(?,'35-УЧ-ДАТА',?,?,?,DATE_ADD(?,INTERVAL 1 YEAR),25000,'active',1,'{}')")
@@ -61,7 +63,7 @@ try {
     $documentIds = [];
     foreach ([['approved',0],['signed',0],['signed',1],['draft',0]] as $i=>[$state,$applied]) {
         $id = $nextId('rental_documents');
-        $create->execute([$id,$contract,'4-ТЕСТ-'.($i+1),$state,$applied,$today,$today,str_repeat('0',64)]);
+        $create->execute([$id,$contract,'4-ТЕСТ-'.($i+1),$state,$applied,$today,$today,Evidence::documentBase($db,$contract)]);
         $documentIds[]=$id;
     }
     [$awaiting, $signed, $applied, $draft] = $documentIds;
@@ -119,7 +121,31 @@ try {
     $events = $db->query("SELECT action FROM rental_events WHERE contract_id=".(int)$contract." AND action LIKE 'document.correction-%' ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
     assertCorrection($events===[AddendumCorrection::REQUEST,AddendumCorrection::REQUEST,AddendumCorrection::REQUEST,AddendumCorrection::CONFIRM],
         'Correction history is incomplete or contains duplicates.');
-    echo "PASS: accountant handoff, legal review, replay and permission guards, unapplied and applied documents, scheduler, preserved files and terms.\n";
+
+    $intent = $key();
+    $wire = ['recipient'=>$recipient,'attachments'=>[['filename'=>'ДС.pdf','sha256'=>str_repeat('a',64)]]];
+    $observed = ['outgoing_id'=>'00000000-0000-0000-0000-000000000024',
+        'entity_id'=>'00000000-0000-0000-0000-000000000025','status'=>'signed'];
+    $deliveryReceipt = AddendumEdoStatus::observed(['draft_id'=>'00000000-0000-0000-0000-000000000023'],$observed);
+    $db->prepare("INSERT INTO rental_delivery_intents(id,request_key,provider,operation,entity_type,entity_id,entity_version,
+        baseline_hash,actor_id,payload_json,status,receipt_json) VALUES(?,?,'diadoc',?,'document',?,1,?,?,?,'draft',?)")
+        ->execute([$intent,$intent,PacketEdoDelivery::OPERATION,$awaiting,hash('sha256',Importer::canonicalJson($wire)),
+            $_SESSION['user_id'],Importer::json($wire),Importer::json($deliveryReceipt)]);
+    $card = AddendumController::card();
+    assertCorrection(str_contains($card,'Статус в Диадоке') && str_contains($card,'Подписано в Диадоке')
+        && str_contains($card,'07.12.2026') && !str_contains($card,'Подтвердите отправку в окне'),
+        'Observed EDO signature hid the approved date or showed the stale send instruction.');
+    $revoked = AddendumEdoStatus::observed($deliveryReceipt,array_replace($observed,['status'=>'revoked']));
+    $db->prepare('UPDATE rental_delivery_intents SET receipt_json=? WHERE id=?')->execute([Importer::json($revoked),$intent]);
+    correctionActor($db,'manager');
+    $card=AddendumController::card();
+    assertCorrection(str_contains($card,'Аннулировано в Диадоке') && str_contains($card,'07.12.2026'),'Observed revocation hid the approved date.');
+    Service::command('document.cancel',['id'=>$awaiting,'version'=>1,'command_key'=>$key(),'reason'=>'Аннулировано в Диадоке']);
+    $card=AddendumController::card();
+    assertCorrection(str_contains($card,'Проект аннулирован') && str_contains($card,'07.12.2026')
+        && AddendumCorrection::read($db,$awaiting)['approved_date']==='2026-12-07',
+        'Closing the old version hid the approved date in the historical card.');
+    echo "PASS: accountant handoff, legal review, replay, permissions, scheduler, preserved files and terms, and history after EDO revocation and local closure.\n";
 } finally {
     $db->rollBack();
 }

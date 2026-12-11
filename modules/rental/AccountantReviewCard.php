@@ -123,7 +123,7 @@ final class AccountantReviewCard
         }
         LegalHandoff::assertCounterparty($db,$contract);
         $view=$preview['view'];
-        $body=self::confirmationSummary($view['context']['party'],$view['accountant_confirmation_summary'])
+        $body=self::confirmationSummary($formId,$view['accountant_confirmation_summary'])
             .$form.PacketForm::confirmation($preview)['fields'];
         foreach (['counterparty_confirmed','financial_confirmed','document_confirmed'] as $check) {
             $body.=PremisesActsCard::hidden($check,'1');
@@ -133,7 +133,7 @@ final class AccountantReviewCard
         return RentalUI::modal('Подтвердить пакет',$body,$submit,'approvals',closeLabel:'Вернуться');
     }
 
-    private static function confirmationSummary(array $party,array $summary): string
+    private static function confirmationSummary(string $formId,array $summary): string
     {
         $issued=$summary['issued'];
         $bills='';
@@ -141,16 +141,19 @@ final class AccountantReviewCard
             $label=($issued?'№'.$line['number'].' · ':'').$line['label'];
             $bills.='<li>'.View::e($label).' · '.Controller::money($line['amount']).'</li>';
         }
-        $delivery=trim((string)($party['edo']??''))!=='' && trim((string)($party['edo_id']??''))!==''
-            ?'Отправка приглашения и комплекта документов через ЭДО'
-            :'Отправка комплекта документов по электронной почте';
-        $disabled=' <strong class="registry-ui-error">(ОТКЛЮЧЕНО)</strong>';
-        $billing=$issued?' Ранее выставленные счета.':($bills===''?' Состав первых счетов пока не рассчитан.':'');
-        return '<h3 class="registry-ui-modal-summary">После подтверждения пакета</h3>'
-            .'<ol class="registry-ui-modal-list"><li>Создание нового контрагента в 1С'.$disabled.'</li>'
-            .'<li>Выставление первых счетов'.$disabled.$billing.($bills?'<ul class="registry-ui-modal-list">'.$bills.'</ul>':'').'</li>'
-            .'<li>'.View::e($delivery).$disabled.'</li>'
-            .'<li>Договор будет принят на обслуживание с контролем счетов и оплаты.</li></ol>';
+        $body='<p class="registry-ui-modal-text">Договор перейдёт в действующие. Счета по графику выпускаются отдельно.</p>'
+            .'<section class="registry-ui-modal-grid" aria-label="Продолжить после подтверждения">'
+            .'<h3 class="registry-ui-modal-summary">Продолжить после подтверждения</h3>';
+        foreach (ContractPacketNext::OPTIONS as $key=>$label) {
+            $body.='<label class="registry-ui-checkbox"><input type="checkbox" name="packet_next[]" value="'.$key
+                .'" form="'.$formId.'"><span>'.View::e($label).'</span></label>';
+            if ($key==='invoices') {
+                if ($issued) $body.='<p class="registry-ui-modal-text">Первые счета уже выставлены.</p>';
+                if ($bills!=='') $body.='<ul class="registry-ui-modal-list">'.$bills.'</ul>';
+                else $body.='<p class="registry-ui-modal-help">Состав первых счетов пока не рассчитан.</p>';
+            }
+        }
+        return $body.'</section><p class="registry-ui-modal-help">Отметьте нужные действия. Каждое откроется для проверки и отдельного подтверждения.</p>';
     }
 
     private static function party(int $contractId,array $party,array $actor): string

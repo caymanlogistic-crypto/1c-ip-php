@@ -36,7 +36,7 @@ final class AddendumCorrectionCard
         if ($action === AddendumCorrection::REQUEST) {
             $title = 'Передать юристу на исправление';
             $button = 'Передать юристу';
-            $body .= '<p class="registry-ui-modal-text">Юрист получит задачу проверить дату. Исходный файл и его подписи останутся в истории. Аннулирование потребуется оформить отдельно в Диадоке.</p>'
+            $body .= '<p class="registry-ui-modal-text">Юрист получит задачу проверить дату. Файлы и история в программе сохранятся. Подписанный документ останется в Диадоке. Аннулирование оформляется там отдельно.</p>'
                 .'<label class="field"><span class="field-label">Что нужно исправить</span>'
                 .'<textarea class="field-input" name="reason" rows="3" maxlength="1000" required></textarea></label>'
                 .'<label class="registry-ui-checkbox"><input type="checkbox" name="already_in_edo" value="1" required>'

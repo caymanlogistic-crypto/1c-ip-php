@@ -68,6 +68,15 @@ final class YakovlevDiadocApi
         return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,null);
     }
 
+    /** The scheduled reader exposes only the status query, never transport writes. */
+    public static function rentalStatusReader(Closure $work): mixed
+    {
+        if (PHP_SAPI!=='cli' || getenv('APP_STAND')!=='ui') throw new RuntimeException('DIADOC_LOCAL_ACTION',403);
+        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,static function(self $api) use ($work): mixed {
+            return $work(static fn(array $receipt,array $files): ?array=>$api->rentalDraftStatus($receipt,$files,true));
+        },null);
+    }
+
     public function createRentalDraft(string $key,array $identity,array $files,Closure $beforePost,Closure $onDraft): array
     {
         $sender=$this->rentalDraftSender();
@@ -92,7 +101,7 @@ final class YakovlevDiadocApi
         return $receipt;
     }
 
-    public function rentalDraftStatus(array $receipt,array $files): ?string
+    public function rentalDraftStatus(array $receipt,array $files,bool $signature=false): ?array
     {
         $sender=$this->rentalDraftSender();
         if ($receipt['sender']!==$sender) throw new RuntimeException('Изменился ящик отправителя.',409);
@@ -104,7 +113,14 @@ final class YakovlevDiadocApi
             $message=$this->readRentalDraft($sender,$id);
             if (self::boxId($message['MessageId'] ?? null)!==$id) break;
             if (($message['IsDraft'] ?? null)===false) {
-                return YakovlevRentalDraft::message($message,$sender,$receipt['recipient'],$files,false);
+                $outgoing=YakovlevRentalDraft::message($message,$sender,$receipt['recipient'],$files,false);
+                if (!$signature) return ['outgoing_id'=>$outgoing,'status'=>'sent'];
+                $entity=YakovlevRentalDraft::signatureEntity($message,$files);
+                $document=$this->request('GET','/V3/GetDocument',[
+                    'boxId'=>$sender,'messageId'=>$outgoing,'entityId'=>$entity,
+                ],allowed:[200,404]);
+                return ['outgoing_id'=>$outgoing,'entity_id'=>$entity,
+                    'status'=>YakovlevRentalDraft::outgoingStatus($document,$outgoing,$entity,$receipt['recipient'])];
             }
             $next=$message['DraftIsTransformedToMessageIdList'] ?? [];
             if (!$next) {

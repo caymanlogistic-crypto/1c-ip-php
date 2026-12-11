@@ -253,6 +253,11 @@
     host.querySelector('.alert-body-title').textContent=message;
   }
   async function finishRental(value,savedInvoice,response){
+    const destination=localURL(value);
+    if(destination.pathname==='/rental/contract-packet-next'){
+      location.assign(destination.href);
+      return true;
+    }
     const applied=await window.RentalRegistry.load(value,{
       completion:true,savedInvoice,response,preserve:!!response
     });

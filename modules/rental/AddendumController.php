@@ -232,9 +232,16 @@ final class AddendumController {
         $delivery=Delivery::presentation(\App\DB::pdo(),'document',$id);
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         $body.=PacketEdoDelivery::afterEmail(\App\DB::pdo(),'document',$d);
-        $body.=RentalUI::notice();
+        $edo=AddendumEdoStatus::forDocument(DB::pdo(),$d);
         $correction=AddendumCorrection::eligible($d) || $d['status']==='cancelled' ? AddendumCorrection::read(DB::pdo(),$id) : null;
         $correcting=$correction !== null && AddendumCorrection::eligible($d);
+        if (!$correcting && ($edo['status']??null)==='signed') {
+            $next=$d['status']==='approved'
+                ?'Сверьте подписанный файл с согласованной редакцией. Подтвердите отправку в окне «Отправить ДС и счета», затем приложите подписанный файл.'
+                :'Сверьте подписанный файл с согласованной редакцией и приложите его перед применением условий.';
+            $body.=RentalUI::alert($edo['label'],$next,'info');
+        }
+        $body.=RentalUI::notice();
         if ($correction !== null) $body.=AddendumCorrectionCard::banner($d,$correction);
         if (!$correcting) {
             $body.=($manual && $d['status']!=='cancelled')
@@ -256,9 +263,10 @@ final class AddendumController {
             ],
             [
                 'Стадия',
-                $correcting ? AddendumCorrection::stage($correction) : ManualAddendum::stage($d)
+                $correcting ? AddendumCorrection::stage($correction) : ($edo['label']??ManualAddendum::stage($d))
             ],
             ...($correcting ? [['Исходная стадия в ERP', ManualAddendum::stage($d)]] : []),
+            ...($correcting && $edo!==null ? [['Статус в Диадоке', $edo['label']]] : []),
             [
                 'Начало новых условий',
                 Documents::dateText($d['effective_date'])

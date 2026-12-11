@@ -1111,6 +1111,8 @@ final class Controller {
 
     public static function completionTarget(string $action,array $input,array $result=[]): ?string {
         if ($action==='contract.packet' && ($result['status']??null)==='active') {
+            $next=ContractPacketNext::selected($input['packet_next']??[]);
+            if ($next) return ContractPacketNext::route((int)$result['id'],$next);
             $actor=Auth::user();
             return $actor && \App\PagePolicy::level('rental.contracts-active',$actor)>=1
                 ?'/rental/contracts-active':'/rental/approvals';

@@ -126,7 +126,7 @@ final class ApprovalRegistry
     private static function entry(string $kind,array $record,array $contract,string $role,array $tasks,?array $correction=null): array
     {
         $view=RegistryState::approval($kind,$record,$contract,$role,$tasks);
-        $filter=$view['source']?'source:'.$view['stage']:$record['status'];
+        $filter=$view['source']?'source:'.$view['stage']:($view['edo_filter']??$record['status']);
         if ($correction !== null && AddendumCorrection::eligible($record)) {
             $pending=AddendumCorrection::pending($correction);
             $view['dateCorrectionPending']=$pending;

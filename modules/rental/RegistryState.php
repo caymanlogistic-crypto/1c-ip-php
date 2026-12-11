@@ -62,7 +62,10 @@ final class RegistryState
         if ($kind==='document' && $record['status']==='signed' && !$record['applied'] && in_array($role,['manager','director'],true)) $severity='blue';
         $comment=$cancelled?($record['reason'] ?: 'Проект аннулирован. История сохранена.')
             :($source?'Исходные сведения. Назначение этапа согласования не подтверждено.':implode('; ',array_unique(array_column($mine,'text'))));
+        $edo=$kind==='document'?AddendumEdoStatus::forDocument(\App\DB::pdo(),$record):null;
+        if ($edo!==null) $stage=$edo['label'];
         return ['source'=>$source,'cancelled'=>$cancelled,'target'=>$target,'actionNeeded'=>$target!==null && $target===$role,
-            'stage'=>$stage,'severity'=>$severity,'comment'=>$comment,'responsible'=>$target];
+            'stage'=>$stage,'severity'=>$severity,'comment'=>$comment,'responsible'=>$target,
+            'edo_filter'=>$edo===null?null:'edo:'.$edo['status']];
     }
 }
