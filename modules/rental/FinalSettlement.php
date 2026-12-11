@@ -262,13 +262,23 @@ final class FinalSettlement
             throw new RuntimeException('Выберите новый договор, укажите документ о зачёте и подтвердите итоговый остаток.',422);
         }
         Access::contract($targetId);
-        $amount=Service::money(str_replace(',','.',DirectoryDetails::text($input,'offset_amount',25)));
+        $amount=self::offsetMoney($input,'offset_amount');
         if ($amount==='0.00') throw new RuntimeException('Укажите сумму проведённого зачёта больше нуля.',422);
         return ['offset'=>[
             'target_id'=>$targetId,'target_number'=>$target['number'],'target_inn'=>$target['inn'],
-            'amount'=>$amount,'remaining'=>Service::money(str_replace(',','.',DirectoryDetails::text($input,'offset_remaining',25))),
+            'amount'=>$amount,'remaining'=>self::offsetMoney($input,'offset_remaining'),
             'reference'=>$reference,
         ]];
+    }
+
+    private static function offsetMoney(array $input,string $field): string
+    {
+        $amount=DirectoryDetails::text($input,$field,32);
+        $amount=trim(str_replace(["\u{00A0}","\u{202F}"],' ',$amount));
+        if (preg_match('/^[0-9]{1,3}(?: [0-9]{3})+(?:[,.][0-9]+)?$/D',$amount)) {
+            $amount=str_replace(' ','',$amount);
+        }
+        return Service::money(str_replace(',','.',$amount));
     }
 
     public static function recordApprovedFinance(PDO $db,array $actor,int $id,array $finance): void
