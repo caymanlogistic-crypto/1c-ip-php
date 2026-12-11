@@ -7,7 +7,7 @@ set_exception_handler(static function(Throwable $error): void {
 });
 
 use App\{Auth, DB, PagePolicy};
-use Modules\Rental\{AccountantReviewCard, ContractReviewFiles, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PartyLegalReview, Service, SourceCards, WorkflowEvents};
+use Modules\Rental\{AccountantReviewCard, ContractPacketNext, ContractReviewFiles, Controller, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PacketEdoDelivery, PacketSendCard, PartyDeliveryChannel, PartyLegalReview, Service, SourceCards, WorkflowEvents};
 
 // Run only against a verified, separately restored local worktree copy.
 $db=DB::pdo();
@@ -50,7 +50,7 @@ function stageFiles(PDO $db,array $contract,int $amount,array &$paths): void {
     for ($i=0;$i<$amount;$i++) {
         $id=bin2hex(random_bytes(16));$name='test-'.$id.'.pdf';$path=Documents::directory().'/'.$name;
         $paths[]=$path;
-        file_put_contents($path,"%PDF-1.4\n% synthetic file ".$i."\n%%EOF\n");
+        file_put_contents($path,Documents::renderPdf('<p>Учебный документ '.($i+1).'</p>'));
         $hash=hash_file('sha256',$path);
         $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
             VALUES(?,'contract',?,?,'lawyer-file',?,?,?,'application/pdf')")
@@ -85,6 +85,8 @@ $files=[];$db->beginTransaction();
 try {
     $db->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE');
     $id=fixture();$c=record($id);check($c['status']==='legal','Manager handoff');
+    $db->prepare("UPDATE parties SET kpp='770101001',edo='Диадок',edo_id='00000000-0000-0000-0000-000000000002' WHERE id=?")
+        ->execute([$c['party_id']]);
     $party=Service::get($db,'parties',(int)$c['party_id']);
     check(ContractReviewFiles::legalPresentation($c,$party)==='','An empty review omits the attachments section');
     actor('lawyer');
@@ -153,6 +155,9 @@ try {
         ON DUPLICATE KEY UPDATE level=1');
     $grant->execute([$accountantRole,'rental.approvals']);
     $grant->execute([$accountantRole,'rental.parties']);
+    foreach (['/rental/accountant-decision',ContractPacketNext::URL,ContractPacketNext::PARTY_URL] as $route) {
+        PagePolicy::guard($route,'GET');
+    }
     $_GET=['contract_id'=>$id];
     PagePolicy::guard($partyDetailsRoute,'GET');
     check(str_contains(AccountantReviewCard::partyDetails(),$party['name']),'The accountant sees the current party details');
@@ -165,8 +170,9 @@ try {
     actor('accountant');
     $_GET=['id'=>$id,'decision'=>'confirm','packet'=>$preview['expected_packet_hash']];
     $confirm=\Modules\Rental\AccountantReviewCard::decision();
-    check(str_contains($confirm,'name="expected_packet_hash"') && !str_contains($confirm,'type="checkbox"'),
-        'The second dialog confirms the same package and all three checks');
+    check(str_contains($confirm,'name="expected_packet_hash"') && substr_count($confirm,'name="packet_next[]"')===3
+        && !str_contains($confirm,'value="party" checked') && str_contains($confirm,'Счета по графику выпускаются отдельно'),
+        'The second dialog retains the exact packet and makes the additional steps opt-in');
     $_GET=['id'=>$id];
     $db->prepare('UPDATE parties SET name=? WHERE id=?')->execute(['Изменённый контрагент',$party['id']]);
     $blockedCard=SourceCards::show();
@@ -178,6 +184,32 @@ try {
     denied(fn()=>command('contract.packet',$packet),NativePacket::PREVIEW_CHANGED,409);
     denied(fn()=>InitialInvoice::assertIssueParty($db,record($id)),'актуальные реквизиты',409);
     $db->prepare('UPDATE parties SET name=? WHERE id=?')->execute([$party['name'],$party['id']]);
+    $db->exec('SAVEPOINT packet_next');
+    DirectoryDetails::store($db,'party_delivery',(int)$party['id'],['mode'=>'edo','revision'=>1]);
+    $options=['party','invoices','edo'];
+    $packet['expected_packet_hash']=NativePacket::preview($db,'contract',$id,Auth::user())['expected_packet_hash'];
+    $approved=command('contract.packet',$packet+['packet_next'=>$options]);
+    check($approved['status']==='active' && Controller::completionTarget('contract.packet',['packet_next'=>$options],$approved)
+        ===ContractPacketNext::route($id,$options),'With choices, confirmation opens the selected next actions.');
+    check(InitialInvoice::issuedFor($db,$id)===[] && PacketEdoDelivery::latest($db,'contract',$id)===null,
+        'Confirming with choices does not issue invoices or create a delivery intent.');
+    $_GET=['id'=>$id,'packet_next'=>['invoices']];
+    $next=ContractPacketNext::page();
+    check(str_contains($next,'Открыть первые счета') && !str_contains($next,'Открыть пакет ЭДО'),'Only selected actions are offered.');
+    $_GET=['id'=>$id,'packet_next'=>['party','edo']];
+    $next=ContractPacketNext::page();
+    check(str_contains($next,'Открыть пакет ЭДО') && str_contains($next,'Открыть проверку в 1С'),'Approved lease offers the existing checked paths.');
+    check(str_contains(ContractPacketNext::party(),'data-onec-subject'),'Counterparty operation is scoped to the approved contract.');
+    $active=record($id);
+    check(str_contains(PacketSendCard::render('contract',$active),'Сохранить в черновиках Диадока'),'An unsigned active contract can open the EDO draft form.');
+    $binding=NativePacket::current($db,'contract',$id,Auth::user(),'prepare')['b_packet'];
+    $edo=command('contract.edo-draft',['id'=>$id,'version'=>$active['version'],'send_packet_sha'=>$binding['sha256']]);
+    check(PacketEdoDelivery::latest($db,'contract',$id)['id']===$edo['edo_intent'] && record($id)===$active,
+        'The draft intent uses the approved version and leaves the active contract intact.');
+    actor('manager');
+    denied(fn()=>ContractPacketNext::page(),'доступны бухгалтеру',403);
+    $db->exec('ROLLBACK TO SAVEPOINT packet_next');
+    $db->exec('RELEASE SAVEPOINT packet_next');
     actor('lawyer');
     $count=(int)$db->query('SELECT COUNT(*) FROM rental_events')->fetchColumn();
     check(Service::command('contract.legal',$input)===$r,'Idempotent receipt');

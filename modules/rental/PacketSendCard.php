@@ -12,7 +12,8 @@ final class PacketSendCard
     {
         Service::roles(['accountant']);
         Auth::requirePermission('finance.write');
-        if ($record['status'] !== 'approved') throw new RuntimeException('Пакет ещё не подтверждён бухгалтером.', 409);
+        $activeContract=PacketEdoDelivery::activeUnsignedContract($kind,$record);
+        if ($record['status'] !== 'approved' && !$activeContract) throw new RuntimeException('Пакет ещё не подтверждён бухгалтером.', 409);
 
         $db = DB::pdo();
         $id = (int)$record['id'];
@@ -27,6 +28,7 @@ final class PacketSendCard
         if (($packet['state'] ?? '') !== 'confirmed') throw new RuntimeException('Подтвердите актуальный пакет.', 409);
         $file = $packet['context']['file'];
         $mode = PartyDeliveryChannel::read($db,(int)$packet['party']['id'])['mode'];
+        if ($activeContract && $mode==='email') throw new RuntimeException('Выберите ЭДО в карточке контрагента.',409);
         $edo = $mode==='email' ? null : PacketEdoDelivery::latest($db,$kind,$id);
         $edoStatus = $edo['status'] ?? '';
         $draftReady = in_array($edoStatus,['draft','accepted'],true);
@@ -48,7 +50,7 @@ final class PacketSendCard
         $main = RentalUI::reviewSection('Документ', $main);
 
         $rows = [];
-        foreach ($packet['invoices'] as $invoice) {
+        foreach ($activeContract?[]:$packet['invoices'] as $invoice) {
             $invoiceLabel = 'Счёт № '.$invoice['number'];
             $selected = $edoSelection ?? $latest['invoice_ids'] ?? null;
             $checked = $selected===null || in_array((int)$invoice['id'],$selected,true);
@@ -65,9 +67,13 @@ final class PacketSendCard
             ? '<p class="registry-ui-modal-help">В пакет войдут отмеченные счета. Остальные можно отправить отдельно из раздела «Счета и оплаты».</p>'
                 .'<div class="registry-ui-review-terms">'.Controller::table(['Счёт', 'Сумма'], $rows,
                     ['text', 'money'], columnWidths:['text', 'money'], inferRowLinks:false, horizontalScroll:true).'</div>'
-            : '<p class="registry-ui-modal-text">Счетов в пакете нет.</p>';
+            : ($activeContract
+                ? '<p class="registry-ui-modal-text">В этом черновике будет договор. Счета отправляются отдельно из раздела «Счета и оплаты».</p>'
+                : '<p class="registry-ui-modal-text">Счетов в пакете нет.</p>');
         $notice = PacketEdoDelivery::notice($edo);
-        if ($notice==='' && $mode==='both') $notice='Сначала сохраните черновик в Диадоке. Затем отправьте тот же пакет по электронной почте.';
+        if ($notice==='' && $mode==='both' && !$activeContract) {
+            $notice='Сначала сохраните черновик в Диадоке. Затем отправьте тот же пакет по электронной почте.';
+        }
         $body = '<form id="packet-send" method="post" action="/rental/action" data-form-error-notification>'
             .PremisesActsCard::hidden('_csrf', Http::csrf())
             .PremisesActsCard::hidden('id', $id)
@@ -79,7 +85,7 @@ final class PacketSendCard
             .($notice!==''?RentalUI::alert('Диадок',$notice,in_array($edoStatus,['claimed','unknown','failed'],true)?'warning':'info'):'')
             .$main.RentalUI::reviewSection('Счета', $invoices).'</div></form>';
         $emailLabel=$rows?'Отправить пакет':($kind==='document'?'Отправить ДС':'Отправить договор');
-        $footer = match($mode) {
+        $footer = match($activeContract?'edo':$mode) {
             'email'=>self::action($kind.'.send',$emailLabel),
             'edo'=>$checkReady ? self::action($kind.'.edo-status','Проверить отправку в ЭДО')
                 :($frozen?'':self::action($kind.'.edo-draft','Сохранить в черновиках Диадока')),
@@ -88,7 +94,7 @@ final class PacketSendCard
                 :($checkReady?self::action($kind.'.edo-status','Проверить отправку в ЭДО')
                     :($frozen?'':self::action($kind.'.edo-draft','Сохранить в черновиках Диадока'))),
         };
-        $leading = $kind === 'contract' ? RentalUI::button('Документы переданы клиенту',
+        $leading = $kind === 'contract' && !$activeContract ? RentalUI::button('Документы переданы клиенту',
             '/rental/action-form?id='.$id.'&action=contract.handed') : '';
         return RentalUI::reviewModal($title, $body, $footer, 'approvals', closeLabel:'Вернуться', leadingActions:$leading);
     }
