@@ -534,7 +534,7 @@ final class Documents {
         if ($entity==='document' && $party && $org) {
             $special=ParkingIndexationWord::prepare($p,$record,$c,$terms,$party,$org)
                 ?? ApartmentWord::renewal($p,$record,$c,$terms,$party,$org);
-            if ($special!==null) return [$c,$special['kind'],$special['template'],$special['values'],null,[]];
+            if ($special!==null) return [$c,$special['kind'],$special['template'],$special['values'],null,$special['phrases']??[]];
         }
         $template=TemplateAssets::active($p,$templateType);
         $lines = [
