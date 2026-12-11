@@ -90,6 +90,16 @@ final class FinalSettlementCard
 
     private static function financeSummary(\PDO $db,int $id,array $data): string
     {
+        if (isset($data['offset'])) {
+            $offset=$data['offset'];
+            return '<h3 class="registry-ui-modal-summary">Итоговые расчёты</h3>'.RentalUI::pairs([
+                ['Основание','Ранее проведённый зачёт оплаты'],
+                ['Куда зачли','Договор №'.$offset['target_number'].' · ИНН '.$offset['target_inn']],
+                ['Сумма зачёта',Controller::money($offset['amount'])],
+                ['Итоговый остаток',Controller::money($offset['remaining'])],
+                ['Документ о зачёте',$offset['reference']],
+            ]);
+        }
         $items=[['Долг по подтверждённому основанию',Controller::money($data['debt'] ?? null)],
             ['Неустойка',Controller::money($data['penalty'] ?? null)],
             ['Переменные расходы',FinalSettlement::VARIABLES[$data['variable'] ?? 'open']],
@@ -130,7 +140,14 @@ final class FinalSettlementCard
             }
         }
         if ($legal) $buttons[]=self::link($id,FinalSettlement::AGREEMENT);
-        if ($accounting) $buttons[]=self::link($id,FinalSettlement::FINANCE);
+        if ($accounting) {
+            $buttons[]=self::link($id,FinalSettlement::FINANCE);
+            if (empty($contract['finance_review']) && FinalSettlement::scoped(DB::pdo(),$id) && self::visibleOffsetTargets($id)) {
+                $buttons[]=RentalUI::button('Учесть проведённый зачёт','/rental/action-form?'.http_build_query([
+                    'id'=>$id,'action'=>FinalSettlement::APPROVE_FINANCE,'finance_method'=>FinalSettlement::OFFSET,
+                ]));
+            }
+        }
         foreach (FinalReview::LABELS as $kind=>$label) {
             $state=FinalReview::marker(DB::pdo(),$id,$kind)['state'] ?? '';
             if ($manager && $state==='returned') {
@@ -191,6 +208,9 @@ final class FinalSettlementCard
             $fields=Controller::input('reason','Причина завершения',$contract['finish_reason'] ?? '')
                 .self::timelineFields($data['timeline'] ?? []);
         } elseif ($action===FinalSettlement::APPROVE_FINANCE) {
+            if (($_GET['finance_method'] ?? '')===FinalSettlement::OFFSET) {
+                return self::offsetForm($contract);
+            }
             $fields=RentalUI::pairs([['Договор',$contract['number']],['Контрагент',$contract['party_name']]])
                 .PremisesActsCard::hidden('with_financial_basis','1')
                 .self::financeFields($id,$data['finance'] ?? [],true);
@@ -248,6 +268,32 @@ final class FinalSettlementCard
         }
         if ($rows) $body.=Controller::table(['Связь','Счёт','Сумма','Оплачено'],$rows,compact:true);
         return $body.self::confirm('Суммы сверены с основанием',$approval);
+    }
+
+    private static function offsetForm(array $contract): string
+    {
+        $id=(int)$contract['id'];
+        $targets=self::visibleOffsetTargets($id);
+        if (!$targets) throw new RuntimeException('Нет нового договора с другим ИНН по тому же помещению.',409);
+        $options=[''=>'Выберите договор'];
+        foreach ($targets as $target) {
+            $options[$target['id']]='№'.$target['number'].' · '.$target['name'].' · ИНН '.$target['inn'];
+        }
+        $fields=RentalUI::pairs([['Договор',$contract['number']],['Контрагент',$contract['party_name']]])
+            .PremisesActsCard::hidden('finance_method',FinalSettlement::OFFSET)
+            .DirectoryUi::select('offset_target','Договор, на который зачли оплату',$options,'',true)
+            .Controller::input('offset_amount','Сумма проведённого зачёта, ₽')
+            .Controller::input('offset_reference','Номер и дата документа о зачёте')
+            .Controller::input('offset_remaining','Остаток по старому договору после зачёта, ₽')
+            .self::confirm('Остаток сверён с учётом переменных расходов и неустойки');
+        $body=RentalUI::notice().Controller::form(FinalSettlement::APPROVE_FINANCE,$id,(int)$contract['version'],$fields,'Подтвердить расчёты');
+        return RentalUI::modal('Учесть проведённый зачёт',$body,'','reconciliation');
+    }
+
+    private static function visibleOffsetTargets(int $id): array
+    {
+        $targets=FinalSettlement::offsetTargets(DB::pdo(),$id);
+        return array_intersect_key($targets,Access::readableContractIds(array_keys($targets)));
     }
 
     private static function confirm(string $text,bool $required=true): string

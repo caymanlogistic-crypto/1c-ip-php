@@ -12,6 +12,7 @@ final class FinalSettlement
     public const TERMS='closing.terms';
     public const FINANCE='closing.financial-basis';
     public const APPROVE_FINANCE='reconcile.finance';
+    public const OFFSET='recorded-offset';
     public const AGREEMENT='closing.agreement';
     public const AGREEMENT_FILE='closing-agreement';
     public const ACTIONS=[self::TERMS,self::FINANCE,self::AGREEMENT];
@@ -124,6 +125,15 @@ final class FinalSettlement
             return;
         }
         $finance??=$data['finance'] ?? [];
+        if (isset($finance['offset'])) {
+            if ($finance['offset']['remaining']!=='0.00') {
+                throw new RuntimeException('После зачёта осталась задолженность. Закрыть расчёты можно при нулевом остатке.',409);
+            }
+            if (!isset(self::offsetTargets($db,$id)[$finance['offset']['target_id']])) {
+                throw new RuntimeException('Проверьте связанный договор, по которому провели зачёт.',409);
+            }
+            return;
+        }
         if (($finance['variable'] ?? 'open')==='open')
             throw new RuntimeException('Переменные расходы остаются открытыми. Подтвердите сумму или основание, по которому они не применяются.',409);
         $balance=self::balance($db,$id,$finance);
@@ -222,6 +232,43 @@ final class FinalSettlement
             throw new RuntimeException('Окончательный счёт должен принадлежать этому договору.',422);
         return ['variable'=>$variable,'variable_source'=>$variableSource,'variable_amount'=>$amount,'finance_source'=>$source,
             'debt'=>$debt===''?null:Service::money($debt),'penalty'=>$penalty===''?null:Service::money($penalty),'invoice_ids'=>$ids];
+    }
+
+    public static function offsetTargets(PDO $db,int $id): array
+    {
+        $query=$db->prepare("SELECT DISTINCT successor.id,successor.number,p.name,p.inn
+            FROM contracts old
+            JOIN contract_objects old_object ON old_object.contract_id=old.id
+            JOIN contract_objects next_object ON next_object.object_id=old_object.object_id
+            JOIN contracts successor ON successor.id=next_object.contract_id
+            JOIN parties p ON p.id=successor.party_id
+            JOIN parties old_party ON old_party.id=old.party_id
+            WHERE old.id=? AND successor.party_id<>old.party_id AND p.inn<>old_party.inn
+                AND p.inn<>'' AND old_party.inn<>''
+                AND successor.start_date>old.finish_date AND successor.status IN ('active','reconciling','ended','closed')
+                AND ".ContractDraft::visibleSql('successor')."
+            ORDER BY successor.number");
+        $query->execute([$id]);
+        return array_column($query->fetchAll(),null,'id');
+    }
+
+    public static function recordedOffsetInput(PDO $db,int $id,array $input): array
+    {
+        if (!self::scoped($db,$id)) throw new RuntimeException('Сначала зафиксируйте основание финальной сверки.',409);
+        $targetId=(int)($input['offset_target'] ?? 0);
+        $target=self::offsetTargets($db,$id)[$targetId] ?? null;
+        $reference=DirectoryDetails::text($input,'offset_reference',1000);
+        if ($target===null || $reference==='' || ($input['confirmed'] ?? '')!=='1') {
+            throw new RuntimeException('Выберите новый договор, укажите документ о зачёте и подтвердите итоговый остаток.',422);
+        }
+        Access::contract($targetId);
+        $amount=Service::money(str_replace(',','.',DirectoryDetails::text($input,'offset_amount',25)));
+        if ($amount==='0.00') throw new RuntimeException('Укажите сумму проведённого зачёта больше нуля.',422);
+        return ['offset'=>[
+            'target_id'=>$targetId,'target_number'=>$target['number'],'target_inn'=>$target['inn'],
+            'amount'=>$amount,'remaining'=>Service::money(str_replace(',','.',DirectoryDetails::text($input,'offset_remaining',25))),
+            'reference'=>$reference,
+        ]];
     }
 
     public static function recordApprovedFinance(PDO $db,array $actor,int $id,array $finance): void

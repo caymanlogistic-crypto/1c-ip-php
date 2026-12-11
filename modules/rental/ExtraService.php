@@ -335,7 +335,10 @@ final class ExtraService {
             if (empty($in['confirmed']))throw new RuntimeException('Подтвердите результат сверки.');
             $reviewKind=$financeReview?'finance':'legal';
             $finance=null;
-            if ($financeReview && ($in['with_financial_basis'] ?? '')==='1') {
+            if ($financeReview && ($in['finance_method'] ?? '')===FinalSettlement::OFFSET) {
+                Access::contract($id,2);
+                $finance=FinalSettlement::recordedOffsetInput($p,$id,$in);
+            } elseif ($financeReview && ($in['with_financial_basis'] ?? '')==='1') {
                 Access::contract($id,2);
                 $finance=FinalSettlement::financialInput($p,$id,$in);
             }

@@ -119,6 +119,67 @@ try {
         throw new RuntimeException('The financial basis and closure must each enter the audit once.');
     }
     echo "PASS: one confirmation, unchanged legal review, exact amounts, unpaid/role guards, and idempotent closure.\n";
+
+    $targetParty=$party+1;
+    $oldLease=$contract+1;
+    $targetLease=$contract+2;
+    $unrelatedLease=$contract+3;
+    $offsetInvoice=$invoice+1;
+    $room=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM rental_objects')->fetchColumn();
+    $db->prepare("UPDATE parties SET inn='7701234567' WHERE id=?")->execute([$party]);
+    $db->prepare("INSERT INTO parties(id,name,inn,source_json) VALUES(?,'Offset successor','7709876543','{}')")
+        ->execute([$targetParty]);
+    $db->prepare("INSERT INTO rental_objects(id,name,type,source_json) VALUES(?,'Test office','Офис','{}')")->execute([$room]);
+    $db->prepare("INSERT INTO contracts(id,number,party_id,status,version,start_date,finish_date,return_confirmed,source_json)
+        VALUES(?,CONCAT('OFFSET-OLD-',? ),?,'reconciling',1,'2026-09-01','2026-10-30','2026-10-30','{}'),
+              (?,CONCAT('OFFSET-NEW-',? ),?,'active',1,'2026-10-31',NULL,NULL,'{}'),
+              (?,CONCAT('OFFSET-OTHER-',? ),?,'active',1,'2026-10-31',NULL,NULL,'{}')")
+        ->execute([$oldLease,$oldLease,$party,$targetLease,$targetLease,$targetParty,$unrelatedLease,$unrelatedLease,$targetParty]);
+    $db->prepare('INSERT INTO contract_objects(contract_id,object_id) VALUES(?,?),(?,?)')->execute([$oldLease,$room,$targetLease,$room]);
+    $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,amount,paid,status,source_json)
+        VALUES(?,'OFFSET-INVOICE',?,'Аренда',1000,400,'active','{}')")->execute([$offsetInvoice,$oldLease]);
+    FinalSettlement::start($db,$oldLease,['closing_scope'=>'1']);
+    $offsetBefore=FinalSettlement::read($db,$oldLease);
+    $offset=['id'=>$oldLease,'version'=>1,'command_key'=>bin2hex(random_bytes(16)),'confirmed'=>'1',
+        'finance_method'=>FinalSettlement::OFFSET,'offset_target'=>$targetLease,'offset_amount'=>'600,25',
+        'offset_reference'=>'Корректировка задолженности №7 от 30.10.2026','offset_remaining'=>'0'];
+    rejectFinanceCommand(array_replace($offset,['offset_target'=>$unrelatedLease]),422,'Выберите новый договор');
+    rejectFinanceCommand(array_replace($offset,['offset_reference'=>'']),422,'укажите документ о зачёте');
+    rejectFinanceCommand(array_replace($offset,['offset_remaining'=>'25.00']),409,'осталась задолженность');
+    if ($offsetBefore!==FinalSettlement::read($db,$oldLease) || FinalReview::approvals($db,$oldLease)) {
+        throw new RuntimeException('Invalid offset data must not be recorded as confirmation.');
+    }
+
+    $file=bin2hex(random_bytes(16));
+    $filePaths[]=$filePath=APP_ROOT.'/.local/documents/'.$file.'.pdf';
+    file_put_contents($filePath,'Test second signed return act '.$file);
+    $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime,baseline_hash)
+        VALUES(?,'contract',?,1,?,'Test signed return act.pdf',?,?,'application/pdf',?)")
+        ->execute([$file,$oldLease,ReturnAct::KIND,basename($filePath),hash_file('sha256',$filePath),Evidence::signature($db,$oldLease)]);
+    $reviewResult=Service::command(FinalSettlement::APPROVE_FINANCE,$offset);
+    $saved=FinalSettlement::read($db,$oldLease)['finance']['offset'];
+    if (Service::get($db,'contracts',$oldLease)['status']!=='reconciling'
+        || $saved['target_id']!==$targetLease || $saved['amount']!=='600.25' || $saved['remaining']!=='0.00'
+        || Service::get($db,'invoices',$offsetInvoice)['paid']!=='400.00'
+        || Service::command(FinalSettlement::APPROVE_FINANCE,$offset)!==$reviewResult) {
+        throw new RuntimeException('Verified offset must preserve payments, require legal review, and be repeatable.');
+    }
+    $file=bin2hex(random_bytes(16));
+    $filePaths[]=$filePath=APP_ROOT.'/.local/documents/'.$file.'.pdf';
+    file_put_contents($filePath,'Test signed settlement '.$file);
+    $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
+        VALUES(?,'contract',?,2,?,'Test signed settlement.pdf',?,?,'application/pdf')")
+        ->execute([$file,$oldLease,FinalSettlement::AGREEMENT_FILE,basename($filePath),hash_file('sha256',$filePath)]);
+    $_SESSION=['user_id'=>$actor['id'],'auth_version'=>$actor['auth_version']];
+    Service::command(FinalSettlement::AGREEMENT,['id'=>$oldLease,'version'=>2,'command_key'=>bin2hex(random_bytes(16)),
+        'agreement_state'=>'signed','file_id'=>$file,'signed_on'=>'2026-10-30','confirmed'=>'1']);
+    Service::command('reconcile.legal',['id'=>$oldLease,'version'=>3,'command_key'=>bin2hex(random_bytes(16)),'confirmed'=>'1']);
+    if (Service::get($db,'contracts',$oldLease)['status']!=='closed'
+        || Service::get($db,'contracts',$targetLease)['status']!=='active'
+        || Service::get($db,'invoices',$offsetInvoice)['paid']!=='400.00') {
+        throw new RuntimeException('The old contract may close after legal review with the approved offset, without reallocating its payment.');
+    }
+    echo "PASS: documented offset only, distinct successor, exact balance, unchanged payment, and independent legal review.\n";
 } finally {
     $db->rollBack();
     foreach ($filePaths as $filePath) {
