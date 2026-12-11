@@ -29,6 +29,9 @@ final class ActiveLeaseCard
             $documents.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         }
         $documents.=HandoverQuestionCard::section($contract).ContractReviewFiles::presentation($contract);
+        if (ContractPacketNext::available($contract)) {
+            $documents.=RentalUI::button('Действия по пакету',ContractPacketNext::route($id));
+        }
         if ($canManage && $managed && !$contract['signed'] && PagePolicy::level(PagePolicy::commandPage('contract.sign'),$user)>=2) {
             $documents.=RentalUI::button('Загрузить подписанный договор','/rental/action-form?id='.$id.'&action=contract.sign');
         }

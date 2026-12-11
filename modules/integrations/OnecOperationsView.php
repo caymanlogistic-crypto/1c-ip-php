@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace Modules\Integrations;
 use App\{Auth,DB,Http,View};
+use Modules\Rental\ContractPacketNext;
 
 final class OnecOperationsView
 {
@@ -22,9 +23,40 @@ final class OnecOperationsView
                 :'<section role="tabpanel" class="table-card registry-ui-card"><div class="panel-section"><h2 class="section-title">Образец счёта</h2><p class="registry-ui-secondary">Образец ещё не добавлен. После его согласования здесь будет формироваться печатный файл счёта.</p></div></section>';
         } else $body.=self::registry($connection,$definition['kind'],$tab,(int)$user['id'],$canOperate);
         $body.=PageView::onecSettings($c,$config,PageView::canEdit('onec','integrations.write'),false);
-        $body.='<dialog class="modal registry-ui-modal registry-ui-modal--confirmation ui-detail-card" id="onec-operation-dialog" aria-labelledby="onec-operation-title"><div class="modal-head"><h2 class="modal-title" id="onec-operation-title">'.$e($definition['title']).'</h2><button type="button" class="modal-close" data-dialog-close aria-label="Закрыть действие">×</button></div><div class="modal-body registry-ui-modal-grid"><p class="registry-ui-modal-text" data-onec-selection></p><div data-onec-operation-result role="status" aria-live="polite"></div></div><div class="modal-foot"><div class="modal-foot-actions"><button type="button" class="btn btn-secondary" data-dialog-close>Закрыть</button>'.($canOperate?'<button type="button" class="btn btn-primary" data-onec-command="prepare" hidden>Подготовить</button><button type="button" class="btn btn-primary" data-onec-command="dispatch" hidden>Внести в 1С</button><button type="button" class="btn btn-secondary" data-onec-command="reconcile" hidden>Сверить результат</button>':'').'</div></div></dialog></section>';
+        $body.=self::dialog($definition['title'],$canOperate).'</section>';
         $body.='<script defer src="/design/system/palette-runtime.js"></script><script defer src="/design/system/registry-interactions.js"></script>';
         return View::page($definition['title'],$body,'connection-'.$connection,['connection-onec-ui.js','onec-operations.js']);
+    }
+
+    public static function partySubject(array $contract,array $party): string
+    {
+        $db=DB::pdo();
+        $connection='onec-counterparty';
+        (new OnecOperations($db,Config::store()))->authorize($connection,(int)Auth::user()['id'],'prepare');
+        $title='Внесение контрагента в 1С';
+        $identity=['record_kind'=>'contract','record_id'=>(string)$contract['id'],'subject_id'=>'party:'.$party['id']];
+        $back='<a class="btn btn-secondary" href="'.View::e(ContractPacketNext::route((int)$contract['id'])).'">Действия по пакету</a>';
+        $body=PageView::header($title,'Договор №'.$contract['number'],$back)
+            .'<section class="table-card registry-ui-card panel-section" data-onec-operation="'.$connection
+            .'" data-onec-csrf="'.View::e(Http::csrf()).'" data-onec-write-enabled="'.(OnecWriteAdmission::createAllowed($db)?'true':'false').'">'
+            .'<p class="registry-ui-modal-text">'.View::e($party['name']).' · ИНН '.View::e($party['inn']??'—').'</p>'
+            .'<button type="button" class="btn btn-primary" data-onec-subject="'.View::e($party['name']).'" data-onec-payload="'
+            .View::e(Support::json($identity)).'">Проверить контрагента</button>'
+            .self::dialog($title,true).'</section>';
+        return View::page($title,$body,'approvals',['onec-operations.js']);
+    }
+
+    private static function dialog(string $title,bool $canOperate): string
+    {
+        return '<dialog class="modal registry-ui-modal registry-ui-modal--confirmation ui-detail-card" id="onec-operation-dialog" aria-labelledby="onec-operation-title">'
+            .'<div class="modal-head"><h2 class="modal-title" id="onec-operation-title">'.View::e($title)
+            .'</h2><button type="button" class="modal-close" data-dialog-close aria-label="Закрыть действие">×</button></div>'
+            .'<div class="modal-body registry-ui-modal-grid"><p class="registry-ui-modal-text" data-onec-selection></p><div data-onec-operation-result role="status" aria-live="polite"></div></div>'
+            .'<div class="modal-foot"><div class="modal-foot-actions"><button type="button" class="btn btn-secondary" data-dialog-close>Закрыть</button>'
+            .($canOperate?'<button type="button" class="btn btn-primary" data-onec-command="prepare" hidden>Подготовить</button>'
+                .'<button type="button" class="btn btn-primary" data-onec-command="dispatch" hidden>Внести в 1С</button>'
+                .'<button type="button" class="btn btn-secondary" data-onec-command="reconcile" hidden>Сверить результат</button>':'')
+            .'</div></div></dialog>';
     }
 
     private static function registry(string $connection,string $kind,string $tab,int $actor,bool $canOperate): string
