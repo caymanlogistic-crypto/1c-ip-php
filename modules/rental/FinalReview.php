@@ -47,7 +47,7 @@ final class FinalReview
         return hash_equals($signature,$row['baseline_hash']);
     }
 
-    public static function assertApproval(PDO $db,array $contract,array $actor,string $kind): void
+    public static function assertApproval(PDO $db,array $contract,array $actor,string $kind,?array $finance=null): void
     {
         Access::contract((int)$contract['id'],2);
         $marker=self::marker($db,(int)$contract['id'],$kind);
@@ -55,7 +55,7 @@ final class FinalReview
             throw new RuntimeException('Сначала менеджер должен передать исправления на повторную проверку.',409);
         if (($marker['state'] ?? '')==='reassigned' && $actor['role']!=='admin' && $marker['reviewer_id']!==(int)$actor['id'])
             throw new RuntimeException('Повторная проверка назначена сотруднику, который вернул задачу.',403);
-        FinalSettlement::assertReview($db,$contract,$kind);
+        FinalSettlement::assertReview($db,$contract,$kind,$finance);
     }
 
     public static function approved(PDO $db,array $contract,array $actor,string $kind,?array $previous): void
