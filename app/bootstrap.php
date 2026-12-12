@@ -16,7 +16,7 @@ foreach(['runtime','runtime/sessions','runtime/logs','private','private/imports'
 if (!getenv('APP_INTEGRATION_CAFILE') && ($projectCa = \App\Runtime::localCaFile())) {
     putenv('APP_INTEGRATION_CAFILE='.$projectCa);
 }
-if(PHP_SAPI!=='cli') {
+if(PHP_SAPI!=='cli' && !defined('APP_REQUEST_WITHOUT_SESSION')) {
     ini_set('session.save_path',APP_ROOT.'/runtime/sessions');
     $stand=getenv('APP_STAND');
     $localSession=PHP_SAPI==='cli-server'?getenv('APP_LOCAL_SESSION_NAME'):false;

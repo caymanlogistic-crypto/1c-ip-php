@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
+use App\DB;
 use Modules\Integrations\{Config, PrivateStore, Support, YakovlevImport};
 use PDO;
 use RuntimeException;
@@ -11,7 +12,101 @@ final class VariableExpenseReport
 {
     private const ZERO = '0.00';
 
-    public static function read(PDO $db,array $registry,array $batch,string $today): array
+    public static function authorize(array $actor): void
+    {
+        RegularInvoice::requireAccessFor($actor,1);
+    }
+
+    public static function forMonth(PDO $db,string $month,string $today,?array $registry=null): array
+    {
+        $coverage = self::bankCoverage($db);
+        $lastDate = $coverage[0]['last_date'] ?? null;
+        $paymentAsOf = $lastDate !== null ? min($today,$lastDate) : null;
+        return self::read($db,$registry ?? VariableExpenses::registry($db,$month),
+            VariableExpenseIssue::current($db),$paymentAsOf ?? $today,$coverage) + ['payment_as_of'=>$paymentAsOf];
+    }
+
+    public static function generate(string $today,array $parameters,array $actor): array
+    {
+        $report = self::forMonth(DB::pdo(),$parameters['month'],$today);
+        $totals = $report['totals'];
+        foreach ($totals as $key=>&$amount) {
+            if ($report['incomplete'][$key] && !$report['known'][$key]) $amount = null;
+        }
+        unset($amount);
+        $totals['noncompensated'] = $report['noncompensated'];
+        $totals['allocated_charges'] = $totals['reimbursable'] !== null && $totals['noncompensated'] !== null
+            ? bcadd($totals['reimbursable'],$totals['noncompensated'],2) : null;
+
+        $rows = [];
+        $overdueDates = [];
+        $postedBeforeVat = $postedVat = self::ZERO;
+        $missingVat = 0;
+        $collections = [
+            'paid'=>['invoice_count'=>0,'amount'=>$totals['paid']],
+            'waiting'=>['invoice_count'=>0,'amount'=>self::ZERO],
+            'overdue'=>['invoice_count'=>0,'amount'=>self::ZERO],
+            'review'=>['invoice_count'=>0,'known_balance'=>self::ZERO,'unknown_balance_count'=>0],
+        ];
+        foreach ($report['rows'] as $entry) {
+            $invoice = $entry['invoice'];
+            $overdueFrom = null;
+            $collectionStatus = null;
+            if ($invoice['state'] === 'posted') {
+                $vat = $invoice['vat'] ?? null;
+                if ($vat === null) {
+                    $missingVat++;
+                } else {
+                    $postedVat = bcadd($postedVat,$vat,2);
+                    $postedBeforeVat = bcadd($postedBeforeVat,bcsub($invoice['amount'],$vat,2),2);
+                }
+
+                if (!array_key_exists($invoice['date'],$overdueDates)) {
+                    $overdueDates[$invoice['date']] = PaymentDayCalendar::reportingAfter($invoice['date'],3);
+                }
+                $overdueFrom = $overdueDates[$invoice['date']];
+                $balance = $entry['balance'];
+                $collectionStatus = match (true) {
+                    $balance === null => 'review',
+                    $balance === self::ZERO => 'paid',
+                    $overdueFrom === null => 'review',
+                    $report['payment_as_of'] >= $overdueFrom => 'overdue',
+                    default => 'waiting',
+                };
+                $collections[$collectionStatus]['invoice_count']++;
+                if ($collectionStatus === 'review') {
+                    if ($balance === null) $collections['review']['unknown_balance_count']++;
+                    else $collections['review']['known_balance'] = bcadd($collections['review']['known_balance'],$balance,2);
+                } elseif ($collectionStatus !== 'paid') {
+                    $collections[$collectionStatus]['amount'] = bcadd($collections[$collectionStatus]['amount'],$balance,2);
+                }
+            }
+            $rows[] = [
+                'contract_number'=>$entry['contract']['number'],
+                'tenant'=>$entry['contract']['tenant'],
+                'rooms'=>array_map(static fn(string $name,array $room): array =>
+                    ['name'=>$name,'rented_days'=>array_values($room['days'] ?? [])],
+                    array_keys($entry['rooms']),array_values($entry['rooms'])),
+                'reimbursable'=>$entry['reimbursable'],
+                'invoice'=>[
+                    'number'=>$invoice['number'],'date'=>$invoice['date'],'state'=>$invoice['state'],
+                    'delivery'=>$invoice['delivery'],'amount'=>$invoice['amount'],'vat'=>$invoice['vat'] ?? null,
+                ],
+                'to_bill'=>$entry['to_bill'],'paid'=>$entry['paid'],'balance'=>$entry['balance'],
+                'difference'=>$entry['difference'],'collection_status'=>$collectionStatus,'overdue_from'=>$overdueFrom,
+            ];
+        }
+        $totals['posted_before_vat'] = $missingVat || $report['incomplete']['posted'] ? null : $postedBeforeVat;
+        $totals['posted_vat'] = $missingVat || $report['incomplete']['posted'] ? null : $postedVat;
+        $totals['without_compensation'] = $totals['allocated_charges'] !== null && $totals['posted_before_vat'] !== null
+            ? bcsub($totals['allocated_charges'],$totals['posted_before_vat'],2) : null;
+        return ['as_of'=>$today,'currency'=>'RUB','rows'=>$rows,'totals'=>$totals,'suppliers'=>$report['providers'],
+            'supplier_totals'=>self::supplierSummary($report['providers']),
+            'collections'=>$collections,'payment_as_of'=>$report['payment_as_of'],'bank_coverage'=>$report['coverage'][0] ?? null,
+            'known'=>$report['known'],'incomplete'=>$report['incomplete']+['vat'=>$missingVat]];
+    }
+
+    public static function read(PDO $db,array $registry,array $batch,string $today,?array $coverage=null): array
     {
         $store=Config::store();
         $rows=$targets=$duplicates=[];
@@ -48,7 +143,7 @@ final class VariableExpenseReport
                 'invoice'=>$invoice,'to_bill'=>$toBill,'difference'=>$difference,'paid'=>null,'balance'=>null,'payment_state'=>null];
         }
 
-        $coverage=self::bankCoverage($db);
+        $coverage??=self::bankCoverage($db);
         $review=$settled=[];
         $targets=array_diff_key($targets,$duplicates);
         if ($targets) {
@@ -105,6 +200,18 @@ final class VariableExpenseReport
         $noncompensated=$incomplete['suppliers'] || $incomplete['reimbursable']
             ? null : $registry['summary']['noncompensated_total'];
         return compact('rows','providers','totals','known','incomplete','noncompensated','coverage');
+    }
+
+    public static function supplierSummary(array $providers): array
+    {
+        $totals = array_fill_keys(['received','expected','missing','payable_missing'],0)
+            + array_fill_keys(['charged','adjustment','net','payable'],self::ZERO);
+        foreach ($providers as $provider) {
+            foreach ($totals as $key=>$total) {
+                $totals[$key] = is_int($total) ? $total+$provider[$key] : bcadd($total,$provider[$key],2);
+            }
+        }
+        return $totals;
     }
 
     private static function supplierTotals(array $rooms): array
@@ -194,10 +301,26 @@ final class VariableExpenseReport
                 || ($job['data']['contract']['key'] ?? $record['ДоговорКонтрагента_Key'] ?? null)!==($record['ДоговорКонтрагента_Key'] ?? null)))) {
             return $result;
         }
-        $result=array_replace($result,['state'=>'posted','amount'=>$originalAmount]);
+        $result=array_replace($result,['state'=>'posted','amount'=>$originalAmount,'vat'=>self::invoiceVat($record,$originalAmount)]);
         if ($party && $currency) $result+=['reference'=>$reference,'party_ref'=>$party,'currency_ref'=>$currency,
             'raw_sha256'=>$original['raw_sha256'],'status'=>$original['status']];
         return $result;
+    }
+
+    private static function invoiceVat(array $record,string $amount): ?string
+    {
+        if (empty($record['Товары']) || !is_array($record['Товары']) || ($record['СуммаВключаетНДС'] ?? null) !== false) {
+            return null;
+        }
+        $net = $vat = self::ZERO;
+        foreach ($record['Товары'] as $line) {
+            $lineNet = UpdEvidence::money((string)($line['Сумма'] ?? ''));
+            $lineVat = UpdEvidence::money((string)($line['СуммаНДС'] ?? ''));
+            if ($lineNet === null || $lineVat === null) return null;
+            $net = bcadd($net,$lineNet,2);
+            $vat = bcadd($vat,$lineVat,2);
+        }
+        return bcadd($net,$vat,2) === $amount ? $vat : null;
     }
 
     private static function bankCoverage(PDO $db): array
@@ -213,6 +336,7 @@ final class VariableExpenseReport
 
     private static function coveredThrough(array $coverage,string $issued,string $today): ?string
     {
+        if ($issued > $today) return null;
         foreach ($coverage as $run) {
             if ($run['first_date'] && $run['first_date']<=$issued && $run['last_date']>=$today) return $run['finished_at'];
         }

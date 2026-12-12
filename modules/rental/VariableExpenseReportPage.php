@@ -33,7 +33,7 @@ final class VariableExpenseReportPage
         }
         $today=(new DateTimeImmutable('today',new DateTimeZone('Europe/Moscow')))->format('Y-m-d');
         $db=DB::pdo();
-        $report=VariableExpenseReport::read($db,$registry,VariableExpenseIssue::current($db),$today);
+        $report=VariableExpenseReport::forMonth($db,$month,$today,$registry);
         $body.=self::suppliers($report['providers']).self::totals($report).self::tenants($report['rows']);
         return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
     }
@@ -41,15 +41,10 @@ final class VariableExpenseReportPage
     private static function suppliers(array $providers): string
     {
         $rows=[];
-        $sum=array_fill_keys(['received','expected','missing','payable_missing'],0)
-            +array_fill_keys(['charged','adjustment','net','payable'],'0.00');
         foreach ($providers as $provider=>$value) {
             $rows[]=self::supplierRow(self::PROVIDERS[$provider],$value);
-            foreach ($sum as $key=>$total) {
-                $sum[$key]=is_int($total)?$total+$value[$key]:bcadd($total,$value[$key],2);
-            }
         }
-        $rows[]=self::supplierRow('Всего',$sum);
+        $rows[]=self::supplierRow('Всего',VariableExpenseReport::supplierSummary($providers));
         $rows[count($rows)-1][0]='<strong>Всего</strong>';
         return self::section('Поставщики',Controller::table(['Поставщик','Квитанции','Начислено','Корректировки',
             'С учётом корректировок','К оплате по квитанциям'],$rows,

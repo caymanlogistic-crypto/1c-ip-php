@@ -11,6 +11,12 @@ final class Access
         self::requirePages($keys,$level,Auth::user() ?? throw new RuntimeException('Требуется вход',401));
     }
 
+    public static function pagesFor(array $keys,int $level,array $user):void
+    {
+        if (!Auth::canFor($user,'rental.read')) throw new RuntimeException('Недостаточно прав',403);
+        self::requirePages($keys,$level,$user);
+    }
+
     private static function requirePages(array $keys,int $level,array $user):void
     {
         if (empty($user['grants_configured']) || $user['role']==='admin') return;
@@ -41,7 +47,14 @@ final class Access
     {
         if (!$ids) return [];
         Auth::requirePermission('rental.read');
-        $user=Auth::user() ?? throw new RuntimeException('Требуется вход',401);
+        return self::readableContractIdsFor($ids,Auth::user() ?? throw new RuntimeException('Требуется вход',401));
+    }
+
+    /** @return array<int, true> */
+    public static function readableContractIdsFor(array $ids,array $user):array
+    {
+        if (!$ids) return [];
+        if (!Auth::canFor($user,'rental.read')) throw new RuntimeException('Недостаточно прав',403);
         $query=DB::pdo()->prepare('SELECT id,status,source_json FROM contracts WHERE id IN ('
             .implode(',',array_fill(0,count($ids),'?')).')');
         $query->execute(array_values($ids));

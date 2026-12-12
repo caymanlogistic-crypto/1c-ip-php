@@ -1,9 +1,12 @@
 <?php
 declare(strict_types=1);
-require dirname(__DIR__).'/app/bootstrap.php';
-use App\{Auth,DB,FeedbackTicketPage,Http,Identity,View};
-header('X-Content-Type-Options: nosniff');header('X-Frame-Options: DENY');header('Referrer-Policy: same-origin');header("Content-Security-Policy: default-src 'self'; font-src 'self' data:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+use App\{Auth,DB,FeedbackTicketPage,Http,Identity,ReportsApi,View};
 $path=rtrim(parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH),'/')?:'/';
+$reportsApi=$path==='/api/v1/reports' || str_starts_with($path,'/api/v1/reports/');
+if ($reportsApi) define('APP_REQUEST_WITHOUT_SESSION',true);
+require dirname(__DIR__).'/app/bootstrap.php';
+header('X-Content-Type-Options: nosniff');header('X-Frame-Options: DENY');header('Referrer-Policy: same-origin');header("Content-Security-Policy: default-src 'self'; font-src 'self' data:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+if ($reportsApi) ReportsApi::handle($path,$_SERVER['REQUEST_METHOD'],$_GET);
 try {
     if($_SERVER['REQUEST_METHOD']==='POST'&&(int)($_SERVER['CONTENT_LENGTH']??0)>83886080)throw new RuntimeException('Размер запроса превышает допустимый предел.',413);
     if($path==='/health'){try{$p=DB::pdo();$p->query('SELECT 1');$m=(int)$p->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn();Http::json(['status'=>'ok','database'=>true,'migrations'=>$m,'live_sends'=>'disabled']);}catch(Throwable){Http::json(['status'=>'not_ready','database'=>false],503);}}

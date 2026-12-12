@@ -38,6 +38,10 @@ OriginalDocuments для шести типов владельца выбирае
 
 Автоматическая очередь: `Queue-PR.ps1` → `merge-queue.yml` → `deploy/merge_queue.py`. Ticket head/статус хранятся в PR, один Actions worker проводит update/check/merge/deploy и проверяет квитанцию фактической версии. `staging.yml` принимает точный workflow_dispatch на ветку кандидата (build) или main (deploy); OIDC receiver разрешает только push/dispatch main. Внешних БД/процессов очереди нет. Бесплатный GitHub не даёт защитить main; инструкции запрещают агентам обход, controller обнаруживает постороннее изменение main.
 
+## API отчётов
+
+`GET /api/v1/reports` и `GET /api/v1/reports/{id}` → `App\ReportsApi` → зарегистрированный сервис отчёта. Запрос читает согласованный снимок MySQL и сохранённые документы. Права определяются токеном конкретного потребителя и актуальными правами активной учётной записи ERP. Контракт, подключение и регистрация новых отчётов описаны в [docs/reports-api.md](docs/reports-api.md).
+
 ## 1. Форма системы
 
 ### Администрирование текстов уведомлений
