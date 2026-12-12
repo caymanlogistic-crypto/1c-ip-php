@@ -135,7 +135,7 @@ final class VacantAreasWorkbook
     {
         $object = $item['object'];
         $name = (string) $object['name'];
-        $tenant = (string) ($item['facts']['previous'] ?? '—');
+        $tenant = (string) ($item['previous_tenant'] ?? '—');
         $period = '—';
         if (!empty($item['previous_end'])) {
             $period = !empty($item['previous_start'])

@@ -33,6 +33,9 @@ final class VacantAreasReport
                     'area_m2'=>$object['area'] === null ? null : bcadd($object['area'],'0',4),
                     'previous_monthly_rent'=>isset($item['previous_rent']) ? bcadd($item['previous_rent'],'0',2) : null,
                     'vacant_days'=>$item['facts']['days'],
+                    'previous_tenant'=>$item['previous_tenant'] ?? null,
+                    'previous_start'=>$item['previous_start'] ?? null,
+                    'previous_end'=>$item['previous_end'] ?? null,
                 ];
             }
         }
@@ -61,12 +64,15 @@ final class VacantAreasReport
         foreach ($items as &$item) {
             $id = (int)$item['object']['id'];
             $previous = $previousByObject[$id];
+            $tenant = trim($previous['tenant'] ?? '') !== '' ? $previous['tenant'] : null;
             if (isset($readable[$previous['contract_id']])) {
+                $item['previous_tenant'] = $tenant;
                 $item['previous_rent'] = $previous['amount'];
                 $item['previous_start'] = $previous['start_date'];
-                $item['previous_end'] = $previous['end_date'];
+                $item['previous_end'] = $previous['end_date'] ?: null;
             } elseif ($canReadArchive && $previous['archive_hash'] !== null) {
-                $item['previous_end'] = $previous['end_date'];
+                $item['previous_tenant'] = $tenant;
+                $item['previous_end'] = $previous['end_date'] ?: null;
                 if (($archive[$id]['occupant_sha256'] ?? null) === $previous['archive_hash']) {
                     $item['previous_rent'] = $archive[$id]['monthly_rent'];
                     $item['previous_start'] = $archive[$id]['start_date'];

@@ -11,6 +11,7 @@ use RuntimeException;
 final class VariableExpenseReport
 {
     private const ZERO = '0.00';
+    private const OVERDUE_WORKDAYS = 3;
 
     public static function authorize(array $actor): void
     {
@@ -34,6 +35,10 @@ final class VariableExpenseReport
             if ($report['incomplete'][$key] && !$report['known'][$key]) $amount = null;
         }
         unset($amount);
+        $supplierTotals = self::supplierSummary($report['providers']);
+        $totals['current_charges'] = $supplierTotals['charged'];
+        $totals['positive_adjustments'] = $supplierTotals['positive_adjustments'];
+        $totals['negative_adjustments'] = $supplierTotals['negative_adjustments'];
         $totals['noncompensated'] = $report['noncompensated'];
         $totals['allocated_charges'] = $totals['reimbursable'] !== null && $totals['noncompensated'] !== null
             ? bcadd($totals['reimbursable'],$totals['noncompensated'],2) : null;
@@ -52,17 +57,19 @@ final class VariableExpenseReport
             $invoice = $entry['invoice'];
             $overdueFrom = null;
             $collectionStatus = null;
+            $beforeVat = null;
             if ($invoice['state'] === 'posted') {
                 $vat = $invoice['vat'] ?? null;
                 if ($vat === null) {
                     $missingVat++;
                 } else {
+                    $beforeVat = bcsub($invoice['amount'],$vat,2);
                     $postedVat = bcadd($postedVat,$vat,2);
-                    $postedBeforeVat = bcadd($postedBeforeVat,bcsub($invoice['amount'],$vat,2),2);
+                    $postedBeforeVat = bcadd($postedBeforeVat,$beforeVat,2);
                 }
 
                 if (!array_key_exists($invoice['date'],$overdueDates)) {
-                    $overdueDates[$invoice['date']] = PaymentDayCalendar::reportingAfter($invoice['date'],3);
+                    $overdueDates[$invoice['date']] = PaymentDayCalendar::reportingAfter($invoice['date'],self::OVERDUE_WORKDAYS);
                 }
                 $overdueFrom = $overdueDates[$invoice['date']];
                 $balance = $entry['balance'];
@@ -91,6 +98,7 @@ final class VariableExpenseReport
                 'invoice'=>[
                     'number'=>$invoice['number'],'date'=>$invoice['date'],'state'=>$invoice['state'],
                     'delivery'=>$invoice['delivery'],'amount'=>$invoice['amount'],'vat'=>$invoice['vat'] ?? null,
+                    'amount_before_vat'=>$beforeVat,
                 ],
                 'to_bill'=>$entry['to_bill'],'paid'=>$entry['paid'],'balance'=>$entry['balance'],
                 'difference'=>$entry['difference'],'collection_status'=>$collectionStatus,'overdue_from'=>$overdueFrom,
@@ -101,8 +109,8 @@ final class VariableExpenseReport
         $totals['without_compensation'] = $totals['allocated_charges'] !== null && $totals['posted_before_vat'] !== null
             ? bcsub($totals['allocated_charges'],$totals['posted_before_vat'],2) : null;
         return ['as_of'=>$today,'currency'=>'RUB','rows'=>$rows,'totals'=>$totals,'suppliers'=>$report['providers'],
-            'supplier_totals'=>self::supplierSummary($report['providers']),
-            'collections'=>$collections,'payment_as_of'=>$report['payment_as_of'],'bank_coverage'=>$report['coverage'][0] ?? null,
+            'supplier_totals'=>$supplierTotals,
+            'collections'=>$collections,'overdue_business_days'=>self::OVERDUE_WORKDAYS,'payment_as_of'=>$report['payment_as_of'],'bank_coverage'=>$report['coverage'][0] ?? null,
             'known'=>$report['known'],'incomplete'=>$report['incomplete']+['vat'=>$missingVat]];
     }
 
@@ -204,8 +212,7 @@ final class VariableExpenseReport
 
     public static function supplierSummary(array $providers): array
     {
-        $totals = array_fill_keys(['received','expected','missing','payable_missing'],0)
-            + array_fill_keys(['charged','adjustment','net','payable'],self::ZERO);
+        $totals = self::emptySupplierTotal();
         foreach ($providers as $provider) {
             foreach ($totals as $key=>$total) {
                 $totals[$key] = is_int($total) ? $total+$provider[$key] : bcadd($total,$provider[$key],2);
@@ -214,12 +221,17 @@ final class VariableExpenseReport
         return $totals;
     }
 
+    private static function emptySupplierTotal(): array
+    {
+        return array_fill_keys(['received','expected','missing','payable_missing'],0)
+            + array_fill_keys(['charged','adjustment','net','payable','positive_adjustments','negative_adjustments'],self::ZERO);
+    }
+
     private static function supplierTotals(array $rooms): array
     {
         $totals=[];
         foreach ($rooms as $room) foreach ($room['sources'] as $provider=>$source) {
-            $totals[$provider]??=['received'=>0,'expected'=>0,'missing'=>0,'payable_missing'=>0,
-                'charged'=>self::ZERO,'adjustment'=>self::ZERO,'net'=>self::ZERO,'payable'=>self::ZERO];
+            $totals[$provider]??=self::emptySupplierTotal();
             $row=&$totals[$provider];
             $row['expected']++;
             $row['received']+=(int)$source['received'];
@@ -228,6 +240,11 @@ final class VariableExpenseReport
                 $adjustment=$source['adjustment'] ?? self::ZERO;
                 $row['charged']=bcadd($row['charged'],$source['amount'],2);
                 $row['adjustment']=bcadd($row['adjustment'],$adjustment,2);
+                $sign=bccomp($adjustment,self::ZERO,2);
+                if ($sign!==0) {
+                    $key=$sign>0 ? 'positive_adjustments' : 'negative_adjustments';
+                    $row[$key]=bcadd($row[$key],$adjustment,2);
+                }
                 $row['net']=bcadd($row['net'],bcadd($source['amount'],$adjustment,2),2);
             }
             if ($source['payable']===null) $row['payable_missing']++;
