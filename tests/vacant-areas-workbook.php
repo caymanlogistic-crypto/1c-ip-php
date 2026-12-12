@@ -23,7 +23,7 @@ check($prior['tenant']===$current['name'] && $prior['amount']===$current['amount
 $items = [
     ['object'=>['name'=>'1.10','type'=>'Машиноместо','floor'=>'-1','area'=>'12.5000'],'facts'=>['days'=>null,'previous'=>'Прежний арендатор парковки']],
     ['object'=>['name'=>'26Н/26','type'=>'Офис','floor'=>'26','area'=>'54.6000'],'facts'=>['days'=>61,'previous'=>$current['name']],
-        'previous_rent'=>$current['amount'],'previous_start'=>$current['start_date'],'previous_end'=>$current['end_date']],
+        'previous_tenant'=>$current['name'],'previous_rent'=>$current['amount'],'previous_start'=>$current['start_date'],'previous_end'=>$current['end_date']],
     ['object'=>['name'=>'Учебный ZIP 207 офис А','type'=>'Офис','floor'=>'2','area'=>'24.0000'],'facts'=>['days'=>3]],
 ];
 $temp = tempnam(sys_get_temp_dir(), 'vacant-test-');

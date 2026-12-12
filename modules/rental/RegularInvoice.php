@@ -15,9 +15,15 @@ final class RegularInvoice
 
     public static function requireAccess(int $level): void
     {
-        Service::roles(['accountant']);
-        Auth::requirePermission('finance.write');
-        Access::finance($level);
+        self::requireAccessFor(Service::roles(['accountant']),$level);
+    }
+
+    public static function requireAccessFor(array $actor,int $level): void
+    {
+        if (!in_array($actor['role'],['admin','accountant'],true) || !Auth::canFor($actor,'finance.write')) {
+            throw new RuntimeException('Недостаточно прав для графика выставления.',403);
+        }
+        Access::pagesFor(['invoices','invoice-list'],$level,$actor);
     }
 
     public static function contract(int $id): array

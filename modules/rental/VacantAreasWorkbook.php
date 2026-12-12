@@ -18,21 +18,8 @@ final class VacantAreasWorkbook
 
     public static function build(array $items, string $today): string
     {
-        // Older training cards use this explicit prefix and can still be active in the registry.
-        $items = array_values(array_filter($items, static fn(array $item): bool =>
-            !str_starts_with(mb_strtoupper(ltrim($item['object']['name'])), 'УЧЕБНЫЙ ')));
-        usort($items, static function(array $a, array $b): int {
-            $left = $a['object'];
-            $right = $b['object'];
-            return ($left['type'] !== 'Офис') <=> ($right['type'] !== 'Офис')
-                ?: self::floorOrder($left['floor']) <=> self::floorOrder($right['floor'])
-                ?: strnatcasecmp($left['name'], $right['name']);
-        });
-        $groups = [];
-        foreach ($items as $item) {
-            $groups[self::typeLabel($item['object']['type'])][] = $item;
-        }
-        $lastRow = self::FIRST_DATA_ROW + count($items) + count($groups);
+        $groups = VacantAreasReport::grouped($items);
+        $lastRow = self::FIRST_DATA_ROW + array_sum(array_map(count(...),$groups)) + count($groups);
         $parts = [
             '[Content_Types].xml' => self::XML
                 .'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -148,7 +135,7 @@ final class VacantAreasWorkbook
     {
         $object = $item['object'];
         $name = (string) $object['name'];
-        $tenant = (string) ($item['facts']['previous'] ?? '—');
+        $tenant = (string) ($item['previous_tenant'] ?? '—');
         $period = '—';
         if (!empty($item['previous_end'])) {
             $period = !empty($item['previous_start'])
@@ -158,23 +145,13 @@ final class VacantAreasWorkbook
         $height = max(1, (int) ceil(mb_strlen($name) / 20)) * 13 + 3;
         return '<row r="'.$row.'" ht="'.min($height, 409).'" customHeight="1">'
             .self::textCell('A'.$row, $name, $style+5)
-            .self::textCell('B'.$row, self::typeLabel($object['type']), $style)
+            .self::textCell('B'.$row, VacantAreasReport::typeLabel($object['type']), $style)
             .self::textCell('C'.$row, (string) ($object['floor'] ?? '—'), $style)
             .self::numberCell('D'.$row, $object['area'], $style+2)
             .self::textCell('E'.$row, $tenant, $style)
             .self::textCell('F'.$row, $period, $style)
             .self::numberCell('G'.$row, $item['previous_rent'] ?? null, $style+2)
             .self::numberCell('H'.$row, $item['facts']['days'], $style).'</row>';
-    }
-
-    private static function floorOrder(mixed $floor): float
-    {
-        return is_numeric($floor) ? (float) $floor : INF;
-    }
-
-    private static function typeLabel(string $type): string
-    {
-        return $type === 'Машиноместо' ? 'Машино-место' : $type;
     }
 
     private static function date(string $value): string
@@ -184,26 +161,15 @@ final class VacantAreasWorkbook
 
     private static function totalRow(array $items, string $label, int $row, string $areaCells, string $amountCells): string
     {
-        $priced = $withArea = 0;
-        $amount = $area = '0';
-        foreach ($items as $item) {
-            if ($item['object']['area'] !== null) {
-                $withArea++;
-                $area = bcadd($area, $item['object']['area'], 4);
-            }
-            if (isset($item['previous_rent'])) {
-                $priced++;
-                $amount = bcadd($amount, $item['previous_rent'], 2);
-            }
-        }
-        $count = count($items);
+        $totals = VacantAreasReport::totals($items);
+        $count = $totals['count'];
         return '<row r="'.$row.'" ht="22" customHeight="1">'.self::textCell('A'.$row, $label.' · '.$count.' шт.', 3)
             .self::textCell('B'.$row, '', 3)
             .self::textCell('C'.$row, '', 3)
-            .self::formulaCell('D'.$row, 'IF(COUNT('.$areaCells.')=0,"—",SUM('.$areaCells.'))', $withArea ? $area : null, 9)
+            .self::formulaCell('D'.$row, 'IF(COUNT('.$areaCells.')=0,"—",SUM('.$areaCells.'))', $totals['area_m2'], 9)
             .self::textCell('E'.$row, '', 3)
             .self::textCell('F'.$row, '', 3)
-            .self::formulaCell('G'.$row, 'IF(COUNT('.$amountCells.')=0,"—",SUM('.$amountCells.'))', $priced ? $amount : null, 9)
+            .self::formulaCell('G'.$row, 'IF(COUNT('.$amountCells.')=0,"—",SUM('.$amountCells.'))', $totals['previous_monthly_rent'], 9)
             .self::textCell('H'.$row, '', 3).'</row>';
     }
 

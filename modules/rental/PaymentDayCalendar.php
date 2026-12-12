@@ -78,6 +78,19 @@ final class PaymentDayCalendar
         return ['isWorking'=>$isWorking] + $source;
     }
 
+    public static function reportingAfter(string $date,int $days): ?string
+    {
+        $calendar = self::workingCalendar(forSchedule:true);
+        if (!$calendar || $date < $calendar['valid_from'] || $date > $calendar['valid_to']) return null;
+        for ($count = 0; $count < $days; $count++) {
+            $next = (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');
+            if ($next > $calendar['valid_to']) return null;
+            $date = self::findWorkday($calendar,$next,$calendar['valid_to']);
+            if ($date === null) return null;
+        }
+        return $date;
+    }
+
     public static function after(string $date, int $days, string $unit, bool $operative = false, bool $proof = false): array
     {
         $start = new DateTimeImmutable(Service::date($date));

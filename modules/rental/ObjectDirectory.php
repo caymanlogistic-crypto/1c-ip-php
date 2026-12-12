@@ -45,27 +45,11 @@ final class ObjectDirectory
         $flag=(string)($_GET['flag'] ?? 'all');
         if (!in_array($flag,['all','office','parking','free','work','inactive'],true)) $flag='all';
         $read=new ObjectReadModel(date('Y-m-d'));
-        $billingByObject=OccupiedBilling::byObject($read->today);
-        $availability=$read->availability;$list=[];$floors=[];
-        foreach ($read->objects as $object) {
-            if (!DirectoryScope::realObject($object,self::parent($object))) continue;
-            if ($object['floor']!==null && trim($object['floor'])!=='') $floors[(string)$object['floor']]=(string)$object['floor'];
-            if ($floor!=='all' && $floor!==(string)$object['floor']) continue;
-            if ($type!=='all' && $object['type']!==($type==='office'?'Офис':'Машиноместо')) continue;
-            $facts=ObjectFacts::project($object,self::parent($object),$availability[$object['id']] ?? null,$read->today,$read);
-            $billing=$billingByObject[$object['id']] ?? [];
-            $search=implode(' ',[$object['name'],$object['type'],$object['floor'],$object['area'],DirectoryUi::area($object['area']),$facts['status'],
-                $facts['lease']['number'] ?? '',$facts['lease']['tenant'] ?? '',$facts['lease']['end_date'] ?? '',$facts['deadline'],
-                $facts['days']===null?'':ObjectFacts::days($facts['days']),$facts['previous'],$facts['booking']['client_name'] ?? '',$facts['booking']['comment'] ?? '',
-                $facts['package']['number']??'',$facts['package']['tenant']??'',RegistryState::date($facts['package']['start_date']??null),
-                ...array_map(OccupiedBilling::contractLabel(...),$billing)]);
-            if ($query!=='' && !str_contains(mb_strtolower($search),mb_strtolower($query))) continue;
-            $list[]=compact('object','facts','billing');
-        }
+        [$list,$floors]=self::listing($read,$floor,$type,$query,withBilling:true);
         $select=static function(array $item,string $key) use($show):bool {
             $object=$item['object'];$facts=$item['facts'];
             return match($key) {
-                'free'=>$facts['eligible'] && $facts['free'],
+                'free'=>VacantAreasReport::isVacant($item),
                 'work'=>!empty($facts['work']) || in_array($facts['rowSeverity'],['green','blue'],true),
                 'inactive'=>!$object['active'],
                 default=>($show || $object['active']) && ($key==='all' || $key==='office' && $object['type']==='Офис' || $key==='parking' && $object['type']==='Машиноместо'),
@@ -81,34 +65,8 @@ final class ObjectDirectory
         if ($flag==='free') {
             if (($_GET['export'] ?? '')==='xlsx') {
                 $filename='Свободные площади '.$read->today.'.xlsx';
-                $previousByObject=[];
-                foreach ($visible as $item) {
-                    $id=(int)$item['object']['id'];
-                    $previousByObject[$id]=$read->previousRental($id);
-                }
-                $ids=array_values(array_unique(array_filter(array_column($previousByObject,'contract_id'))));
-                $readable=Access::readableContractIds($ids);
-                $actor=Auth::user();
-                $canReadArchive=empty($actor['grants_configured']) || $actor['role']==='admin'
-                    || PagePolicy::level('rental.contracts-completed',$actor)>=1 || PagePolicy::level('rental.reconciliation',$actor)>=1;
-                $archive=$canReadArchive?VacantAreasHistory::read(DB::pdo()):[];
-                foreach ($visible as &$item) {
-                    $id=(int)$item['object']['id'];
-                    $previous=$previousByObject[$id];
-                    if (isset($readable[$previous['contract_id']])) {
-                        $item['previous_rent']=$previous['amount'];
-                        $item['previous_start']=$previous['start_date'];
-                        $item['previous_end']=$previous['end_date'];
-                    } elseif ($canReadArchive && $previous['archive_hash']!==null) {
-                        $item['previous_end']=$previous['end_date'];
-                        if (($archive[$id]['occupant_sha256'] ?? null)===$previous['archive_hash']) {
-                            $item['previous_rent']=$archive[$id]['monthly_rent'];
-                            $item['previous_start']=$archive[$id]['start_date'];
-                        }
-                    }
-                }
-                unset($item);
-                $workbook=VacantAreasWorkbook::build($visible,$read->today);
+                $items=VacantAreasReport::withPreviousRent($visible,$read,Auth::user());
+                $workbook=VacantAreasWorkbook::build($items,$read->today);
                 header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
                 header("Content-Disposition: attachment; filename=vacant-areas.xlsx; filename*=UTF-8''".rawurlencode($filename));
                 header('Cache-Control: no-store');
@@ -183,6 +141,30 @@ final class ObjectDirectory
             return View::workspaceFragment($body);
         }
         return View::page('Объекты аренды',$body,'objects',[],$read);
+    }
+
+    /** @return array{array,array} */
+    public static function listing(ObjectReadModel $read,string $floor='all',string $type='all',string $query='',
+        bool $withBilling=false): array
+    {
+        $billingByObject=$withBilling ? OccupiedBilling::byObject($read->today) : [];
+        $availability=$read->availability;$list=[];$floors=[];
+        foreach ($read->objects as $object) {
+            if (!DirectoryScope::realObject($object,self::parent($object))) continue;
+            if ($object['floor']!==null && trim($object['floor'])!=='') $floors[(string)$object['floor']]=(string)$object['floor'];
+            if ($floor!=='all' && $floor!==(string)$object['floor']) continue;
+            if ($type!=='all' && $object['type']!==($type==='office'?'Офис':'Машиноместо')) continue;
+            $facts=ObjectFacts::project($object,self::parent($object),$availability[$object['id']] ?? null,$read->today,$read);
+            $billing=$billingByObject[$object['id']] ?? [];
+            $search=implode(' ',[$object['name'],$object['type'],$object['floor'],$object['area'],DirectoryUi::area($object['area']),$facts['status'],
+                $facts['lease']['number'] ?? '',$facts['lease']['tenant'] ?? '',$facts['lease']['end_date'] ?? '',$facts['deadline'],
+                $facts['days']===null?'':ObjectFacts::days($facts['days']),$facts['previous'],$facts['booking']['client_name'] ?? '',$facts['booking']['comment'] ?? '',
+                $facts['package']['number']??'',$facts['package']['tenant']??'',RegistryState::date($facts['package']['start_date']??null),
+                ...array_map(OccupiedBilling::contractLabel(...),$billing)]);
+            if ($query!=='' && !str_contains(mb_strtolower($search),mb_strtolower($query))) continue;
+            $list[]=compact('object','facts','billing');
+        }
+        return [$list,$floors];
     }
 
     private static function comment(array $facts,array $billing): string

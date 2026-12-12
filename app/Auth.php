@@ -6,16 +6,17 @@ use Modules\Rental\DocumentSchedulePage;
 final class Auth {
     public static function user():?array {
         if (empty($_SESSION['user_id'])) return null;
-        $q = DB::pdo()->prepare("SELECT u.id,u.username,u.name,u.role role_id,u.version,u.auth_version,r.name role_label,r.grants_configured,CASE WHEN rp.kind IN('manager','lawyer','accountant','director') THEN rp.kind ELSE NULL END workflow_role,CASE WHEN u.role='admin' THEN 'admin' WHEN rp.kind IN('manager','lawyer','accountant','director') THEN rp.kind ELSE 'viewer' END role FROM users u JOIN roles r ON r.id=u.role LEFT JOIN role_profiles rp ON rp.role_id=u.role WHERE u.id=? AND u.active=1");
-        $q->execute([
-            $_SESSION['user_id']
-        ]);
-        $u = $q->fetch();
+        $u = self::activeUser((int)$_SESSION['user_id']);
         if (!$u || (int)($_SESSION['auth_version'] ?? 0) !== (int)$u['auth_version']) {
             unset($_SESSION['user_id'], $_SESSION['auth_version'], $_SESSION['csrf']);
             return null;
         }
         return $u;
+    }
+    public static function activeUser(int $id): ?array {
+        $q = DB::pdo()->prepare("SELECT u.id,u.username,u.name,u.role role_id,u.version,u.auth_version,r.name role_label,r.grants_configured,CASE WHEN rp.kind IN('manager','lawyer','accountant','director') THEN rp.kind ELSE NULL END workflow_role,CASE WHEN u.role='admin' THEN 'admin' WHEN rp.kind IN('manager','lawyer','accountant','director') THEN rp.kind ELSE 'viewer' END role FROM users u JOIN roles r ON r.id=u.role LEFT JOIN role_profiles rp ON rp.role_id=u.role WHERE u.id=? AND u.active=1");
+        $q->execute([$id]);
+        return $q->fetch() ?: null;
     }
     public static function requirePermission(string $key):void {
         $u = self::user();
