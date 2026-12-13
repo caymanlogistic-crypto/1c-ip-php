@@ -485,6 +485,13 @@
     searchTimer = setTimeout(()=>fromForm(form), 220);
   });
   document.addEventListener('change', event=>{
+    const ruleForm = event.target.closest('form[data-variable-expense-rule]');
+    if (ruleForm && event.target.name==='mode') {
+      for (const fields of ruleForm.querySelectorAll('[data-rule-mode]')) {
+        fields.hidden = fields.dataset.ruleMode!==event.target.value;
+        if (fields instanceof HTMLFieldSetElement) fields.disabled = fields.hidden;
+      }
+    }
     const draft = event.target.closest('form[data-upd-draft-limit]');
     if (draft && event.target.matches('input[type="checkbox"]')) {
       const count = draft.querySelectorAll('input[type="checkbox"]:checked').length;

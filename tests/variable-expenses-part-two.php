@@ -6,7 +6,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 use App\{Auth,DB};
 use Modules\Integrations\{Config,OnecMapping,Support};
 use Modules\Rental\{Documents,Importer,Service,VariableExpensePrint,VariableExpenseInvoice,VariableExpenseIssue,VariableExpensePartTwo,VariableExpensePrimary,VariableExpenseReport,VariableExpenseRules,
-    VariableExpenseRulesPage,VariableExpenseScope,VariableExpenses,VariableExpensesPage,VariableExpenseUpd};
+    VariableExpenseInvoiceLines,VariableExpenseRulesPage,VariableExpenseScope,VariableExpenses,VariableExpensesPage,VariableExpenseUpd};
 
 function expectPartTwo(bool $condition,string $message): void
 {
@@ -113,9 +113,10 @@ try {
         $details->execute([$uuid,$rule['key']]);
         $file->execute([$uuid,$uuid,$uuid,$sha,strlen($pdf),$store->put('native',$pdf)]);
         if ($provider==='pik') {
+            $electricity=$rule['key']==='110505600168'?'Электроэнергия':'Электроэнергия пик';
             $layout="Виды услуг\nСодержание помещения 100,00 м2 1,00 100,00\n"
                 ."Горячее водоснабжение 100,00 м3 1,00 100,00\n"
-                ."Электроэнергия пик 100,00 кВт.ч 1,00 100,00\nВсего к оплате за Услуги\n";
+                .$electricity." 100,00 кВт.ч 1,00 100,00\nВсего к оплате за Услуги\n";
         } elseif ($provider==='mosvodokanal') {
             $layout="Водоснабжение (учебное) куб.м 100.00 1.00 100.00 0.00 22.00 122.00\n";
         } else {
@@ -152,9 +153,41 @@ try {
     expectPartTwo(bcadd(bcdiv(bcmul(bcadd($positions[304]['area'],$positions['301-303 и 305-315']['area'],4),'100',8),$row['base'],8),
         '0.005',2)==='101.77','The original over-allocation is left intact.');
     $noMes=array_filter($second['rooms'][201]['explanation'],static fn(array $item): bool=>$item['rule']['provider']==='mosenergo');
+    $pik201=array_filter($second['groups'][$byContract['127']]['rooms'][201]['line_allocations'],
+        static fn(array $line): bool=>$line['service']==='electricity');
     expectPartTwo(reset($noMes)['rule']['mode']==='excluded' && reset($noMes)['source']===null
+        && count($pik201)===1 && reset($pik201)['key']==='110505600168'
         && $second['groups'][1032]['ready'] && !$second['groups'][$byContract['143']]['ready']
         && !$second['groups'][$byContract['133']]['ready'],'Explicit zero, missing electricity and area review are distinct.');
+
+    $layout168="Виды услуг\nСодержание помещения 1,00 м2 15659,22 15659,22\n"
+        ."Электроэнергия 1,00 кВт.ч 2325,07 2325,07\nВсего к оплате за Услуги\n";
+    $parsed168=VariableExpenseInvoiceLines::fromLayout('pik',$layout168,'17984.29','0.00');
+    expectPartTwo($parsed168[1]['service']==='electricity' && $parsed168[1]['amount']==='2325.07',
+        'PIK electricity without a tariff suffix is included in the documented total.');
+    try {
+        VariableExpenseInvoiceLines::fromLayout('pik',$layout168,'17984.31','0.00');
+        throw new LogicException('A mismatching supplier total was accepted.');
+    } catch (RuntimeException $error) {
+        expectPartTwo($error->getCode()===409,'Supplier reconciliation remains strict.');
+    }
+
+    $rules404=array_filter($second['ruleState']['rules'],static fn(array $rule): bool=>
+        $rule['mode']==='area' && in_array('404',$rule['offices'],true));
+    $corridor404=array_filter($rules404,static fn(array $rule): bool=>
+        $rule['provider']==='pik' && $rule['kind']==='corridor' && $rule['key']==='110505600203');
+    $corridor404Id=array_key_first($corridor404);
+    $proposed=$second['ruleState'];
+    $proposed['rules'][$corridor404Id]=array_replace($rules404[$corridor404Id],
+        ['areas'=>['404'=>'77.6'],'reference'=>'Учебное основание только для ЛС 203','revision'=>1]);
+    $partial404=VariableExpenses::registry($db,$month,$scope,$proposed)['rooms'][404];
+    expectPartTwo(isset($partial404['area_review']) && !str_contains($partial404['area_review'],'110505600203 (Общий расход ПИК)')
+        && str_contains($partial404['area_review'],'ТКО') && $partial404['allocations'][0]['allocated_total']===null,
+        'A documented exception resolves only its rule and retains the remaining scope of review.');
+    foreach ($rules404 as $id=>$rule) $proposed['rules'][$id]=array_replace($rule,
+        ['areas'=>['404'=>'77.6'],'reference'=>'Учебное основание для конкретного правила','revision'=>1]);
+    $confirmed404=VariableExpenses::registry($db,$month,$scope,$proposed)['rooms'][404];
+    expectPartTwo(!isset($confirmed404['area_review']),'The area review clears when all area rules have documented exceptions.');
 
     if ($browser) {
         $db->commit();

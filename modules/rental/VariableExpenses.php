@@ -254,12 +254,14 @@ final class VariableExpenses
             $problem=$object ? VariableExpensePartTwo::periodProblem($name,$allocations ?: [$room]) : null;
             if ($name==='404' && $object && bccomp((string)$object['area'],$position['area'],2)!==0) {
                 $area=$confirmed['areas']['404'] ?? [];
-                $areaAccepted=(bool)array_filter($rules,static fn(array $rule): bool=> $rule['area_override']
-                    && $rule['mode']==='area' && $rule['revision']>0 && $rule['reference']!=='');
-                if (!$areaAccepted && ((int)($area['object'] ?? 0)!==(int)$object['id'] || ($area['basis_area'] ?? '')!==$position['area']
+                $unconfirmed=array_filter($rules,static fn(array $rule): bool=> $rule['mode']==='area'
+                    && !($rule['area_override'] && $rule['revision']>0 && $rule['reference']!==''));
+                if ($unconfirmed && ((int)($area['object'] ?? 0)!==(int)$object['id'] || ($area['basis_area'] ?? '')!==$position['area']
                     || ($area['period'] ?? '')!==$month || empty($area['reference']))) {
+                    $sources=array_map(static fn(array $rule): string=>VariableExpenseRules::sourceLabel($rule).' ('
+                        .VariableExpenseRules::KINDS[$rule['kind']].')',$unconfirmed);
                     $room['area_review']='Уточните площадь офиса 404 за ноябрь: 76,3 м² в формуле и '
-                        .str_replace('.',',',(string)($object['area'] ?? '')).' м² в ERP.';
+                        .str_replace('.',',',(string)$object['area']).' м² в ERP. Проверьте правила: '.implode('; ',$sources).'.';
                 }
             }
             if ($problem!==null) $room['area_review']=$problem;
