@@ -74,11 +74,11 @@ final class VariableExpenseRules
         $key=DirectoryDetails::text($input,'account',100);
         $mode=DirectoryDetails::text($input,'mode',32);
         $service=DirectoryDetails::text($input,'service',32);
-        $reason=DirectoryDetails::text($input,'reason',600);
-        $reference=DirectoryDetails::text($input,'reference',600);
+        $reason=DirectoryDetails::text($input,'reason',600) ?: 'Изменение правила в настройках расчёта';
+        $reference=DirectoryDetails::text($input,'reference',600) ?: $old['reference'];
         if (!isset(self::MODES[$mode],self::KINDS[$kind],self::SERVICES[$service],VariableExpensePartTwo::PROVIDERS[$provider])
-            || !$reason || !$reference || !$key) {
-            throw new RuntimeException('Укажите источник, причину и основание изменения.',422);
+            || !$key) {
+            throw new RuntimeException('Укажите источник и способ распределения.',422);
         }
         self::validateSource($db,$provider,$key,$kind,$service);
         $names=VariableExpensePartTwo::offices();
@@ -102,7 +102,8 @@ final class VariableExpenseRules
             else $areas[$areaRoom]=self::area($area);
         } elseif ($area!=='') throw new RuntimeException('Выберите офис, к которому относится площадь.',422);
         $areas=$mode==='area'?array_intersect_key($areas,array_fill_keys($offices,true)):[];
-        $next=compact('provider','key','kind','service','mode','base','offices','areas','reference','reason')
+        $percentages=$mode==='area'?self::percentages($input['percentages'] ?? [],$offices,$old['percentages'] ?? []):[];
+        $next=compact('provider','key','kind','service','mode','base','offices','areas','percentages','reference','reason')
             +['revision'=>$current['version']+1];
         foreach ($current['rules'] as $otherId=>$other) {
             if ($id===$otherId || $provider!==$other['provider'] || $key!==$other['key']
@@ -112,6 +113,37 @@ final class VariableExpenseRules
             if ($sameComponent && $overlap) throw new RuntimeException('Эта строка поставщика уже распределяется на выбранный офис.',422);
         }
         return [$id,$old,$next,array_values(array_unique([...$old['offices'],...$offices]))];
+    }
+
+    private static function percentages(mixed $input,array $offices,array $previous): array
+    {
+        if (!is_array($input)) throw new RuntimeException('Укажите долю для выбранного офиса.',422);
+        $selected=array_fill_keys($offices,true);
+        $percentages=array_intersect_key($previous,$selected);
+        foreach ($input as $office=>$value) {
+            if (!isset($selected[$office]) || !is_string($value)) {
+                throw new RuntimeException('Укажите долю для выбранного офиса.',422);
+            }
+            $value=str_replace(',','.',trim($value));
+            if ($value==='') {
+                unset($percentages[$office]);
+                continue;
+            }
+            if (!preg_match('/^\d{1,6}(?:\.\d{1,4})?$/D',$value)) {
+                throw new RuntimeException('Укажите долю офиса '.$office.' числом от нуля, до четырёх знаков после запятой.',422);
+            }
+            $percentages[$office]=rtrim(rtrim(bcadd($value,'0',4),'0'),'.');
+        }
+        return $percentages;
+    }
+
+    /** Keep the rule denominator so the same share also feeds the office and supplier totals. */
+    public static function shareTerms(array $rule,string $office,string $area): array
+    {
+        if ($rule['mode']==='direct') return ['1','1'];
+        $override=$rule['percentages'][$office] ?? null;
+        $numerator=$override===null?$area:bcdiv(bcmul($rule['base'],$override,12),'100',12);
+        return [$numerator,$rule['base']];
     }
 
     private static function validateSource(PDO $db,string $provider,string $key,string $kind,string $service): void

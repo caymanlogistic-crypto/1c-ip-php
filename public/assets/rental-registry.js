@@ -492,6 +492,14 @@
         if (fields instanceof HTMLFieldSetElement) fields.disabled = fields.hidden;
       }
     }
+    if (ruleForm && event.target.name==='offices[]') {
+      for (const field of ruleForm.querySelectorAll('[data-office-percentage]')) {
+        if (field.dataset.officePercentage!==event.target.value) continue;
+        field.hidden = !event.target.checked;
+        field.disabled = field.hidden;
+        break;
+      }
+    }
     const draft = event.target.closest('form[data-upd-draft-limit]');
     if (draft && event.target.matches('input[type="checkbox"]')) {
       const count = draft.querySelectorAll('input[type="checkbox"]:checked').length;
