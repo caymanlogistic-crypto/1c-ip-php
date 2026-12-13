@@ -30,7 +30,7 @@ final class VariableExpensePrimary
 
     public static function save(PDO $db,array $actor,array $input): array
     {
-        RegularInvoice::requireAccessFor($actor,2);
+        VariableExpenseRules::requireManage($actor);
         $month=(string)($input['month'] ?? '');
         if ($month!==VariableExpenses::MONTH || ($input['type'] ?? null)!==VariableExpenseScope::Second->value) {
             throw new RuntimeException('Выберите ноябрьский расчёт второй части.',422);

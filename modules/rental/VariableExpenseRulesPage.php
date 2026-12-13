@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Auth,DB,Http,View};
+use App\{Auth,DB,Http,RoleService,View};
 use RuntimeException;
 
 final class VariableExpenseRulesPage
@@ -22,6 +22,7 @@ final class VariableExpenseRulesPage
 
     public static function page(string $month,string $flag): string
     {
+        VariableExpenseRules::requireManage(Auth::user());
         $db=DB::pdo();
         $state=VariableExpenseRules::read($db,$month);
         $room=(string)($_GET['office'] ?? '');
@@ -44,7 +45,7 @@ final class VariableExpenseRulesPage
                 if ($revision!==$rule['revision']) throw new RuntimeException('Редакция правила не найдена.',404);
             }
             $body.=RentalUI::pairs(self::description($rule,$month));
-            if (self::canWrite() && $revision===null) {
+            if ($revision===null) {
                 $fields=self::baseFields($month,$flag,$id,$state['version'],VariableExpenseRules::PREVIEW);
                 $providers=VariableExpensePartTwo::PROVIDERS;
                 $fields.=DirectoryUi::select('provider','Поставщик',$providers,$rule['provider'])
@@ -134,7 +135,7 @@ final class VariableExpenseRulesPage
 
     public static function preview(array $input): string
     {
-        RegularInvoice::requireAccess(2);
+        VariableExpenseRules::requireManage(Auth::user());
         $month=UpdRegister::month($input['month'] ?? '');
         $flag=(string)($input['flag'] ?? 'all');
         $draft=VariableExpenseRules::draft(DB::pdo(),$month,$input);
@@ -190,13 +191,12 @@ final class VariableExpenseRulesPage
     {
         $rows=[];
         $actor=Auth::user();
+        $canManage=RoleService::canAdmin($actor);
         $sum='0.00';
         foreach ($rooms as $room) {
             foreach ($room['explanation'] ?? [] as $id=>$item) {
                 $rule=$item['rule'];
                 $source=$item['source'];
-                $link=self::link('Правило · редакция '.$rule['revision'],self::route($month,$flag,
-                    array_filter(['rule'=>$id,'office'=>$room['name']])+($historical?['revision'=>$rule['revision']]:[])));
                 $sublabel=VariableExpensePartTwo::PROVIDERS[$rule['provider']].' · '.($source['account'] ?? $rule['key']);
                 $scale=$rule['mode']==='direct'?'Весь расход по этому лицевому счёту':(
                     $rule['mode']==='excluded'?'Услуга к офису не применяется. 0% · '.$rule['reference']:
@@ -205,7 +205,11 @@ final class VariableExpenseRulesPage
                 $period=$room['days']?VariableExpensesPage::rentedDays($room['days']).' / 30 дней':'Без аренды · за счёт собственника';
                 $doc=self::document($source,$actor,$month);
                 $descriptor=View::e($room['name'].' · '.$sublabel).'<br>'.View::e(self::component($rule));
-                $distribution=View::e($scale).'<br>'.View::e($period).'<br>'.$link;
+                $distribution=View::e($scale).'<br>'.View::e($period);
+                if ($canManage) {
+                    $distribution.='<br>'.self::link('Правило · редакция '.$rule['revision'],self::route($month,$flag,
+                        array_filter(['rule'=>$id,'office'=>$room['name']])+($historical?['revision'=>$rule['revision']]:[])));
+                }
                 if (!$item['lines'] && $charge===null) {
                     $rows[]=[$descriptor,$doc,$distribution,'—','—','—',
                         $rule['mode']==='excluded'?'0,00 ₽':View::e($source['note'] ?? 'Нет начисления этой услуги.')];
@@ -347,13 +351,4 @@ final class VariableExpenseRulesPage
         return '<a class="btn btn-secondary" href="'.View::e($url).'">'.View::e($label).'</a>';
     }
 
-    private static function canWrite(): bool
-    {
-        try {
-            RegularInvoice::requireAccess(2);
-            return Auth::canFor(Auth::user(),'finance.write');
-        } catch (RuntimeException) {
-            return false;
-        }
-    }
 }

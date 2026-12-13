@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Auth, DB, Http, PagePolicy, View};
+use App\{Auth, DB, Http, PagePolicy, RoleService, View};
 use Modules\Integrations\{Support,YakovlevSandbox,YakovlevTestProgress};
 use RuntimeException;
 
@@ -43,6 +43,11 @@ final class VariableExpensesPage
 
     private function render(string $month): string
     {
+        $flag = $_GET['flag'] ?? 'all';
+        if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
+        if ($this->scope===VariableExpenseScope::Second && ($_GET['settings'] ?? null)==='1') {
+            return VariableExpenseRulesPage::page($month,$flag);
+        }
         $registry = VariableExpenses::registry(DB::pdo(),$month,$this->scope);
         if (($_GET['report'] ?? null)==='1') return VariableExpenseReportPage::page($month,$registry,$this->scope);
         $batch=$month===VariableExpenses::MONTH ? VariableExpenseIssue::current(DB::pdo(),$this->scope) : [];
@@ -70,11 +75,6 @@ final class VariableExpensesPage
         $ready=$issueEnabled ? VariableExpenseIssue::selection(
             array_intersect_key($registry['groups'],$settings['billing']),$jobs,'mass') : [];
         $controlJobs=$trialContract===null ? $displayJobs : array_intersect_key($displayJobs,[$trialContract=>true]);
-        $flag = $_GET['flag'] ?? 'all';
-        if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
-        if ($this->scope===VariableExpenseScope::Second && ($_GET['settings'] ?? null)==='1') {
-            return VariableExpenseRulesPage::page($month,$flag);
-        }
         if ($this->scope===VariableExpenseScope::Second && isset($_GET['explain'])) {
             $id=(int)($_GET['contract'] ?? 0);
             $job=$jobs[$id] ?? [];
@@ -183,7 +183,7 @@ final class VariableExpensesPage
 
         $summary = $registry['summary'];
         $back = '<a class="btn btn-secondary" href="'.View::e(VariableExpenseReportPage::route($month,$this->scope)).'">Отчёт</a>'
-            .($this->scope===VariableExpenseScope::Second?'<a class="btn btn-secondary" href="'
+            .($this->scope===VariableExpenseScope::Second && RoleService::canAdmin(Auth::user())?'<a class="btn btn-secondary" href="'
                 .View::e(VariableExpenseRulesPage::route($month,$flag)).'">Настройки расчёта</a>':'')
             .'<a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">Вернуться к графику</a>';
         $label = 'Офисы за '.mb_strtolower(MonthlyRentReconciliationPage::monthLabel($month));

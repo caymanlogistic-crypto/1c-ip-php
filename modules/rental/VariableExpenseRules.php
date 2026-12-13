@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
+use App\RoleService;
 use Modules\Integrations\Config;
 use PDO;
 use RuntimeException;
@@ -11,6 +12,7 @@ final class VariableExpenseRules
 {
     public const PREVIEW='invoice.variable-rule-preview';
     public const SAVE='invoice.variable-rule-save';
+    public const SAVE_ACTIONS=[self::SAVE,VariableExpensePrimary::SAVE];
     private const FACT='rental_variable_expense_part_two_rules';
     public const MODES=['direct'=>'Целиком на один офис','area'=>'По площади','excluded'=>'Исключение'];
     public const KINDS=['main'=>'Основной ПИК','corridor'=>'Общий расход ПИК','water'=>'Вода и водоотведение',
@@ -19,6 +21,13 @@ final class VariableExpenseRules
         'cold_water'=>'Холодное водоснабжение','common_electricity'=>'Электроэнергия на общие нужды','hot_water'=>'Горячее водоснабжение',
         'waste'=>'ТКО','heating'=>'Отопление','electricity'=>'Электроэнергия','windows'=>'Мытьё окон',
         'security'=>'Охранные услуги','territory'=>'Содержание территории','cable'=>'Кабельное вещание'];
+
+    public static function requireManage(?array $actor): void
+    {
+        if (!RoleService::canAdmin($actor)) {
+            throw new RuntimeException('Настройки расчёта доступны только системному администратору.',403);
+        }
+    }
 
     public static function read(PDO $db,string $month): array
     {
@@ -158,7 +167,7 @@ final class VariableExpenseRules
 
     public static function save(PDO $db,array $actor,array $input): array
     {
-        RegularInvoice::requireAccessFor($actor,2);
+        self::requireManage($actor);
         $month=(string)($input['month'] ?? '');
         if ($month!==VariableExpenses::MONTH) throw new RuntimeException('Расчёт за этот месяц не настроен.',422);
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,'{}',1)

@@ -1194,7 +1194,7 @@ final class Controller {
         $expenseActions=[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS];
         $expenseScope=in_array($action,$expenseActions,true) ? VariableExpenseScope::fromInput($in['type'] ?? null) : VariableExpenseScope::First;
         $target = match (true) {
-            in_array($action,[VariableExpenseRules::SAVE,VariableExpensePrimary::SAVE],true) => VariableExpenseRulesPage::route((string)($in['month'] ?? ''),(string)($in['flag'] ?? 'all'),
+            in_array($action,VariableExpenseRules::SAVE_ACTIONS,true) => VariableExpenseRulesPage::route((string)($in['month'] ?? ''),(string)($in['flag'] ?? 'all'),
                 ['rule'=>(string)($in['rule'] ?? '')]),
             in_array($action,VariableExpenseUpd::ACTIONS,true)
                 => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&upd=1&progress=1',

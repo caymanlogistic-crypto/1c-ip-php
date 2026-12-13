@@ -6,11 +6,22 @@ require dirname(__DIR__).'/app/bootstrap.php';
 use App\{Auth,DB};
 use Modules\Integrations\{Config,OnecMapping,Support};
 use Modules\Rental\{Documents,Importer,Service,VariableExpensePrint,VariableExpenseInvoice,VariableExpenseIssue,VariableExpensePartTwo,VariableExpensePrimary,VariableExpenseReport,VariableExpenseRules,
-    VariableExpenseScope,VariableExpenses,VariableExpenseUpd};
+    VariableExpenseRulesPage,VariableExpenseScope,VariableExpenses,VariableExpensesPage,VariableExpenseUpd};
 
 function expectPartTwo(bool $condition,string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
+}
+
+function expectSettingsForbidden(callable $request,string $message): void
+{
+    try {
+        $request();
+    } catch (RuntimeException $error) {
+        expectPartTwo($error->getCode()===403,$message);
+        return;
+    }
+    throw new RuntimeException($message);
 }
 
 $db=DB::pdo();
@@ -28,8 +39,16 @@ try {
     $password=password_hash('variable-fixture-local',PASSWORD_DEFAULT);
     $actor->execute(['variable-2-accountant','Бухгалтер · учебные данные',$password,'accountant']);
     $accountant=(int)$db->lastInsertId();
+    $db->exec("INSERT IGNORE INTO role_permissions(role_id,permission_key) VALUES('accountant','integrations.read')");
     $actor->execute(['variable-2-manager','Менеджер · учебные данные',$password,'manager']);
     $manager=(int)$db->lastInsertId();
+    $actor->execute(['variable-2-admin','Системный администратор · учебные данные',$password,'admin']);
+    $admin=(int)$db->lastInsertId();
+    $db->exec("INSERT INTO roles(id,name) VALUES('variable-2-delegated','Учебный администратор с делегированными правами')");
+    $db->exec("INSERT INTO role_profiles(role_id,kind) VALUES('variable-2-delegated','accountant')");
+    $db->exec("INSERT INTO role_permissions(role_id,permission_key) VALUES('variable-2-delegated','*')");
+    $actor->execute(['variable-2-delegate','Делегированный администратор · учебные данные',$password,'variable-2-delegated']);
+    $delegate=(int)$db->lastInsertId();
 
     $positions=VariableExpensePartTwo::offices();
     $cadastre=$db->prepare("INSERT INTO cadastre(id,number,area,source_json) VALUES(?,?,1500,'{}')");
@@ -302,6 +321,33 @@ try {
     $command=['month'=>$month,'type'=>$scope->value,'rule'=>$ruleId,'version'=>'0','provider'=>'pik','account'=>$rule['key'],
         'kind'=>'main','service'=>'','mode'=>'area','base'=>'120','offices'=>$rule['offices'],'reference'=>'Учебное основание',
         'reason'=>'Проверка изменения базы','command_key'=>Support::uuid()];
+    foreach ([$accountant,$manager,$delegate] as $operator) {
+        $_SESSION=['user_id'=>$operator,'auth_version'=>1];
+        foreach ([['settings'=>'1'],['settings'=>'1','rule'=>$ruleId],['settings'=>'1','rule'=>$ruleId,'revision'=>'0']] as $query) {
+            $_GET=$query;
+            expectSettingsForbidden(static fn()=>VariableExpensesPage::page($month,$scope),'The settings list, editor and history require the system admin.');
+        }
+        expectSettingsForbidden(static fn()=>VariableExpenseRulesPage::preview($command),'A direct settings preview requires the system admin.');
+        expectSettingsForbidden(static fn()=>Service::command(VariableExpenseRules::SAVE,$command),'A direct settings save requires the system admin.');
+    }
+    foreach ([$accountant,$delegate,$admin] as $operator) {
+        $_SESSION=['user_id'=>$operator,'auth_version'=>1];
+        $_GET=[];
+        $registryHtml=VariableExpensesPage::page($month,$scope);
+        $_GET=['contract'=>'1032','explain'=>'414'];
+        $explanation=VariableExpensesPage::page($month,$scope);
+        expectPartTwo(str_contains($registryHtml,'Отчёт') && str_contains($explanation,'110505600223')
+            && str_contains($explanation,'118,9 м²') && str_contains($explanation,'/integrations/file?')
+            && str_contains($registryHtml,'Настройки расчёта')===($operator===$admin)
+            && str_contains($explanation,'&amp;settings=1')===($operator===$admin),
+            'Accountants keep the registry and the original evidence; only the system admin sees settings links.');
+    }
+    $_SESSION=['user_id'=>$admin,'auth_version'=>1];
+    $_GET=['settings'=>'1','rule'=>$ruleId];
+    expectPartTwo(str_contains(VariableExpensesPage::page($month,$scope),'Проверить изменения')
+        && str_contains(VariableExpenseRulesPage::preview($command),'Проверка изменений'),
+        'The system admin can open the editor and preview changes.');
+    $_GET=[];
     $draft=VariableExpenseRules::draft($db,$month,$command);
     expectPartTwo($draft['oldRegistry']['groups'][1032]['calculated_gross']!==$draft['newRegistry']['groups'][1032]['calculated_gross']
         && VariableExpenseRules::read($db,$month)['version']===0,'A pending settings change previews amounts without saving.');
@@ -320,6 +366,11 @@ try {
         && VariableExpenseIssue::current($db,$scope)['jobs'][1032]['calculation']['rooms'][414]['explanation'][$ruleId]['rule']['denominator']==='118.9'
         && !VariableExpenseIssue::current($db),'A rule revision preserves the invoice snapshot and leaves the other part independent.');
 
+    $_GET=['settings'=>'1','rule'=>$ruleId,'revision'=>'0'];
+    expectPartTwo(str_contains(VariableExpensesPage::page($month,$scope),'118,9 м²'),'The system admin can open the saved historical revision.');
+    $_GET=[];
+    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    expectSettingsForbidden(static fn()=>Service::command(VariableExpenseRules::SAVE,$command),'A previous save cannot be replayed by an accountant.');
     $group=$changed['groups'][$byContract['130']];
     $choice=['month'=>$month,'type'=>$scope->value,'id'=>$byContract['130'],'basis'=>$group['basis'],'version'=>'0','command_key'=>Support::uuid()];
     Service::command(VariableExpenses::EXCLUDE,$choice);
@@ -339,14 +390,11 @@ try {
         'pdf'=>$documents['mosenergo:77660001012119']['pdf'],'confirmed_period'=>'1',
         'primary_reference'=>'Учебный ноябрьский оригинал','primary_rows'=>"200 1 200 0\n100 1 100 0",
         'command_key'=>Support::uuid()];
-    $_SESSION=['user_id'=>$manager,'auth_version'=>1];
-    try {
-        Service::command(VariableExpensePrimary::SAVE,$primary);
-        throw new LogicException('Manager confirmed a supplier original.');
-    } catch (RuntimeException $error) {
-        expectPartTwo($error->getCode()===403,'Only finance operators can confirm a supplier original.');
+    foreach ([$accountant,$manager,$delegate] as $operator) {
+        $_SESSION=['user_id'=>$operator,'auth_version'=>1];
+        expectSettingsForbidden(static fn()=>Service::command(VariableExpensePrimary::SAVE,$primary),'Only the system admin can confirm a supplier original.');
     }
-    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    $_SESSION=['user_id'=>$admin,'auth_version'=>1];
     Service::command(VariableExpensePrimary::SAVE,$primary);
     $fromArchive=VariableExpenses::registry($db,$month,$scope)['supplierSources']['mosenergo:77660001012119'];
     expectPartTwo(count($fromArchive['rows'])===2 && $fromArchive['amount']==='300.00'
