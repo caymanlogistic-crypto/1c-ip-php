@@ -64,12 +64,13 @@ final class VariableExpensePartTwo
         }
         if ($rules!==null) {
             foreach ($rules as $id=>$rule) foreach ($rule['offices'] as $name) {
-                $numerator=$rule['mode']==='direct'?'1':($rule['areas'][$name] ?? $positions[$name]['area']);
-                $denominator=$rule['mode']==='direct'?'1':$rule['base'];
-                $positions[$name]['rules'][]=self::rule($rule['provider'],$rule['key'],$rule['kind'],$numerator,$denominator)
+                $area=$rule['areas'][$name] ?? $positions[$name]['area'];
+                [$numerator,$denominator]=VariableExpenseRules::shareTerms($rule,$name,$area);
+                $allocation=self::rule($rule['provider'],$rule['key'],$rule['kind'],$numerator,$denominator)
                     +['id'=>$id,'mode'=>$rule['mode'],'service'=>$rule['service'],'reference'=>$rule['reference'],
-                        'revision'=>$rule['revision'],'area'=>$rule['areas'][$name] ?? $positions[$name]['area'],
-                        'area_override'=>isset($rule['areas'][$name])];
+                        'revision'=>$rule['revision'],'area'=>$area,'area_override'=>isset($rule['areas'][$name])];
+                if (isset($rule['percentages'][$name])) $allocation['manual_percentage']=$rule['percentages'][$name];
+                $positions[$name]['rules'][]=$allocation;
             }
         }
         return $positions;

@@ -384,6 +384,20 @@ try {
     $draft=VariableExpenseRules::draft($db,$month,$command);
     expectPartTwo($draft['oldRegistry']['groups'][1032]['calculated_gross']!==$draft['newRegistry']['groups'][1032]['calculated_gross']
         && VariableExpenseRules::read($db,$month)['version']===0,'A pending settings change previews amounts without saving.');
+    $percentCommand=array_diff_key($command,['reason'=>true,'reference'=>true])
+        +['percentages'=>['413'=>'0','414'=>'55,2575']];
+    $percentDraft=VariableExpenseRules::draft($db,$month,$percentCommand);
+    expectPartTwo($percentDraft['next']['percentages']===[413=>'0',414=>'55.2575']
+        && str_contains(VariableExpenseRulesPage::preview($percentCommand),'414 · 55,2575%')
+        && $percentDraft['newRegistry']['groups'][1032]['calculated_gross']!==$draft['newRegistry']['groups'][1032]['calculated_gross'],
+        'Per-office percentages use precise manual values without requiring audit text.');
+    $manualOffices=VariableExpensePartTwo::offices([$ruleId=>$percentDraft['next']]);
+    $source=['pik:110505600223'=>['provider'=>'pik','account'=>'223','pdf'=>'fixture',
+        'rows'=>[['amount'=>'1000.00','correction'=>'0.00','service'=>'maintenance','quantity'=>'100','rate'=>'10']]]];
+    foreach ([413=>'0.00',414=>'552.58'] as $office=>$expected) {
+        $lines=VariableExpensePartTwo::allocate($manualOffices[$office]['rules'],$source,0,30,30)['lines'];
+        expectPartTwo($lines['pik:110505600223:0']['amount']===$expected,'An office receives its own manual share without redistribution.');
+    }
     $command['preview']=VariableExpenseRules::signature($month,$ruleId,$draft['next']);
 
     $snapshot=$second['groups'][1032]['rooms'];

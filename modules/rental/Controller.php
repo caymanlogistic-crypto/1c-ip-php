@@ -55,13 +55,13 @@ final class Controller {
         return $h?:'—';
     }
 
-    public static function tabs(array $items, string $current, bool $preserveQuery=false,array $context=[],string $countPage=''): string {
+    public static function tabs(array $items, string $current, bool $preserveQuery=false,array $context=[],string $countPage='',string $parameter='flag'): string {
         $h = '<form method="get" class="registry-ui-tabs" role="group" aria-label="Разделы списка">';
         if ($preserveQuery && !empty($_GET['q'])) $context['q']=(string)$_GET['q'];
         foreach ($context as $key=>$value) $h.='<input type="hidden" name="'.self::e($key).'" value="'.self::e($value).'">';
         foreach ($items as $key => $spec) {
         [$label,$count]=$spec;
-        $h.='<button type="submit" name="flag" value="'
+        $h.='<button type="submit" name="'.self::e($parameter).'" value="'
         . self::e($key)
         . '" class="'
         . ($key === $current?'is-active':'')
