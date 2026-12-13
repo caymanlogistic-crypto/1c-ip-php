@@ -599,7 +599,6 @@
 .registry-ui-compact-table--allocation col:nth-child(3){width:132px}
 .registry-ui-compact-table--allocation td{white-space:normal;overflow-wrap:anywhere}
 .registry-ui-compact-table--allocation td .inline-actions{gap:4px}
-.registry-ui-allocation-card form>.inline-actions>.registry-ui-form-disclosure[open]{flex-basis:100%}
 @media(max-width:760px){.registry-ui-allocation-card .form-grid-2{grid-template-columns:minmax(0,1fr)}}
 .registry-ui-modal-secondary{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;font:500 11px/15.4px var(--font);color:var(--tone-675f55)}
 .registry-ui-modal-confirm{display:grid;gap:8px}

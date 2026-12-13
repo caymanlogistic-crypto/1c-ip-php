@@ -1,5 +1,5 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Правила вёрстки · Демостенд</title>
-<link rel="stylesheet" href="../system/palette.css"><link rel="stylesheet" href="../system/css/erp-ui.css?v=2"><link rel="stylesheet" href="../system/css/registry-components.css?v=3"><link rel="stylesheet" href="../system/css/ui-controls.css"><link rel="stylesheet" href="../system/css/ui-shell.css"><link rel="stylesheet" href="../system/css/registry-viewport.css?v=3"><link rel="stylesheet" href="../system/css/notification-icons.css"><link rel="stylesheet" href="demo_geometry.css"><script defer src="../system/palette-runtime.js"></script><script defer src="/assets/source-described-files.js"></script><script defer src="/assets/rental-registry.js?v=19"></script></head><body>
+<link rel="stylesheet" href="../system/palette.css"><link rel="stylesheet" href="../system/css/erp-ui.css?v=2"><link rel="stylesheet" href="../system/css/registry-components.css?v=4"><link rel="stylesheet" href="../system/css/ui-controls.css"><link rel="stylesheet" href="../system/css/ui-shell.css"><link rel="stylesheet" href="../system/css/registry-viewport.css?v=3"><link rel="stylesheet" href="../system/css/notification-icons.css"><link rel="stylesheet" href="demo_geometry.css"><script defer src="../system/palette-runtime.js"></script><script defer src="/assets/source-described-files.js"></script><script defer src="/assets/rental-registry.js?v=19"></script><script defer src="/assets/source-drawer.js?v=2"></script></head><body>
 <div class="app app--workspace"><aside class="sidebar" aria-label="Демостенд"><div class="sidebar-brand"><span class="logo-mark" aria-hidden="true"></span><span class="brand-name">ДЕМОСТЕНД</span></div><nav><a class="nav-item" href="/"><span class="nav-label">В приложение</span></a><div class="nav-group"><a class="nav-item" href="index.html"><span class="nav-label">Рабочий эталон</span></a><a class="nav-item is-active" href="layout-rules.html" aria-current="page"><span class="nav-label">Правила вёрстки</span></a></div></nav></aside>
 <main class="content ui-detail-card"><section class="demo-page demo-stack"><div class="page-head registry-ui-head"><div class="page-head-left"><span class="rp-head-text"><h1 class="page-title">Правила вёрстки</h1><span class="page-summary">Обязательные правила для всех страниц и модулей</span></span></div><a class="btn btn-primary" href="index.html">Открыть рабочий эталон</a></div>
 <section class="table-card registry-ui-card"><section class="panel-section"><h2 class="section-title">Единый источник оформления</h2><p class="registry-ui-primary">Все замечания владельца исправляются в общем эталоне и правилах, затем применяются в системе. Новая страница использует существующие компоненты целиком вместе с их контейнером.</p><p class="registry-ui-secondary">Проверяется фактический стиль в браузере. Одного совпадения названия класса недостаточно. Новые локальные CSS, шрифты, inline-оформление и оформление из JavaScript запрещены.</p><p class="registry-ui-secondary">Заголовок реестра и его подпись выровнены по левому краю при переносе действий в узком окне. Пример — шапка этой страницы.</p></section></section>
@@ -61,8 +61,27 @@
 <section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-allocation-card" id="allocation-share-example">
 <form class="panel-section registry-ui-modal-grid" data-variable-expense-rule>
 <h2 class="section-title">Доли по офисам</h2>
-<p class="registry-ui-secondary">Распределение по базе 1 311 м². Введите ручной процент или верните долю по площади.</p>
-<input type="hidden" name="mode" value="area"><input type="hidden" name="base" value="1311"><input type="hidden" name="area_office" value=""><input type="hidden" name="area" value="">
+<div class="inline-actions">
+<strong>По площади · 1311 м²</strong>
+<button class="btn btn-secondary" type="button" aria-haspopup="dialog" aria-controls="demo-allocation-offices" data-drawer-open>Состав офисов</button>
+<button class="btn btn-secondary" type="button" aria-haspopup="dialog" aria-controls="demo-allocation-parameters" data-drawer-open>Параметры правила</button>
+</div>
+<dialog class="modal registry-ui-modal registry-ui-modal--reading ui-detail-card" id="demo-allocation-offices" aria-labelledby="demo-allocation-offices-title">
+<div class="modal-head"><h2 class="modal-title" id="demo-allocation-offices-title">Состав офисов</h2><button class="modal-close" type="button" aria-label="Закрыть" data-drawer-close>×</button></div>
+<div class="modal-body registry-ui-modal-grid"><div class="registry-ui-checkboxes">
+<label class="registry-ui-checkbox"><input type="checkbox" name="offices[]" value="413" checked> 413</label>
+<label class="registry-ui-checkbox"><input type="checkbox" name="offices[]" value="414" checked> 414</label>
+</div></div>
+<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-secondary" type="button" data-drawer-close>Готово</button></div></div>
+</dialog>
+<dialog class="modal registry-ui-modal registry-ui-modal--reading ui-detail-card" id="demo-allocation-parameters" aria-labelledby="demo-allocation-parameters-title" data-drawer-reveal-invalid>
+<div class="modal-head"><h2 class="modal-title" id="demo-allocation-parameters-title">Параметры правила</h2><button class="modal-close" type="button" aria-label="Закрыть" data-drawer-close>×</button></div>
+<div class="modal-body registry-ui-modal-grid">
+<div class="form-grid-3"><label class="field"><span class="field-label">База, м²</span><input class="field-input" type="text" name="base" value="1311" required></label></div>
+<input type="hidden" name="mode" value="area"><input type="hidden" name="area_office" value=""><input type="hidden" name="area" value="">
+</div>
+<div class="modal-foot"><div class="modal-foot-actions"><button class="btn btn-secondary" type="button" data-drawer-close>Готово</button></div></div>
+</dialog>
 <div class="form-grid-2">
 <div class="table-scroll registry-ui-compact-table-scroll"><table class="table registry-ui-table registry-ui-compact-table registry-ui-compact-table--allocation">
 <colgroup><col><col><col></colgroup><thead><tr><th scope="col">Офис</th><th scope="col">Доля, %</th><th scope="col">Расчёт</th></tr></thead><tbody>
