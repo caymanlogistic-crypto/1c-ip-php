@@ -47,7 +47,8 @@ final class VariableExpenseRulesPage
         $back=self::link('К реестру',self::registry($month,$flag));
         $period=MonthlyRentReconciliationPage::monthLabel($month).' · часть 2';
         if ($id==='' && $room!=='') $period.=' · офис '.$room;
-        $body=View::heading(self::TITLE,$period,actions:$back).RentalUI::notice();
+        $notice=RentalUI::notice();
+        $body=View::heading(self::TITLE,$period,actions:$back).$notice;
         if ($month!==VariableExpenses::MONTH) {
             return View::page(self::TITLE,$body.RentalUI::alert('Расчёт за этот месяц ещё не настроен.',''),DocumentSchedulePage::MENU_KEY);
         }
@@ -59,42 +60,16 @@ final class VariableExpenseRulesPage
                 foreach ($history as $entry) if ($entry['after']['revision']===$revision) $rule=$entry['after'];
                 if ($revision!==$rule['revision']) throw new RuntimeException('Редакция правила не найдена.',404);
             }
-            $body.=self::card('<div class="panel-section">'.RentalUI::pairs(self::description($rule,$month)).'</div>');
+            $ruleList=self::link('К списку правил',self::route($month,$flag,$filters));
+            $caption=$period.' · '.self::component($rule);
+            if ($revision!==null) $caption.=' · редакция '.$rule['revision'];
+            $body=View::heading(VariableExpenseRules::sourceLabel($rule),$caption,actions:$ruleList).$notice;
             if ($revision===null) {
-                $fields=self::baseFields($month,$flag,$id,$state['version'],VariableExpenseRules::PREVIEW,$filters);
-                $providers=VariableExpensePartTwo::PROVIDERS;
-                $fields.='<div class="form-grid-2">'.DirectoryUi::select('provider','Поставщик',$providers,$rule['provider'])
-                    .Controller::input('account','Лицевой счёт или номер основания',$rule['key'])
-                    .DirectoryUi::select('kind','Компонент',VariableExpenseRules::KINDS,$rule['kind'])
-                    .DirectoryUi::select('service','Услуга',VariableExpenseRules::SERVICES,$rule['service'])
-                    .DirectoryUi::select('mode','Способ распределения',VariableExpenseRules::MODES,$rule['mode']).'</div>'
-                    .'<p data-rule-mode="direct"'.($rule['mode']==='direct'?'':' hidden').'>100% начисления относится к выбранному офису.</p>'
-                    .'<p data-rule-mode="excluded"'.($rule['mode']==='excluded'?'':' hidden').'>0% начисления относится к офису. Укажите основание исключения.</p>';
-                $officeOptions=[''=>'Выберите офис'];
-                $options='';
-                $percentages='';
-                foreach (VariableExpensePartTwo::offices() as $office) {
-                    $name=$office['name'];
-                    $officeOptions[$name]=$name;
-                    $selected=in_array($name,$rule['offices'],true);
-                    $options.='<label class="registry-ui-checkbox"><input type="checkbox" name="offices[]" value="'.View::e($name).'"'
-                        .($selected?' checked':'').'> '.View::e($name).'</label>';
-                    $percentages.='<fieldset data-office-percentage="'.View::e($name).'"'.($selected?'':' hidden disabled').'>'
-                        .Controller::input('percentages['.$name.']',$name.' · %',$rule['percentages'][$name] ?? '',
-                            'text',false).'</fieldset>';
-                }
-                $fields.='<fieldset><legend class="field-label">Обслуживаемые офисы</legend>'
-                    .'<div class="registry-ui-checkboxes">'.$options.'</div></fieldset>'
-                    .'<fieldset data-rule-mode="area"'.($rule['mode']==='area'?'':' hidden disabled').'>'
-                    .'<legend class="field-label">Площадь для этого правила</legend><div class="form-grid-2">'
-                    .Controller::input('base','База, м²',$rule['mode']==='area'?$rule['base']:'')
-                    .DirectoryUi::select('area_office','Офис для исключения по площади',$officeOptions,'')
-                    .Controller::input('area','Расчётная площадь, м². Пустое значение снимает исключение.','','text',false).'</div>'
-                    .'<p>Доля по офисам, %. Пустое поле оставляет расчёт по площади.</p>'
-                    .'<div class="form-grid-4">'.$percentages.'</div></fieldset>';
-                $body.=self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action" data-variable-expense-rule>'
-                    .$fields.'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div></form>');
+                $body.=self::editor($rule,self::baseFields($month,$flag,$id,$state['version'],VariableExpenseRules::PREVIEW,$filters));
                 $body.=self::confirmPrimary($month,$flag,$id,$state['version'],$rule,$filters);
+            } else {
+                $body.=self::card('<div class="panel-section registry-ui-modal-grid"><p>'.View::e(self::distribution($rule))
+                    .'</p>'.self::officeShareTables($rule,false).self::ruleNotes($rule).'</div>',allocation:true);
             }
             if ($history) {
                 $entries=[];
@@ -104,10 +79,10 @@ final class VariableExpenseRulesPage
                         View::e(self::short($entry['before'])),View::e(self::short($after)),View::e($after['reason']),
                         View::e($after['reference'])];
                 }
-                $body.=self::card(Controller::table(['Редакция','Автор','Дата','Прежнее правило','Новое правило','Причина','Основание'],
-                    $entries,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true));
+                $historyTable=Controller::table(['Редакция','Автор','Дата','Прежнее правило','Новое правило','Причина','Основание'],
+                    $entries,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true);
+                $body.=self::card('<div class="panel-section">'.self::disclosure('История изменений',$historyTable).'</div>');
             }
-            $body.=self::link('К списку правил',self::route($month,$flag,$filters));
         } else {
             $tabs=array_map(static fn(string $label): array=>[$label,null],[''=>'Все']+VariableExpensePartTwo::PROVIDERS);
             $body.=Controller::tabs($tabs,$provider,context:[
@@ -131,6 +106,103 @@ final class VariableExpenseRulesPage
                 inferRowLinks:false,horizontalScroll:true));
         }
         return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
+    }
+
+    private static function editor(array $rule,string $fields): string
+    {
+        $officeOptions=[''=>'Выберите офис'];
+        $checkboxes='';
+        foreach (VariableExpensePartTwo::offices() as $office) {
+            $name=$office['name'];
+            $officeOptions[$name]=$name;
+            $checkboxes.='<label class="registry-ui-checkbox"><input type="checkbox" name="offices[]" value="'.View::e($name).'"'
+                .(in_array($name,$rule['offices'],true)?' checked':'').'> '.View::e($name).'</label>';
+        }
+        $areaMode=$rule['mode']==='area';
+        $parameters='<div class="form-grid-3">'
+            .DirectoryUi::select('provider','Поставщик',VariableExpensePartTwo::PROVIDERS,$rule['provider'])
+            .Controller::input('account','Лицевой счёт или основание',$rule['key'])
+            .DirectoryUi::select('mode','Способ распределения',VariableExpenseRules::MODES,$rule['mode'])
+            .DirectoryUi::select('kind','Компонент',VariableExpenseRules::KINDS,$rule['kind'])
+            .DirectoryUi::select('service','Услуга',VariableExpenseRules::SERVICES,$rule['service']).'</div>'
+            .'<fieldset data-rule-mode="area"'.($areaMode?'':' hidden disabled').'><div class="form-grid-3">'
+            .Controller::input('base','База, м²',$areaMode?$rule['base']:'')
+            .DirectoryUi::select('area_office','Исключение по площади',$officeOptions,'')
+            .Controller::input('area','Площадь офиса, м². Пустое поле снимает исключение.','','text',false).'</div></fieldset>'
+            .self::ruleNotes($rule);
+        return self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action" data-variable-expense-rule>'
+            .$fields.'<div class="inline-actions"><strong>'.View::e(self::distribution($rule)).'</strong>'
+            .self::disclosure('Состав офисов','<div class="registry-ui-checkboxes">'.$checkboxes.'</div>')
+            .self::disclosure('Параметры правила',$parameters).'</div>'
+            .self::officeShareTables($rule,true)
+            .'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div></form>',
+            allocation:true);
+    }
+
+    private static function ruleNotes(array $rule): string
+    {
+        $areas=self::areaOverrides($rule);
+        $notes=$areas===''?'':'<p class="registry-ui-secondary">Исключения по площади · '.View::e($areas).'</p>';
+        return $notes.'<p class="registry-ui-secondary">'.View::e($rule['reference'].' · редакция '.$rule['revision']).'</p>';
+    }
+
+    private static function disclosure(string $label,string $body): string
+    {
+        return '<details class="registry-ui-form-disclosure" data-form-disclosure><summary class="btn btn-secondary">'
+            .View::e($label).'</summary><div class="registry-ui-form-section">'.$body.'</div></details>';
+    }
+
+    private static function officeShareTables(array $rule,bool $editable): string
+    {
+        $selected=[];
+        $available=[];
+        foreach (VariableExpensePartTwo::offices() as $office) {
+            $name=$office['name'];
+            $included=in_array($name,$rule['offices'],true);
+            if (!$included && !$editable) continue;
+            $row=self::officeShareRow($office,$rule,$included,$editable);
+            if ($included) $selected[]=$row;
+            else $available[]=$row;
+        }
+        $split=count($selected)>6;
+        $groups=$split?array_chunk($selected,(int)ceil(count($selected)/2)):[$selected];
+        foreach ($available as $index=>$row) $groups[$index%count($groups)][]=$row;
+        $tables='';
+        foreach ($groups as $rows) {
+            $tables.='<div class="table-scroll registry-ui-compact-table-scroll">'
+                .'<table class="table registry-ui-table registry-ui-compact-table registry-ui-compact-table--allocation">'
+                .'<colgroup><col><col><col></colgroup>'
+                .'<thead><tr><th scope="col">Офис</th><th scope="col">Доля, %</th><th scope="col">Расчёт</th></tr></thead><tbody>'
+                .implode('',$rows).'</tbody></table></div>';
+        }
+        return $split?'<div class="form-grid-2">'.$tables.'</div>':$tables;
+    }
+
+    private static function officeShareRow(array $office,array $rule,bool $included,bool $editable): string
+    {
+        $name=$office['name'];
+        $area=$rule['areas'][$name] ?? $office['area'];
+        $manual=$rule['percentages'][$name] ?? null;
+        $areaMode=$rule['mode']==='area';
+        $source=match($rule['mode']){
+            'direct'=>'Весь расход',
+            'excluded'=>'Исключение',
+            'area'=>$manual===null?'По площади':'Вручную',
+        };
+        $value=rtrim(self::officePercent($rule,$name,$area),'%');
+        $officeLabel=View::e($name);
+        $row='<tr data-office-share="'.$officeLabel.'" data-share-area="'.View::e($area)
+            .'" data-share-default-area="'.View::e($office['area']).'"'.($included?'':' hidden').'>';
+        $row.='<td>'.$officeLabel.'</td>';
+        if (!$editable) return $row.'<td>'.View::e($value).'</td><td>'.View::e($source).'</td></tr>';
+        return $row.'<td><input class="field-input" type="text" size="8" inputmode="decimal" readonly data-share-value'
+            .' aria-label="Доля офиса '.$officeLabel.', %" value="'.View::e($value).'">'
+            .'<input type="hidden" name="percentages['.$officeLabel.']" data-share-manual value="'.View::e($manual ?? '').'"'
+            .($included && $areaMode?'':' disabled').'></td>'
+            .'<td><div class="inline-actions"><span data-share-source>'.View::e($source).'</span>'
+            .'<span data-share-reset-wrap'.($areaMode && $manual!==null?'':' hidden').'>'
+            .'<button class="btn btn-ghost" type="button" data-share-reset aria-label="Вернуть расчёт по площади для офиса '
+            .$officeLabel.'">Сбросить</button></span></div></td></tr>';
     }
 
     private static function confirmPrimary(string $month,string $flag,string $id,int $version,array $rule,array $filters): string
@@ -320,15 +392,20 @@ final class VariableExpenseRulesPage
 
     private static function description(array $rule,string $month): array
     {
-        $areas=[];
-        foreach ($rule['areas'] as $office=>$area) $areas[]=$office.' · '.$area.' м²';
         return [
             ['Период',MonthlyRentReconciliationPage::monthLabel($month)],['Поставщик и основание',VariableExpenseRules::sourceLabel($rule)],
             ['Услуга',self::component($rule)],['Офисы',implode(', ',$rule['offices'])],['Распределение',self::distribution($rule)],
-            ['Расчётная площадь',$rule['mode']==='area'?(implode('; ',$areas) ?: 'По исходной схеме'):'—'],
+            ['Расчётная площадь',$rule['mode']==='area'?(self::areaOverrides($rule) ?: 'По исходной схеме'):'—'],
             ['Коэффициенты',implode('; ',self::officeShares($rule))],
             ['Основание правила',$rule['reference']],['Редакция',(string)$rule['revision']],
         ];
+    }
+
+    private static function areaOverrides(array $rule): string
+    {
+        $areas=[];
+        foreach ($rule['areas'] as $office=>$area) $areas[]=$office.' · '.str_replace('.',',',$area).' м²';
+        return implode('; ',$areas);
     }
 
     private static function officeShares(array $rule): array
@@ -337,15 +414,19 @@ final class VariableExpenseRulesPage
         $labels=[];
         foreach ($rule['offices'] as $name) {
             $area=$rule['areas'][$name] ?? $positions[$name]['area'];
-            $override=$rule['percentages'][$name] ?? null;
-            $percent=match($rule['mode']){
-                'area'=>$override===null?self::percent($area,$rule['base']):str_replace('.',',',$override).'%',
-                'direct'=>'100%',
-                'excluded'=>'0%',
-            };
-            $labels[]=$name.' · '.$percent;
+            $labels[]=$name.' · '.self::officePercent($rule,$name,$area);
         }
         return $labels;
+    }
+
+    private static function officePercent(array $rule,string $office,string $area): string
+    {
+        $override=$rule['percentages'][$office] ?? null;
+        return match($rule['mode']){
+            'area'=>$override===null?self::percent($area,$rule['base']):str_replace('.',',',$override).'%',
+            'direct'=>'100%',
+            'excluded'=>'0%',
+        };
     }
 
     private static function component(array $rule): string
@@ -396,9 +477,10 @@ final class VariableExpenseRulesPage
         return $value===null?'—':Controller::money($value);
     }
 
-    private static function card(string $body): string
+    private static function card(string $body,bool $allocation=false): string
     {
-        return '<section class="table-card registry-ui-card registry-ui-card--full-width">'.$body.'</section>';
+        return '<section class="table-card registry-ui-card registry-ui-card--full-width'
+            .($allocation?' registry-ui-allocation-card':'').'">'.$body.'</section>';
     }
 
     private static function link(string $label,string $url): string
