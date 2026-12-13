@@ -132,11 +132,30 @@ final class VariableExpenseRulesPage
             .self::ruleNotes($rule);
         return self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action" data-variable-expense-rule>'
             .$fields.'<div class="inline-actions"><strong>'.View::e(self::distribution($rule)).'</strong>'
-            .self::disclosure('Состав офисов','<div class="registry-ui-checkboxes">'.$checkboxes.'</div>')
-            .self::disclosure('Параметры правила',$parameters).'</div>'
+            .self::dialogTrigger('allocation-offices','Состав офисов')
+            .self::dialogTrigger('allocation-parameters','Параметры правила').'</div>'
             .self::officeShareTables($rule,true)
-            .'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div></form>',
+            .'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div>'
+            .self::editorDialog('allocation-offices','Состав офисов','<div class="registry-ui-checkboxes">'.$checkboxes.'</div>')
+            .self::editorDialog('allocation-parameters','Параметры правила',$parameters).'</form>',
             allocation:true);
+    }
+
+    private static function dialogTrigger(string $id,string $label): string
+    {
+        return '<button class="btn btn-secondary" type="button" aria-haspopup="dialog" aria-controls="'.$id
+            .'" data-drawer-open>'.View::e($label).'</button>';
+    }
+
+    private static function editorDialog(string $id,string $label,string $body): string
+    {
+        return '<dialog class="modal registry-ui-modal registry-ui-modal--reading ui-detail-card" id="'.$id.'"'
+            .' aria-labelledby="'.$id.'-title" data-drawer-reveal-invalid>'
+            .'<div class="modal-head"><h2 class="modal-title" id="'.$id.'-title">'.View::e($label).'</h2>'
+            .'<button class="modal-close" type="button" aria-label="Закрыть" data-drawer-close>×</button></div>'
+            .'<div class="modal-body registry-ui-modal-grid">'.$body.'</div><div class="modal-foot">'
+            .'<div class="modal-foot-actions"><button class="btn btn-secondary" type="button" data-drawer-close>Готово</button></div>'
+            .'</div></dialog>';
     }
 
     private static function ruleNotes(array $rule): string
@@ -210,7 +229,11 @@ final class VariableExpenseRulesPage
         if (!in_array($rule['provider'],['mosenergo','ecotechprom'],true) || $rule['mode']==='excluded') return '';
         $db=DB::pdo();
         $archive=VariableExpensePrimary::archive($db,$rule,$month);
-        if (!$archive) return RentalUI::alert('Первичный документ за ноябрь', 'Загрузите оригинал в архив поставщика.','warning');
+        if (!$archive) {
+            return $rule['provider']==='ecotechprom'?'':RentalUI::alert(
+                'Первичный документ за ноябрь','Загрузите оригинал в архив поставщика.','warning'
+            );
+        }
         $state=UpdEvidence::fact($db,VariableExpensePrimary::FACT,$month);
         $proof=$state['documents'][VariableExpensePartTwo::sourceId($rule)] ?? [];
         $entries=[''=>'Выберите оригинал'];
