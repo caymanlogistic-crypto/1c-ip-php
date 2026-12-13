@@ -476,7 +476,57 @@
     }
   });
 
+  const officeShareFormat = new Intl.NumberFormat('ru-RU', {
+    minimumFractionDigits:2, maximumFractionDigits:2, useGrouping:false,
+  });
+
+  function displayOfficeShare(form,row,refreshValue) {
+    const mode = form.elements.namedItem('mode').value;
+    const value = row.querySelector('[data-share-value]');
+    const manual = row.querySelector('[data-share-manual]');
+    const areaMode = mode==='area';
+    const override = areaMode && manual.value!=='';
+    const source = mode==='direct'?'Весь расход':mode==='excluded'?'Исключение':override?'Вручную':'По площади';
+    row.querySelector('[data-share-source]').textContent = source;
+    row.querySelector('[data-share-reset-wrap]').hidden = !override;
+    value.readOnly = !areaMode;
+    manual.disabled = row.hidden || !areaMode;
+    if (!refreshValue) return;
+    if (!areaMode) {
+      value.value = mode==='direct'?'100':'0';
+    } else if (override) {
+      value.value = manual.value.replace('.',',');
+    } else {
+      const base = Number(form.elements.namedItem('base').value.replace(',','.'));
+      const areaOffice = form.elements.namedItem('area_office').value;
+      const proposedArea = form.elements.namedItem('area').value.trim().replace(',','.');
+      const area = Number(areaOffice===row.dataset.officeShare
+        ? proposedArea || row.dataset.shareDefaultArea
+        : row.dataset.shareArea);
+      value.value = base>0 && area>0 ? officeShareFormat.format(area/base*100) : '';
+    }
+  }
+
+  document.querySelectorAll('form[data-variable-expense-rule]').forEach(form=>{
+    for (const row of form.querySelectorAll('[data-office-share]')) displayOfficeShare(form,row,false);
+  });
+
+  document.addEventListener('click', event=>{
+    const button = event.target.closest('button[data-share-reset]');
+    if (!button) return;
+    const row = button.closest('[data-office-share]');
+    row.querySelector('[data-share-manual]').value = '';
+    displayOfficeShare(button.form,row,true);
+    row.querySelector('[data-share-value]').focus();
+  });
+
   document.addEventListener('input', event=>{
+    if (event.target.matches('[data-share-value]')) {
+      const row = event.target.closest('[data-office-share]');
+      row.querySelector('[data-share-manual]').value = event.target.value.trim();
+      displayOfficeShare(event.target.form,row,false);
+      return;
+    }
     const form = event.target.closest('form[data-rental-registry-filter]');
     if (!form || form.closest('dialog') || !event.target.matches('.registry-ui-search')) return;
     generation++;
@@ -493,12 +543,18 @@
       }
     }
     if (ruleForm && event.target.name==='offices[]') {
-      for (const field of ruleForm.querySelectorAll('[data-office-percentage]')) {
-        if (field.dataset.officePercentage!==event.target.value) continue;
-        field.hidden = !event.target.checked;
-        field.disabled = field.hidden;
+      for (const row of ruleForm.querySelectorAll('[data-office-share]')) {
+        if (row.dataset.officeShare!==event.target.value) continue;
+        row.hidden = !event.target.checked;
+        displayOfficeShare(ruleForm,row,true);
         break;
       }
+    }
+    if (ruleForm && ['mode','base','area_office','area'].includes(event.target.name)) {
+      for (const row of ruleForm.querySelectorAll('[data-office-share]')) displayOfficeShare(ruleForm,row,true);
+    }
+    if (ruleForm && event.target.matches('[data-share-value]') && event.target.value.trim()==='') {
+      displayOfficeShare(ruleForm,event.target.closest('[data-office-share]'),true);
     }
     const draft = event.target.closest('form[data-upd-draft-limit]');
     if (draft && event.target.matches('input[type="checkbox"]')) {
