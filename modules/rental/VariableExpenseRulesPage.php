@@ -15,6 +15,19 @@ final class VariableExpenseRulesPage
         return VariableExpensesPage::route($month,$flag,VariableExpenseScope::Second).'&'.http_build_query(['settings'=>1]+$query);
     }
 
+    public static function ruleReturn(string $month,string $flag,string $id,array $input): string
+    {
+        return self::route($month,$flag,['rule'=>$id]+self::filters($input,'filter_'));
+    }
+
+    private static function filters(array $input,string $prefix=''): array
+    {
+        $office=DirectoryDetails::text($input,$prefix.'office',50);
+        $provider=DirectoryDetails::text($input,$prefix.'provider',32);
+        return array_filter(['office'=>isset(VariableExpensePartTwo::offices()[$office])?$office:'',
+            'provider'=>isset(VariableExpensePartTwo::PROVIDERS[$provider])?$provider:'']);
+    }
+
     private static function registry(string $month,string $flag): string
     {
         return VariableExpensesPage::route($month,$flag,VariableExpenseScope::Second);
@@ -25,8 +38,9 @@ final class VariableExpenseRulesPage
         VariableExpenseRules::requireManage(Auth::user());
         $db=DB::pdo();
         $state=VariableExpenseRules::read($db,$month);
-        $room=(string)($_GET['office'] ?? '');
-        $provider=(string)($_GET['provider'] ?? '');
+        $filters=self::filters($_GET);
+        $room=$filters['office'] ?? '';
+        $provider=$filters['provider'] ?? '';
         $id=(string)($_GET['rule'] ?? '');
         $revision=isset($_GET['revision'])?(int)$_GET['revision']:null;
         $rules=$state['rules'];
@@ -46,14 +60,15 @@ final class VariableExpenseRulesPage
             }
             $body.=self::card('<div class="panel-section">'.RentalUI::pairs(self::description($rule,$month)).'</div>');
             if ($revision===null) {
-                $fields=self::baseFields($month,$flag,$id,$state['version'],VariableExpenseRules::PREVIEW);
+                $fields=self::baseFields($month,$flag,$id,$state['version'],VariableExpenseRules::PREVIEW,$filters);
                 $providers=VariableExpensePartTwo::PROVIDERS;
                 $fields.='<div class="form-grid-2">'.DirectoryUi::select('provider','Поставщик',$providers,$rule['provider'])
                     .Controller::input('account','Лицевой счёт или номер основания',$rule['key'])
                     .DirectoryUi::select('kind','Компонент',VariableExpenseRules::KINDS,$rule['kind'])
                     .DirectoryUi::select('service','Услуга',VariableExpenseRules::SERVICES,$rule['service'])
-                    .DirectoryUi::select('mode','Способ распределения',VariableExpenseRules::MODES,$rule['mode'])
-                    .Controller::input('base','База, м²',$rule['base']).'</div>';
+                    .DirectoryUi::select('mode','Способ распределения',VariableExpenseRules::MODES,$rule['mode']).'</div>'
+                    .'<p data-rule-mode="direct"'.($rule['mode']==='direct'?'':' hidden').'>100% начисления относится к выбранному офису.</p>'
+                    .'<p data-rule-mode="excluded"'.($rule['mode']==='excluded'?'':' hidden').'>0% начисления относится к офису. Укажите основание исключения.</p>';
                 $officeOptions=[''=>'Выберите офис'];
                 $options='';
                 foreach (VariableExpensePartTwo::offices() as $office) {
@@ -63,14 +78,18 @@ final class VariableExpenseRulesPage
                         .(in_array($name,$rule['offices'],true)?' checked':'').'> '.View::e($name).'</label>';
                 }
                 $fields.='<fieldset><legend class="field-label">Обслуживаемые офисы</legend>'
-                    .'<div class="registry-ui-checkboxes">'.$options.'</div></fieldset><div class="form-grid-2">'
+                    .'<div class="registry-ui-checkboxes">'.$options.'</div></fieldset>'
+                    .'<fieldset data-rule-mode="area"'.($rule['mode']==='area'?'':' hidden disabled').'>'
+                    .'<legend class="field-label">Площадь для этого правила</legend><div class="form-grid-2">'
+                    .Controller::input('base','База, м²',$rule['mode']==='area'?$rule['base']:'')
                     .DirectoryUi::select('area_office','Офис для исключения по площади',$officeOptions,'')
-                    .Controller::input('area','Расчётная площадь, м². Пустое значение снимает исключение.','','text',false)
+                    .Controller::input('area','Расчётная площадь, м². Пустое значение снимает исключение.','','text',false).'</div></fieldset>'
+                    .'<div class="form-grid-2">'
                     .Controller::input('reason','Причина','')
                     .Controller::input('reference','Подтверждающий документ или решение',$rule['reference']).'</div>';
-                $body.=self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action">'
+                $body.=self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action" data-variable-expense-rule>'
                     .$fields.'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div></form>');
-                $body.=self::confirmPrimary($month,$flag,$id,$state['version'],$rule);
+                $body.=self::confirmPrimary($month,$flag,$id,$state['version'],$rule,$filters);
             }
             if ($history) {
                 $entries=[];
@@ -83,11 +102,11 @@ final class VariableExpenseRulesPage
                 $body.=self::card(Controller::table(['Редакция','Автор','Дата','Прежнее правило','Новое правило','Причина','Основание'],
                     $entries,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true));
             }
-            $body.=self::link('К списку правил',self::route($month,$flag,array_filter(['office'=>$room,'provider'=>$provider])));
+            $body.=self::link('К списку правил',self::route($month,$flag,$filters));
         } else {
             $officeOptions=[''=>'Все офисы'];
             foreach (VariableExpensePartTwo::offices() as $office) $officeOptions[$office['name']]=$office['name'];
-            $filters='<form method="get" action="/rental/document-schedule" class="panel-section inline-actions">'
+            $filterForm='<form method="get" action="/rental/document-schedule" class="panel-section inline-actions">'
                 .self::hidden(['month'=>$month,'type'=>VariableExpenseScope::Second->value,'flag'=>$flag,'settings'=>'1'])
                 .DirectoryUi::select('office','Офис',$officeOptions,$room)
                 .DirectoryUi::select('provider','Поставщик',[''=>'Все поставщики']+VariableExpensePartTwo::PROVIDERS,$provider)
@@ -100,16 +119,16 @@ final class VariableExpenseRulesPage
                     View::e(self::component($rule)),View::e(implode(', ',$rule['offices'])),
                     View::e(self::distribution($rule)),View::e(MonthlyRentReconciliationPage::monthLabel($month)),
                     View::e((string)$rule['revision']),
-                    self::link('Открыть',self::route($month,$flag,array_filter(['rule'=>$id,'office'=>$room,'provider'=>$provider]))),
+                    self::link('Открыть',self::route($month,$flag,['rule'=>$id]+$filters)),
                 ];
             }
-            $body.=self::card($filters.Controller::table(['Поставщик и основание','Услуга','Офисы','Распределение','Период','Редакция','Действия'],
+            $body.=self::card($filterForm.Controller::table(['Поставщик и основание','Услуга','Офисы','Распределение','Период','Редакция','Действия'],
                 $rows,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true));
         }
         return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
     }
 
-    private static function confirmPrimary(string $month,string $flag,string $id,int $version,array $rule): string
+    private static function confirmPrimary(string $month,string $flag,string $id,int $version,array $rule,array $filters): string
     {
         if (!in_array($rule['provider'],['mosenergo','ecotechprom'],true) || $rule['mode']==='excluded') return '';
         $db=DB::pdo();
@@ -120,7 +139,7 @@ final class VariableExpenseRulesPage
         $entries=[''=>'Выберите оригинал'];
         foreach ($archive as $key=>$file) $entries[$key]=$file['document_date'].' · '.$file['number'].' · '.$file['title'];
         $rows=array_map(static fn(array $row): string=>implode(' ',[$row['quantity'],$row['rate'],$row['amount'],$row['correction']]),$proof['rows'] ?? []);
-        $fields=self::baseFields($month,$flag,$id,$version,VariableExpensePrimary::SAVE)
+        $fields=self::baseFields($month,$flag,$id,$version,VariableExpensePrimary::SAVE,$filters)
             .self::hidden(['source_version'=>$proof['version'] ?? 0])
             .DirectoryUi::select('pdf','Оригинал первичного документа',$entries,$proof['pdf'] ?? '')
             .'<label>Строки документа, по одной на строку. Укажите объём, тариф, начисление и корректировку через пробел.'
@@ -160,7 +179,8 @@ final class VariableExpenseRulesPage
         $props=['provider','account','kind','service','mode','base','offices','area_office','area','reason','reference'];
         $data=array_intersect_key($input,array_fill_keys($props,true));
         $data['preview']=VariableExpenseRules::signature($month,$draft['id'],$draft['next']);
-        $fields=self::baseFields($month,$flag,$draft['id'],$draft['current']['version'],VariableExpenseRules::SAVE).self::hidden($data);
+        $fields=self::baseFields($month,$flag,$draft['id'],$draft['current']['version'],VariableExpenseRules::SAVE,
+            self::filters($input,'filter_')).self::hidden($data);
         $body=View::heading('Проверка изменений',MonthlyRentReconciliationPage::monthLabel($month).' · часть 2')
             .self::card(Controller::table(['Параметр','Прежнее правило','Новое правило'],$comparison,
                 ['text','text','text'],columnWidths:['text','flex','flex'],inferRowLinks:false,horizontalScroll:true))
@@ -168,7 +188,7 @@ final class VariableExpenseRulesPage
                 $rows,['text','text','money','money','text'],columnWidths:['flex','short','money','money','long'],
                 inferRowLinks:false,horizontalScroll:true))
             .'<form class="inline-actions" method="post" action="/rental/action">'.$fields
-            .self::link('К правилу',self::route($month,$flag,['rule'=>$draft['id']]))
+            .self::link('К правилу',self::ruleReturn($month,$flag,$draft['id'],$input))
             .'<button type="submit" class="btn btn-primary">Сохранить</button></form>';
         return View::page('Проверка изменений',$body,DocumentSchedulePage::MENU_KEY);
     }
@@ -302,7 +322,8 @@ final class VariableExpenseRulesPage
         return [
             ['Период',MonthlyRentReconciliationPage::monthLabel($month)],['Поставщик и основание',VariableExpenseRules::sourceLabel($rule)],
             ['Услуга',self::component($rule)],['Офисы',implode(', ',$rule['offices'])],['Распределение',self::distribution($rule)],
-            ['Расчётная площадь',implode('; ',$areas) ?: 'По исходной схеме'],['Коэффициенты',implode('; ',$coefficients)],
+            ['Расчётная площадь',$rule['mode']==='area'?(implode('; ',$areas) ?: 'По исходной схеме'):'—'],
+            ['Коэффициенты',implode('; ',$coefficients)],
             ['Основание изменения',$rule['reference']],['Редакция',(string)$rule['revision']],
         ];
     }
@@ -314,7 +335,9 @@ final class VariableExpenseRulesPage
 
     private static function distribution(array $rule): string
     {
-        return VariableExpenseRules::MODES[$rule['mode']].($rule['mode']==='area'?' · '.str_replace('.',',',$rule['base']).' м²':'');
+        return VariableExpenseRules::MODES[$rule['mode']].' · '.match($rule['mode']){
+            'area'=>str_replace('.',',',$rule['base']).' м²','direct'=>'100%','excluded'=>'0%',
+        };
     }
 
     private static function short(array $rule): string
@@ -323,10 +346,11 @@ final class VariableExpenseRulesPage
             .' · '.implode(', ',$rule['offices']);
     }
 
-    private static function baseFields(string $month,string $flag,string $id,int $version,string $action): string
+    private static function baseFields(string $month,string $flag,string $id,int $version,string $action,array $filters): string
     {
         return self::hidden(['_csrf'=>Http::csrf(),'command_key'=>bin2hex(random_bytes(16)),'action'=>$action,
-            'month'=>$month,'flag'=>$flag,'type'=>VariableExpenseScope::Second->value,'rule'=>$id,'version'=>$version]);
+            'month'=>$month,'flag'=>$flag,'type'=>VariableExpenseScope::Second->value,'rule'=>$id,'version'=>$version,
+            'filter_office'=>$filters['office'] ?? '', 'filter_provider'=>$filters['provider'] ?? '']);
     }
 
     private static function hidden(array $values): string

@@ -40,7 +40,7 @@ final class VariableExpenseInvoiceLines
         'во на сод. общ. имущ.'=>'sewer','хвс на сод. общ. имущ.'=>'cold_water',
         'ээ_одн расчет по кпу'=>'common_electricity','горячее водоснабжение'=>'hot_water',
         'обращение с твердыми'=>'waste','отопление'=>'heating','электроэнергия ночь'=>'electricity',
-        'электроэнергия пик'=>'electricity','электроэнергия полупик'=>'electricity','мытье окон'=>'windows',
+        'электроэнергия пик'=>'electricity','электроэнергия полупик'=>'electricity','электроэнергия'=>'electricity','мытье окон'=>'windows',
         'обеспечение безопасности'=>'security','содержание придомовой'=>'territory','услуга связи для целей'=>'cable',
     ];
     private array $parsed=[];
@@ -176,7 +176,8 @@ final class VariableExpenseInvoiceLines
             $line=trim($line);
             $lower=mb_strtolower($line);
             foreach (self::PIK_NAMES as $label=>$key) {
-                if (str_starts_with($lower,$label)) {
+                if (str_starts_with($lower,$label) && ($label!=='электроэнергия'
+                    || preg_match('/^электроэнергия(?:\h+\d|$)/u',$lower))) {
                     $service=$key;
                     $line=trim(mb_substr($line,mb_strlen($label)));
                     break;
