@@ -16,8 +16,7 @@ final class VariableExpenseReceiptPdf
 
     public function text(array $row): ?string
     {
-        if (!is_executable('/usr/bin/pdftotext') || !is_executable('/usr/bin/timeout')
-            || (int)$row['pdf_size']<=0 || (int)$row['pdf_size']>2_000_000) return null;
+        if ((int)$row['pdf_size']<=0 || (int)$row['pdf_size']>2_000_000) return null;
         $sha=$row['pdf_sha'];
         $key=$row['pdf_path'].':'.$sha;
         if (isset($this->texts[$key])) return $this->texts[$key];
@@ -28,6 +27,7 @@ final class VariableExpenseReceiptPdf
         $text=$this->cachedText($cache,$sha);
         if ($text!==null) return $this->texts[$key]=$text;
 
+        if (!is_executable('/usr/bin/pdftotext') || !is_executable('/usr/bin/timeout')) return null;
         $command=['/usr/bin/timeout','-k','1s','1s','/usr/bin/pdftotext','-layout','-nopgbrk','-f','1','-l','1',$file,'-'];
         $process=proc_open($command,[0=>['file','/dev/null','r'],1=>['pipe','w'],2=>['file','/dev/null','w']],$pipes);
         if (!is_resource($process)) return null;

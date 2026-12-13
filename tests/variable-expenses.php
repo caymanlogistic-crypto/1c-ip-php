@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Integrations\{Config, OnecMapping, Support, YakovlevOnecHttpError, YakovlevSandbox};
-use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, PaymentDayCalendar, Service, SourceCalendar, VariableExpenseInvoice, VariableExpenseInvoiceLines, VariableExpenseIssue, VariableExpensePrint, VariableExpenses, VariableExpensesPage};
+use Modules\Rental\{Importer, MosvodokanalReceiptAmounts, PaymentDayCalendar, Service, SourceCalendar, VariableExpenseInvoice, VariableExpenseInvoiceLines, VariableExpenseIssue, VariableExpensePrint, VariableExpenseScope, VariableExpenses, VariableExpensesPage};
 
 $db = DB::pdo();
 if (PHP_SAPI!=='cli' || $db->query('SELECT DATABASE()')->fetchColumn()!=='ip_ya_php_scratch_variable_expenses_test'
@@ -548,17 +548,20 @@ try {
     rejected(static fn()=>PagePolicy::guard('/rental/objects','GET'),403);
     verify(Auth::landing()==='/rental/document-schedule','Restricted accountant lands on the document schedule');
     PagePolicy::guard(Auth::landing(),'GET');
+    $pageClass = new ReflectionClass(VariableExpensesPage::class);
+    $expensePage = $pageClass->newInstanceWithoutConstructor();
+    $pageClass->getConstructor()->invoke($expensePage,VariableExpenseScope::First);
     $renderContract = new ReflectionMethod(VariableExpensesPage::class,'contract');
     $previewGroup = ['invoice_total'=>$fullGroup['compensation_total']]+$fullGroup;
-    $newInvoice = $renderContract->invoke(null,$month,'all',$previewGroup,[],true);
+    $newInvoice = $renderContract->invoke($expensePage,$month,'all',$previewGroup,[],true);
     verify(!str_contains($newInvoice,VariableExpenseIssue::START)
         && !str_contains($newInvoice,'name="invoice_number"') && !str_contains($newInvoice,'name="invoice_date"')
         && !str_contains($newInvoice,'name="edo"'),'The calculation shows preview and leaves issuance to the common dialog');
     verify(str_contains($newInvoice,'Предпросмотр счёта') && str_contains($newInvoice,'invoice_preview=1')
-        && !str_contains($renderContract->invoke(null,$month,'all',$fullGroup,[],false),'invoice_preview=1')
-        && !str_contains($renderContract->invoke(null,$month,'all',$previewGroup,[],false),'invoice_preview=1'),
+        && !str_contains($renderContract->invoke($expensePage,$month,'all',$fullGroup,[],false),'invoice_preview=1')
+        && !str_contains($renderContract->invoke($expensePage,$month,'all',$previewGroup,[],false),'invoice_preview=1'),
         'A preview link requires current line pricing and access to the configured contract');
-    $previewOnly = $renderContract->invoke(null,$month,'all',['preview_total'=>'2175.92']+$fullGroup,[],true);
+    $previewOnly = $renderContract->invoke($expensePage,$month,'all',['preview_total'=>'2175.92']+$fullGroup,[],true);
     verify(str_contains($previewOnly,'invoice_preview=1') && str_contains($previewOnly,'2 175,92')
         && !str_contains($previewOnly,VariableExpenseIssue::START),'A preview-only profile shows its amount without enabling issuance');
     $issueQueue = new ReflectionMethod(VariableExpensesPage::class,'issueQueue');
@@ -567,12 +570,12 @@ try {
         $issuable[$id] = $previewGroup;
         $issuable[$id]['contract']['party_id']=$id;
     }
-    $open = $issueQueue->invoke(null,$month,'all',$issuable,[],[],$issuable,true,false,null);
+    $open = $issueQueue->invoke($expensePage,$month,'all',$issuable,[],[],$issuable,true,false,null);
     verify(substr_count($open['body'],'form="expense-issue-one"')===5 && !str_contains($open['actions'],' disabled'),
         'The common dialog offers the existing single, five-party and all-ready modes');
     $manualGroups = $issuable;
     $manualGroups[1]['manual_pdf']=true;
-    $manualQueue = $issueQueue->invoke(null,$month,'all',$manualGroups,[],[],$manualGroups,true,false,null);
+    $manualQueue = $issueQueue->invoke($expensePage,$month,'all',$manualGroups,[],[],$manualGroups,true,false,null);
     $manualMessage='PDF счёта из 1С передать вручную.';
     verify(substr_count($manualQueue['body'],$manualMessage)===1,'Only the manual delivery contract has a handoff note');
     $manualTransport=new class($db,[],0) extends VariableExpenseInvoice {
@@ -591,7 +594,7 @@ try {
         && $manualJob['edo']==='manual_pdf' && !isset($manualJob['draft'])
         && str_contains((new ReflectionMethod(VariableExpensesPage::class,'issueStatus'))->invoke(null,$manualJob),$manualMessage),
         'A completed 1C invoice stays available for manual PDF delivery without touching Diadoc');
-    $single = $issueQueue->invoke(null,$month,'all',$issuable,[],[],[1=>$issuable[1]],true,false,1);
+    $single = $issueQueue->invoke($expensePage,$month,'all',$issuable,[],[],[1=>$issuable[1]],true,false,1);
     verify(substr_count($single['actions'],' disabled')===2 && str_contains($single['body'],'value="1" required checked'),
         'A configured one-contract trial does not enable five or all');
     $queueJobs=[
@@ -600,7 +603,7 @@ try {
         2=>['state'=>'queued','amount'=>'100.00'],
     ];
     $queueBatch=['key'=>'test-run','targets'=>[1,2],'jobs'=>$queueJobs,'rollback'=>false];
-    $running = $issueQueue->invoke(null,$month,'all',$issuable,$queueBatch,$queueJobs,
+    $running = $issueQueue->invoke($expensePage,$month,'all',$issuable,$queueBatch,$queueJobs,
         array_slice($issuable,2,null,true),true,true,null);
     verify(substr_count($running['actions'],' disabled')===3 && str_contains($running['body'],'registry-ui-info">В очереди')
         && str_contains($running['body'],'registry-ui-info">Выполняется · сохранение PDF в Диадоке')
@@ -610,29 +613,29 @@ try {
         'The live dialog distinguishes queued, working and already-created invoices while blocking another start');
     $rowAction = new ReflectionMethod(VariableExpensesPage::class,'rowAction');
     $previewReady = ['preview_total'=>'2175.92']+$fullGroup;
-    $link = $rowAction->invoke(null,$month,'rented',$previewReady,[],[],true,false);
+    $link = $rowAction->invoke($expensePage,$month,'rented',$previewReady,[],[],true,false);
     verify(str_contains($link,'Предпросмотр счёта') && str_contains($link,'flag=rented')
         && str_contains($link,'invoice_preview=1') && str_contains($link,'target="_blank"')
         && !str_contains($link,'data-rental-open'),'The ready row opens the PDF directly and keeps the selected filter');
-    verify(str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],[],true,true),'invoice_preview=1'),
+    verify(str_contains($rowAction->invoke($expensePage,$month,'all',$previewReady,[],[],true,true),'invoice_preview=1'),
         'The row still opens a preview when issuance is available from the separate dialog');
-    verify(str_contains($rowAction->invoke(null,$month,'all',$fullGroup,[],[],true,false),'Подробнее')
-        && str_contains($rowAction->invoke(null,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false),'Подробнее'),
+    verify(str_contains($rowAction->invoke($expensePage,$month,'all',$fullGroup,[],[],true,false),'Подробнее')
+        && str_contains($rowAction->invoke($expensePage,$month,'all',$previewReady,[],['trial_contract'=>999992],true,false),'Подробнее'),
         'Unavailable preview opens the calculation and its reason even for an automatic amount');
     $partialPreview=['preview_total'=>'1036.16']+$group;
-    verify(str_contains($rowAction->invoke(null,$month,'all',$partialPreview,[],[],true,false),'invoice_preview=1')
-        && !str_contains($renderContract->invoke(null,$month,'all',$partialPreview,[],true),'Подтвердить сумму'),
+    verify(str_contains($rowAction->invoke($expensePage,$month,'all',$partialPreview,[],[],true,false),'invoice_preview=1')
+        && !str_contains($renderContract->invoke($expensePage,$month,'all',$partialPreview,[],true),'Подтвердить сумму'),
         'The partial-month row opens the PDF directly and its detail view has no approval form');
     $blockedPartial=['preview_rounding'=>['allowed'=>false,'difference'=>'1.24','limit'=>'0.00'],
         'preview_calculation_failed'=>true]+$partialPreview;
-    verify(str_contains($rowAction->invoke(null,$month,'all',$blockedPartial,[],[],true,false),'invoice_preview=1')
+    verify(str_contains($rowAction->invoke($expensePage,$month,'all',$blockedPartial,[],[],true,false),'invoice_preview=1')
         && VariableExpenseIssue::selection([999991=>$blockedPartial],[],'mass')===[],
         'Keep a partial-month PDF available while the exact amount check prevents issuance');
     foreach ([
         [$previewReady,['state'=>'complete'],[],true,false],
         [$previewReady,[],[],false,false],
     ] as $arguments) {
-        $link = $rowAction->invoke(null,$month,'all',...$arguments);
+        $link = $rowAction->invoke($expensePage,$month,'all',...$arguments);
         verify(str_contains($link,'Подробнее') && !str_contains($link,'invoice_preview=1'),
             'Keep detail access for prior releases and roles with read access');
     }
@@ -646,7 +649,7 @@ try {
     verify(VariableExpenses::confirmedAmount($excludedPartial)==='0.00'
         && VariableExpenseIssue::selection([999991=>$excludedPartial],[],'mass')===[],
         'Preserve an explicit exclusion for a partial-month contract');
-    $withdrawButton=$rowAction->invoke(null,$month,'rented',$excludedPartial,[],[],true,false);
+    $withdrawButton=$rowAction->invoke($expensePage,$month,'rented',$excludedPartial,[],[],true,false);
     verify(str_contains($withdrawButton,'btn-danger') && str_contains($withdrawButton,VariableExpenses::WITHDRAW)
         && str_contains($withdrawButton,'Снять исключение'),'An existing exclusion can be withdrawn from its row');
     $withdraw=['command_key'=>bin2hex(random_bytes(16))]+$input;
@@ -730,7 +733,7 @@ try {
     Service::command(VariableExpenses::RECORD,$record);
     rejected(static fn()=>Service::command(VariableExpenses::WITHDRAW,['version'=>2,'command_key'=>bin2hex(random_bytes(16))]+$input),409);
     $afterRecord = VariableExpenses::registry($db,$month);
-    $oldInvoice = $renderContract->invoke(null,$month,'all',$afterRecord['groups'][999991],[],false);
+    $oldInvoice = $renderContract->invoke($expensePage,$month,'all',$afterRecord['groups'][999991],[],false);
     verify(str_contains($oldInvoice,'ТЕСТ-ВЕ-1') && str_contains($oldInvoice,'Сохранить отметку об ЭДО')
         && !str_contains($oldInvoice,'Выпустить для контрагента'),'An existing manual invoice can still receive an EDO status');
     $summary = $afterRecord['summary'];

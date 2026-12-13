@@ -18,6 +18,9 @@ final class YakovlevDiadocApi
     public const XML_LIMIT = 1048576;
     private const PRODUCTION_JOURNAL = '/private/integrations/yakovlev-diadoc-production-planex.json';
     private const CLOSING_JOURNAL = '/private/integrations/yakovlev-diadoc-monthly-closing.json';
+    private const EXPENSE_INVOICE_JOURNAL = '/private/integrations/yakovlev-expense-drafts.json';
+    private const EXPENSE_SECOND_INVOICE_JOURNAL = '/private/integrations/yakovlev-expense-part-2-drafts.json';
+    private const EXPENSE_SECOND_UPD_JOURNAL = '/private/integrations/yakovlev-expense-part-2-upd-drafts.json';
     private const EXPENSE_UPD_JOURNAL = '/private/integrations/yakovlev-expense-upd-drafts.json';
     private const RENTAL_DRAFT_JOURNAL = '/private/integrations/yakovlev-rental-drafts.json';
     private const API = 'https://diadoc-api.kontur.ru';
@@ -53,10 +56,11 @@ final class YakovlevDiadocApi
         return self::draftSession(self::CLOSING_JOURNAL,$work,$progress);
     }
 
-    public static function expenses(Closure $work,?YakovlevTestProgress $progress=null): mixed
+    public static function expenses(Closure $work,?YakovlevTestProgress $progress=null,\Modules\Rental\VariableExpenseScope $scope=\Modules\Rental\VariableExpenseScope::First): mixed
     {
-        if (!YakovlevSandbox::expenseSettings()) throw new RuntimeException('Выпуск счетов за переменные расходы не настроен.',409);
-        return self::draftSession('/private/integrations/yakovlev-expense-drafts.json',$work,$progress);
+        if (!YakovlevSandbox::expenseSettings($scope)) throw new RuntimeException('Выпуск счетов за переменные расходы не настроен.',409);
+        return self::draftSession($scope===\Modules\Rental\VariableExpenseScope::First ? self::EXPENSE_INVOICE_JOURNAL
+            : self::EXPENSE_SECOND_INVOICE_JOURNAL,$work,$progress);
     }
 
     public static function rentalDrafts(Closure $work): mixed
@@ -146,13 +150,15 @@ final class YakovlevDiadocApi
             allowed:[200,404],responseLimit:16*1024*1024);
     }
 
-    public static function expenseUpd(int $contract,string $month,Closure $work,?YakovlevTestProgress $progress=null): mixed
+    public static function expenseUpd(int $contract,string $month,Closure $work,?YakovlevTestProgress $progress=null,
+        \Modules\Rental\VariableExpenseScope $scope=\Modules\Rental\VariableExpenseScope::First): mixed
     {
-        $profile=YakovlevSandbox::expenseSettings();
+        $profile=YakovlevSandbox::expenseSettings($scope);
         if (($profile['month'] ?? null)!==$month || !isset($profile['billing'][$contract])) {
             throw new RuntimeException('Настройка выпуска УПД по этому договору отсутствует.',409);
         }
-        return self::draftSession(self::EXPENSE_UPD_JOURNAL,$work,$progress);
+        return self::draftSession($scope===\Modules\Rental\VariableExpenseScope::First ? self::EXPENSE_UPD_JOURNAL
+            : self::EXPENSE_SECOND_UPD_JOURNAL,$work,$progress);
     }
 
     private static function draftSession(string $journal,Closure $work,?YakovlevTestProgress $progress): mixed
@@ -215,7 +221,7 @@ final class YakovlevDiadocApi
 
     private function assertExpenses(): void
     {
-        if ($this->journal!==APP_ROOT.'/private/integrations/yakovlev-expense-drafts.json') {
+        if (!in_array($this->journal,[APP_ROOT.self::EXPENSE_INVOICE_JOURNAL,APP_ROOT.self::EXPENSE_SECOND_INVOICE_JOURNAL],true)) {
             throw new RuntimeException('DIADOC_LOCAL_ACTION');
         }
     }
@@ -409,7 +415,7 @@ final class YakovlevDiadocApi
 
     private function assertClosing(): void
     {
-        if (!in_array($this->journal,[APP_ROOT.self::CLOSING_JOURNAL,APP_ROOT.self::EXPENSE_UPD_JOURNAL],true)) {
+        if (!in_array($this->journal,[APP_ROOT.self::CLOSING_JOURNAL,APP_ROOT.self::EXPENSE_UPD_JOURNAL,APP_ROOT.self::EXPENSE_SECOND_UPD_JOURNAL],true)) {
             throw new RuntimeException('DIADOC_LOCAL_ACTION');
         }
     }

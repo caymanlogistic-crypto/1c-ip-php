@@ -192,23 +192,26 @@ final class YakovlevSandbox
         ]);
     }
 
-    public static function expenseSettings(): array
+    public static function expenseSettings(\Modules\Rental\VariableExpenseScope $scope=\Modules\Rental\VariableExpenseScope::First): array
     {
-        return self::expenseProfile('onec-yakovlev-variable-expenses-2026-11.json','yakovlev-variable-expense-invoice-draft');
+        return self::expenseProfile('onec-yakovlev-variable-expenses-2026-11.json','yakovlev-variable-expense-invoice-draft',$scope);
     }
 
-    public static function expensePreviewSettings(): array
+    public static function expensePreviewSettings(\Modules\Rental\VariableExpenseScope $scope=\Modules\Rental\VariableExpenseScope::First): array
     {
-        return self::expenseProfile('onec-yakovlev-variable-expenses-preview-2026-11.json','yakovlev-variable-expense-preview');
+        return self::expenseProfile('onec-yakovlev-variable-expenses-preview-2026-11.json','yakovlev-variable-expense-preview',$scope);
     }
 
-    private static function expenseProfile(string $file,string $scope): array
+    private static function expenseProfile(string $file,string $purpose,\Modules\Rental\VariableExpenseScope $scope): array
     {
         if (getenv('APP_STAND')!=='ui') return [];
+        $partTwo=$scope===\Modules\Rental\VariableExpenseScope::Second;
+        if ($partTwo) $file=str_replace('.json','-part-2.json',$file);
         $path=APP_ROOT.'/.local/'.$file;
         if (!is_file($path) || is_link($path) || filesize($path)>524288) return [];
         $settings=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
-        if (($settings['scope'] ?? null)!==$scope
+        if (($settings['scope'] ?? null)!==$purpose
+            || ($partTwo && ($settings['type'] ?? null)!==$scope->value)
             || ($settings['month'] ?? null)!=='2026-11' || !is_array($settings['contracts'] ?? [])
             || !is_array($settings['billing'] ?? null) || !$settings['billing']) return [];
         if (array_key_exists('trial_contract',$settings)) {
@@ -227,7 +230,7 @@ final class YakovlevSandbox
 
     public static function configuredExpense(array $settings,string $key,int $actor): self
     {
-        if ($settings!==self::expenseSettings() || !$settings) {
+        if ($settings!==self::expenseSettings(\Modules\Rental\VariableExpenseScope::fromInput($settings['type'] ?? null)) || !$settings) {
             throw new \RuntimeException('Подключение для выставления счетов не настроено.',409);
         }
         $base=self::configuredProduction();
@@ -238,7 +241,7 @@ final class YakovlevSandbox
 
     public static function configuredExpensePreview(array $settings,string $key,int $actor): self
     {
-        if (!$settings || ($settings!==self::expensePreviewSettings() && $settings!==self::expenseSettings())) {
+        if (!$settings || ($settings!==self::expensePreviewSettings(\Modules\Rental\VariableExpenseScope::fromInput($settings['type'] ?? null)) && $settings!==self::expenseSettings(\Modules\Rental\VariableExpenseScope::fromInput($settings['type'] ?? null)))) {
             throw new \RuntimeException('Подключение для предпросмотра счетов не настроено.',409);
         }
         $base=self::configuredProduction();
@@ -255,7 +258,7 @@ final class YakovlevSandbox
 
     public static function configuredExpenseUpd(array $intent): self
     {
-        $profile=self::expenseSettings();
+        $profile=self::expenseSettings(\Modules\Rental\VariableExpenseScope::fromInput($intent['type'] ?? null));
         $billing=$profile['billing'][$intent['expense_contract']] ?? null;
         if (!$billing || ($profile['month'] ?? null)!==$intent['month']
             || !str_starts_with($intent['date'],$intent['month'].'-')) {

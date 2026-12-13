@@ -27,7 +27,8 @@ class VariableExpenseInvoice
     public function prepare(array $job): array
     {
         $billing=$this->settings['billing'][$job['contract']] ?? [];
-        if (VariableExpenseInvoiceLines::templates($billing)) {
+        $scope=VariableExpenseScope::fromInput($this->settings['type'] ?? null);
+        if ($scope===VariableExpenseScope::Second || VariableExpenseInvoiceLines::templates($billing)) {
             $billing['lines']=$job['calculated_lines'] ?? [];
         } elseif (($billing['basis'] ?? null)!==$job['basis']) {
             $billing['lines']=[];
@@ -83,6 +84,7 @@ class VariableExpenseInvoice
         $existingInvoices=$this->previewOnly ? [] : $client->closingDocuments('invoice',$contractKey,VariableExpenses::MONTH);
         foreach ($existingInvoices as $existing) {
             $text=(string)($existing['Комментарий'] ?? '').' '.Importer::canonicalJson($existing['Товары'] ?? []);
+            if ($this->invoiceFromOtherPart($existing,$job,$scope)) continue;
             if (preg_match('/переменн|\bперем[.\s]|компенсац|возмещени/iu',$text)
                 && preg_match('/ноябр|2026-11/iu',$text)) {
                 throw new RuntimeException('В 1С уже найден возможный счёт за ноябрь по этому договору. Сверьте его перед выпуском.',409);
@@ -106,7 +108,7 @@ class VariableExpenseInvoice
             'organization'=>self::reference('organization',$organization),'counterparty'=>self::reference('counterparty',$buyer),
             'contract'=>self::reference('contract',$contract)+['organization_key'=>$organization['Ref_Key'],'counterparty_key'=>$buyer['Ref_Key']],
             'currency'=>self::reference('currency',$currency),'date'=>date('Y-m-d'),'prices_include_vat'=>false,
-            'comment'=>'Переменные расходы 2026-11 · ERP '.$job['key'],'total'=>$job['amount'],'lines'=>$lines,
+            'comment'=>'Переменные расходы 2026-11'.($scope===VariableExpenseScope::Second?' · часть 2':'').' · ERP '.$job['key'],'total'=>$job['amount'],'lines'=>$lines,
         ];
         $payment=$this->primaryPaymentProfile($billing);
         $deadline=PaymentDayCalendar::after($data['date'],5,'working',operative:(bool)getenv('APP_STAND'));
@@ -129,6 +131,19 @@ class VariableExpenseInvoice
     {
         $plan=$this->prepare($job);
         return Documents::renderPdf(VariableExpensePrint::html($this->db,self::printData($plan,$this->body($plan),''),$rounding));
+    }
+
+    private function invoiceFromOtherPart(array $row,array $job,VariableExpenseScope $scope): bool
+    {
+        $other=$scope===VariableExpenseScope::First?VariableExpenseScope::Second:VariableExpenseScope::First;
+        $reference=$row['Ref_Key'] ?? '';
+        if (!is_string($reference) || !preg_match('/^[a-f0-9-]{36}$/D',$reference)) return false;
+        $receipt=UpdEvidence::fact($this->db,$other->namespace('rental_variable_expense_issue_receipt'),$reference);
+        return (int)($receipt['contract'] ?? 0)===(int)$job['contract']
+            && ($receipt['state'] ?? '')!=='rolled_back' && ($receipt['key'] ?? null)===$reference
+            && ($receipt['invoice']['number'] ?? null)===($row['Number'] ?? '')
+            && ($receipt['invoice']['date'] ?? null)===substr((string)($row['Date'] ?? ''),0,10)
+            && ($receipt['data']['comment'] ?? null)===($row['Комментарий'] ?? '');
     }
 
     private static function buyerMatchesInvoice(string $erpName,string $buyerName,string $buyerKey,string $contractKey,?array $invoice): bool
@@ -419,7 +434,7 @@ class VariableExpenseInvoice
             $draft=$api->expenseDraft(hash('sha256',$job['key']),$job['exchange']['seller'],$job['exchange']['buyer'],
                 Config::store()->read($job['pdf']),$job['filename'],$job['invoice']['number'],$job['invoice']['date']);
             return $job+['edo'=>'draft','draft'=>$draft['message']];
-        },$this->progress);
+        },$this->progress,VariableExpenseScope::fromInput($this->settings['type'] ?? null));
     }
 
     public function updSource(array $job): array
@@ -445,7 +460,7 @@ class VariableExpenseInvoice
         }
         if (isset($job['exchange'])) YakovlevDiadocApi::expenses(static function(YakovlevDiadocApi $api) use ($job): void {
             $api->rollbackExpenseDraft(hash('sha256',$job['key']),$job['exchange']['seller'],$job['exchange']['buyer']);
-        });
+        },scope:VariableExpenseScope::fromInput($this->settings['type'] ?? null));
         if (!$row) return;
         if (($row['Posted'] ?? null)===true) {
             $client->setReferenceInvoicePosted($job['key'],false);

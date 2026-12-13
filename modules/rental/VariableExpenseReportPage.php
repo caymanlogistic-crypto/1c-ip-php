@@ -9,33 +9,32 @@ use DateTimeZone;
 
 final class VariableExpenseReportPage
 {
-    private const TITLE='Переменные расходы · часть 1';
-    private const PROVIDERS=['pik'=>'ПИК Комфорт','mosvodokanal'=>'Мосводоканал'];
+    private const PROVIDERS=['pik'=>'ПИК Комфорт','mosvodokanal'=>'Мосводоканал','mosenergo'=>'Мосэнергосбыт','ecotechprom'=>'Экотехпром'];
 
-    public static function route(string $month): string
+    public static function route(string $month,VariableExpenseScope $scope=VariableExpenseScope::First): string
     {
-        return VariableExpensesPage::route($month).'&report=1';
+        return VariableExpensesPage::route($month,scope:$scope).'&report=1';
     }
 
-    public static function page(string $month,array $registry): string
+    public static function page(string $month,array $registry,VariableExpenseScope $scope=VariableExpenseScope::First): string
     {
         $period=new DateTimeImmutable($month.'-01');
         $links='';
         foreach ([-1,1] as $shift) {
             $neighbor=$period->modify(sprintf('%+d month',$shift))->format('Y-m');
-            $links.=self::link(MonthlyRentReconciliationPage::monthLabel($neighbor),self::route($neighbor));
+            $links.=self::link(MonthlyRentReconciliationPage::monthLabel($neighbor),self::route($neighbor,$scope));
         }
-        $links.=self::link('К расчёту',VariableExpensesPage::route($month));
-        $body=View::heading(self::TITLE,'Отчёт за '.mb_strtolower(MonthlyRentReconciliationPage::monthLabel($month)),actions:$links);
+        $links.=self::link('К расчёту',VariableExpensesPage::route($month,scope:$scope));
+        $body=View::heading($scope->title(),'Отчёт за '.mb_strtolower(MonthlyRentReconciliationPage::monthLabel($month)),actions:$links);
         if (!$registry['summary']['expected']) {
-            return View::page(self::TITLE,$body.RentalUI::alert('Источник за этот месяц пока не подключён',
+            return View::page($scope->title(),$body.RentalUI::alert('Источник за этот месяц пока не подключён',
                 'Сейчас отчёт доступен за ноябрь 2026 года.'),DocumentSchedulePage::MENU_KEY);
         }
         $today=(new DateTimeImmutable('today',new DateTimeZone('Europe/Moscow')))->format('Y-m-d');
         $db=DB::pdo();
-        $report=VariableExpenseReport::forMonth($db,$month,$today,$registry);
+        $report=VariableExpenseReport::forMonth($db,$month,$today,$registry,$scope);
         $body.=self::suppliers($report['providers']).self::totals($report).self::tenants($report['rows']);
-        return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
+        return View::page($scope->title(),$body,DocumentSchedulePage::MENU_KEY);
     }
 
     private static function suppliers(array $providers): string
