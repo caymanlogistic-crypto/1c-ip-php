@@ -4,7 +4,7 @@ declare(strict_types=1);
 if (PHP_SAPI!=='cli') exit(1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
-if (getenv('APP_STAND')!=='ui' || $argc<2 || $argc>3 || !preg_match('/\A[0-9a-f-]{36}\z/D',$argv[1])
+if (getenv('APP_STAND')!=='ui' || $argc<2 || $argc>4 || !preg_match('/\A[0-9a-f-]{36}\z/D',$argv[1])
     || !in_array($argv[2] ?? 'invoice',['invoice','upd'],true)) exit(1);
 try {
     $scope=\Modules\Rental\VariableExpenseScope::fromInput($argv[3] ?? null);
