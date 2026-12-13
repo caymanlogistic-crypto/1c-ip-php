@@ -44,31 +44,32 @@ final class VariableExpenseRulesPage
                 foreach ($history as $entry) if ($entry['after']['revision']===$revision) $rule=$entry['after'];
                 if ($revision!==$rule['revision']) throw new RuntimeException('Редакция правила не найдена.',404);
             }
-            $body.=RentalUI::pairs(self::description($rule,$month));
+            $body.=self::card('<div class="panel-section">'.RentalUI::pairs(self::description($rule,$month)).'</div>');
             if ($revision===null) {
                 $fields=self::baseFields($month,$flag,$id,$state['version'],VariableExpenseRules::PREVIEW);
                 $providers=VariableExpensePartTwo::PROVIDERS;
-                $fields.=DirectoryUi::select('provider','Поставщик',$providers,$rule['provider'])
+                $fields.='<div class="form-grid-2">'.DirectoryUi::select('provider','Поставщик',$providers,$rule['provider'])
                     .Controller::input('account','Лицевой счёт или номер основания',$rule['key'])
                     .DirectoryUi::select('kind','Компонент',VariableExpenseRules::KINDS,$rule['kind'])
                     .DirectoryUi::select('service','Услуга',VariableExpenseRules::SERVICES,$rule['service'])
                     .DirectoryUi::select('mode','Способ распределения',VariableExpenseRules::MODES,$rule['mode'])
-                    .Controller::input('base','База, м²',$rule['base']);
+                    .Controller::input('base','База, м²',$rule['base']).'</div>';
                 $officeOptions=[''=>'Выберите офис'];
                 $options='';
                 foreach (VariableExpensePartTwo::offices() as $office) {
                     $name=$office['name'];
                     $officeOptions[$name]=$name;
-                    $options.='<label class="checkbox-inline"><input type="checkbox" name="offices[]" value="'.View::e($name).'"'
+                    $options.='<label class="registry-ui-checkbox"><input type="checkbox" name="offices[]" value="'.View::e($name).'"'
                         .(in_array($name,$rule['offices'],true)?' checked':'').'> '.View::e($name).'</label>';
                 }
-                $fields.='<fieldset><legend>Обслуживаемые офисы</legend><div class="inline-actions">'.$options.'</div></fieldset>'
+                $fields.='<fieldset><legend class="field-label">Обслуживаемые офисы</legend>'
+                    .'<div class="registry-ui-checkboxes">'.$options.'</div></fieldset><div class="form-grid-2">'
                     .DirectoryUi::select('area_office','Офис для исключения по площади',$officeOptions,'')
                     .Controller::input('area','Расчётная площадь, м². Пустое значение снимает исключение.','','text',false)
                     .Controller::input('reason','Причина','')
-                    .Controller::input('reference','Подтверждающий документ или решение',$rule['reference']);
-                $body.='<section class="table-card registry-ui-card"><form class="registry-ui-modal-grid" method="post" action="/rental/action">'
-                    .$fields.'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div></form></section>';
+                    .Controller::input('reference','Подтверждающий документ или решение',$rule['reference']).'</div>';
+                $body.=self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action">'
+                    .$fields.'<div class="inline-actions"><button class="btn btn-primary" type="submit">Проверить изменения</button></div></form>');
                 $body.=self::confirmPrimary($month,$flag,$id,$state['version'],$rule);
             }
             if ($history) {
@@ -79,18 +80,18 @@ final class VariableExpenseRulesPage
                         View::e(self::short($entry['before'])),View::e(self::short($after)),View::e($after['reason']),
                         View::e($after['reference'])];
                 }
-                $body.=Controller::table(['Редакция','Автор','Дата','Прежнее правило','Новое правило','Причина','Основание'],
-                    $entries,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true);
+                $body.=self::card(Controller::table(['Редакция','Автор','Дата','Прежнее правило','Новое правило','Причина','Основание'],
+                    $entries,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true));
             }
             $body.=self::link('К списку правил',self::route($month,$flag,array_filter(['office'=>$room,'provider'=>$provider])));
         } else {
             $officeOptions=[''=>'Все офисы'];
             foreach (VariableExpensePartTwo::offices() as $office) $officeOptions[$office['name']]=$office['name'];
-            $body.='<section class="table-card registry-ui-card"><form method="get" action="/rental/document-schedule" class="inline-actions">'
+            $filters='<form method="get" action="/rental/document-schedule" class="panel-section inline-actions">'
                 .self::hidden(['month'=>$month,'type'=>VariableExpenseScope::Second->value,'flag'=>$flag,'settings'=>'1'])
                 .DirectoryUi::select('office','Офис',$officeOptions,$room)
                 .DirectoryUi::select('provider','Поставщик',[''=>'Все поставщики']+VariableExpensePartTwo::PROVIDERS,$provider)
-                .'<button class="btn btn-secondary" type="submit">Найти</button></form></section>';
+                .'<button class="btn btn-secondary" type="submit">Найти</button></form>';
             $rows=[];
             foreach ($rules as $id=>$rule) {
                 if (($room!=='' && !in_array($room,$rule['offices'],true)) || ($provider!=='' && $rule['provider']!==$provider)) continue;
@@ -102,8 +103,8 @@ final class VariableExpenseRulesPage
                     self::link('Открыть',self::route($month,$flag,array_filter(['rule'=>$id,'office'=>$room,'provider'=>$provider]))),
                 ];
             }
-            $body.=Controller::table(['Поставщик и основание','Услуга','Офисы','Распределение','Период','Редакция','Действия'],
-                $rows,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true);
+            $body.=self::card($filters.Controller::table(['Поставщик и основание','Услуга','Офисы','Распределение','Период','Редакция','Действия'],
+                $rows,array_fill(0,7,'text'),inferRowLinks:false,horizontalScroll:true));
         }
         return View::page(self::TITLE,$body,DocumentSchedulePage::MENU_KEY);
     }
@@ -128,9 +129,9 @@ final class VariableExpenseRulesPage
             .Controller::input('primary_reference','Где в документе указан расчётный период',$proof['reference'] ?? '')
             .'<label class="registry-ui-checkbox"><input type="checkbox" name="confirmed_period" value="1" required>'
             .' Подтверждаю начисления за 1–30 ноября 2026 года</label>';
-        return '<section class="table-card registry-ui-card"><h2>Первичный документ за ноябрь</h2>'
-            .'<form class="registry-ui-modal-grid" method="post" action="/rental/action">'.$fields
-            .'<div><button class="btn btn-primary" type="submit">Подтвердить основание</button></div></form></section>';
+        return self::card('<form class="panel-section registry-ui-modal-grid" method="post" action="/rental/action">'
+            .'<h2 class="section-title">Первичный документ за ноябрь</h2>'.$fields
+            .'<div><button class="btn btn-primary" type="submit">Подтвердить основание</button></div></form>');
     }
 
     public static function preview(array $input): string
@@ -161,9 +162,11 @@ final class VariableExpenseRulesPage
         $data['preview']=VariableExpenseRules::signature($month,$draft['id'],$draft['next']);
         $fields=self::baseFields($month,$flag,$draft['id'],$draft['current']['version'],VariableExpenseRules::SAVE).self::hidden($data);
         $body=View::heading('Проверка изменений',MonthlyRentReconciliationPage::monthLabel($month).' · часть 2')
-            .Controller::table(['Параметр','Прежнее правило','Новое правило'],$comparison,array_fill(0,3,'text'),inferRowLinks:false)
-            .Controller::table(['Арендатор и договор','Офисы','Было с НДС','Станет с НДС','Разница или основание для сверки'],
-                $rows,array_fill(0,5,'text'),inferRowLinks:false,horizontalScroll:true)
+            .self::card(Controller::table(['Параметр','Прежнее правило','Новое правило'],$comparison,
+                ['text','text','text'],columnWidths:['text','flex','flex'],inferRowLinks:false,horizontalScroll:true))
+            .self::card(Controller::table(['Арендатор и договор','Офисы','Было с НДС','Станет с НДС','Разница или причина сверки'],
+                $rows,['text','text','money','money','text'],columnWidths:['flex','short','money','money','long'],
+                inferRowLinks:false,horizontalScroll:true))
             .'<form class="inline-actions" method="post" action="/rental/action">'.$fields
             .self::link('К правилу',self::route($month,$flag,['rule'=>$draft['id']]))
             .'<button type="submit" class="btn btn-primary">Сохранить</button></form>';
@@ -344,6 +347,11 @@ final class VariableExpenseRulesPage
     private static function amount(?string $value): string
     {
         return $value===null?'—':Controller::money($value);
+    }
+
+    private static function card(string $body): string
+    {
+        return '<section class="table-card registry-ui-card registry-ui-card--full-width">'.$body.'</section>';
     }
 
     private static function link(string $label,string $url): string
