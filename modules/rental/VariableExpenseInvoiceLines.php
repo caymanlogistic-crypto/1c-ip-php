@@ -60,10 +60,10 @@ final class VariableExpenseInvoiceLines
         return $templates;
     }
 
-    public static function roundingLimit(array $contract,array $rooms): string
+    public static function roundingLimit(array $contract,array $rooms,?VariableExpenseScope $scope=null): string
     {
         $rule=self::NOVEMBER_ROUNDING_RULES[(int)($contract['id'] ?? 0)] ?? null;
-        if ($rule===null) return '2.00';
+        if ($rule===null || ($scope!==null && ($scope===VariableExpenseScope::Second)!==in_array($rule[0],['125','158','141','142'],true))) return '2.00';
         [$number,$party,$room,$limit]=$rule;
         if ((string)($contract['number'] ?? '')!==$number || (int)($contract['party_id'] ?? 0)!==$party
             || ($room!==null && !isset($rooms[$room]))) {
@@ -84,7 +84,7 @@ final class VariableExpenseInvoiceLines
         $templates=self::templates($billing);
         $lines=[];
         $expected='0.00';
-        $limit=self::roundingLimit($group['contract'] ?? [],$group['rooms']);
+        $limit=self::roundingLimit($group['contract'] ?? [],$group['rooms'],VariableExpenseScope::First);
         foreach (VariableExpenseIssue::roomDays($group,$shares) as $room=>$days) {
             $sources=$group['rooms'][$room]['sources'];
             $positive=$adjustments[$room] ?? [];
@@ -131,7 +131,7 @@ final class VariableExpenseInvoiceLines
         return ['lines'=>$lines,'total'=>$total,'rounding'=>self::assessRounding($expected,$total,$limit)];
     }
 
-    private function receipt(array $source): array
+    public function receipt(array $source): array
     {
         $id=$source['pdf'];
         if (!isset($this->parsed[$id])) {

@@ -17,9 +17,9 @@ final class VariableExpenseIssue
     private const FACT='rental_variable_expense_issue';
     public const LOCK='rental-variable-expense-issue';
 
-    public static function current(PDO $db): array
+    public static function current(PDO $db,VariableExpenseScope $scope=VariableExpenseScope::First): array
     {
-        return UpdEvidence::fact($db,self::FACT,VariableExpenses::MONTH);
+        return UpdEvidence::fact($db,$scope->namespace(self::FACT),VariableExpenses::MONTH);
     }
 
     public static function busy(PDO $db,array $batch): bool
@@ -30,6 +30,14 @@ final class VariableExpenseIssue
         return $query->fetchColumn()!==null;
     }
 
+    public static function operationsBusy(PDO $db): bool
+    {
+        foreach (VariableExpenseScope::cases() as $scope) {
+            if (self::busy($db,self::current($db,$scope)) || self::busy($db,VariableExpenseUpd::current($db,$scope))) return true;
+        }
+        return false;
+    }
+
     public static function selection(array $groups,array $jobs,string $mode,int $party=0,?int $trialContract=null): array
     {
         if ($trialContract!==null) {
@@ -38,6 +46,7 @@ final class VariableExpenseIssue
         }
         $ready=array_filter($groups,static fn(array $group,int $id): bool=>$group['ready']
             && empty($group['invoice_profile_stale'])
+            && (($group['type'] ?? null)!==VariableExpenseScope::Second->value || isset($group['invoice_lines']))
             && !isset($group['saved']['invoice_number']) && bccomp(VariableExpenses::confirmedAmount($group) ?? '0','0',2)>0
             && (!isset($jobs[$id]) || $jobs[$id]['state']==='rolled_back'),
             ARRAY_FILTER_USE_BOTH);
@@ -52,18 +61,20 @@ final class VariableExpenseIssue
     public static function roomDays(array $group,array $shares): array
     {
         $rooms=array_filter($group['rooms'],static fn(array $room): bool=>
-            bccomp(bcadd($shares[$room['name']]['pik']['amount'],$shares[$room['name']]['mosvodokanal']['amount'],2),'0',2)>0);
+            bccomp(array_reduce($shares[$room['name']] ?? [],static fn(string $sum,array $share): string =>
+                bcadd($sum,$share['amount'],2),'0.00'),'0',2)>0);
         return array_map(static fn(array $room): array=>$room['days'],$rooms);
     }
 
     public static function reserve(PDO $db,array $actor,string $action,array $input): array
     {
-        $settings=YakovlevSandbox::expenseSettings();
+        $scope=VariableExpenseScope::fromInput($input['type'] ?? null);
+        $settings=YakovlevSandbox::expenseSettings($scope);
         if (($input['month'] ?? null)!==VariableExpenses::MONTH || !$settings) {
             throw new RuntimeException('Подключение для выставления счетов за ноябрь пока не настроено.',409);
         }
-        $batch=self::current($db);
-        if (self::busy($db,$batch) || self::busy($db,VariableExpenseUpd::current($db))) {
+        $batch=self::current($db,$scope);
+        if (self::operationsBusy($db)) {
             throw new RuntimeException('Выпуск или откат уже выполняется.',409);
         }
         if (($input['batch'] ?? '')!==($batch['key'] ?? '')) {
@@ -74,7 +85,7 @@ final class VariableExpenseIssue
         $scopedJobs=$trialContract===null ? $jobs : array_intersect_key($jobs,[$trialContract=>true]);
         $rollback=$action===self::ROLLBACK || ($action===self::RESUME && !empty($batch['rollback']));
         if ($action===self::START) {
-            $groups=array_intersect_key(VariableExpenses::registry($db,VariableExpenses::MONTH)['groups'],$settings['billing']);
+            $groups=array_intersect_key(VariableExpenses::registry($db,VariableExpenses::MONTH,$scope)['groups'],$settings['billing']);
             $mode=(string)($input['mode'] ?? '');
             if ($trialContract!==null && $mode!=='one') {
                 throw new RuntimeException('Сейчас разрешён пробный выпуск только по одному договору.',409);
@@ -89,48 +100,61 @@ final class VariableExpenseIssue
             }
             $targets=array_keys($selected);
         } elseif ($action===self::ROLLBACK) {
-            $targets=array_keys(array_filter($scopedJobs,static fn(array $job): bool=>$job['state']!=='rolled_back'));
+            $options=array_filter($scopedJobs,static fn(array $job): bool=>$job['state']!=='rolled_back');
+            $targets=array_keys($options);
+            if ($scope===VariableExpenseScope::Second) {
+                $requested=$input['invoice_targets'] ?? [];
+                if (!is_array($requested) || !$requested) throw new RuntimeException('Выберите счета для отката.',422);
+                foreach ($requested as $id) {
+                    if (!is_scalar($id) || !ctype_digit((string)$id) || !isset($options[(int)$id])) {
+                        throw new RuntimeException('Список счетов изменился. Откройте откат заново.',409);
+                    }
+                }
+                $targets=array_values(array_unique(array_map('intval',$requested)));
+            }
         } else {
-            $targets=array_keys(array_filter($scopedJobs,static fn(array $job): bool=>!in_array(
-                $job['state'],['complete','rolled_back'],true)));
+            $targets=$rollback && $scope===VariableExpenseScope::Second
+                ? array_values(array_filter($batch['targets'] ?? [],static fn(int $id): bool => isset($scopedJobs[$id]) && $scopedJobs[$id]['state']!=='rolled_back'))
+                : array_keys(array_filter($scopedJobs,static fn(array $job): bool=>!in_array(
+                    $job['state'],['complete','rolled_back'],true)));
         }
         if (!$targets) throw new RuntimeException('Нет счетов для продолжения операции.',409);
-        if ($rollback) VariableExpenseUpd::assertCanUndoInvoices($db,$jobs,$targets);
+        if ($rollback) VariableExpenseUpd::assertCanUndoInvoices($db,$jobs,$targets,$scope);
         $key=Support::uuid();
         $next=['key'=>$key,'state'=>'starting','requested'=>time(),'actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
-            'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$rollback];
+            'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$rollback,'type'=>$scope->value];
         self::write($db,$next);
         $message=$rollback ? 'Откат счетов запущен.' : 'Выпуск счетов запущен.';
-        Service::event($db,$actor,$action,$message,metadata:['batch'=>$key,'contracts'=>$targets]);
+        Service::event($db,$actor,$action,$message,metadata:['batch'=>$key,'contracts'=>$targets,'type'=>$scope->value,'month'=>VariableExpenses::MONTH]);
         return ['batch'=>$key,'message'=>$message];
     }
 
-    public static function launch(string $key,bool $upd=false): void
+    public static function launch(string $key,bool $upd=false,VariableExpenseScope $scope=VariableExpenseScope::First): void
     {
         $php=PHP_BINDIR.'/php';
         $script=APP_ROOT.'/bin/variable-expense-issue.php';
         if (!is_executable($php) || !is_readable($script) || !function_exists('proc_open')) {
             throw new RuntimeException('Сервер не запустил очередь. Повторите запуск после проверки.',409);
         }
-        $process=proc_open(['/bin/sh','-c','"$@" </dev/null >/dev/null 2>&1 &','variable-expense',$php,$script,$key,$upd?'upd':'invoice'],[],$pipes,APP_ROOT);
+        $process=proc_open(['/bin/sh','-c','"$@" </dev/null >/dev/null 2>&1 &','variable-expense',$php,$script,$key,$upd?'upd':'invoice',$scope->value],[],$pipes,APP_ROOT);
         if (!is_resource($process) || proc_close($process)!==0) throw new RuntimeException('Сервер не запустил очередь.',409);
     }
 
-    public static function work(string $key): void
+    public static function work(string $key,VariableExpenseScope $scope=VariableExpenseScope::First): void
     {
         $db=DB::pdo();
         $lock=$db->prepare('SELECT GET_LOCK(?,0)');
         $lock->execute([self::LOCK]);
         if (!(int)$lock->fetchColumn()) return;
         try {
-            $batch=self::current($db);
+            $batch=self::current($db,$scope);
             if (($batch['key'] ?? '')!==$key || !in_array($batch['state'],['starting','running'],true)) return;
-            if ($batch['rollback']) VariableExpenseUpd::assertCanUndoInvoices($db,$batch['jobs'],$batch['targets']);
+            if ($batch['rollback']) VariableExpenseUpd::assertCanUndoInvoices($db,$batch['jobs'],$batch['targets'],$scope);
             $_SESSION=['user_id'=>$batch['actor'],'auth_version'=>$batch['auth_version']];
             $batch['state']='running';
             self::write($db,$batch);
             try {
-                $settings=YakovlevSandbox::expenseSettings();
+                $settings=YakovlevSandbox::expenseSettings($scope);
                 if (!$settings) throw new RuntimeException('Подключение для выставления счетов не настроено.',409);
                 $transport=new VariableExpenseInvoice($db,$settings,$batch['actor']);
                 foreach ($batch['targets'] as $id) {
@@ -155,15 +179,16 @@ final class VariableExpenseIssue
 
     private static function process(PDO $db,array &$batch,int $id,VariableExpenseInvoice $transport): void
     {
+        $scope=VariableExpenseScope::fromInput($batch['type'] ?? null);
         $job=$batch['jobs'][$id];
         if ($job['state']==='rolled_back' || (!$batch['rollback'] && $job['state']==='complete')) return;
-        $save=static function(array $job) use (&$batch,$id): void {
+        $save=static function(array $job) use (&$batch,$id,$scope): void {
             $batch['jobs'][$id]=$job;
-            DB::transaction(static function(PDO $db) use ($batch,$job): void {
+            DB::transaction(static function(PDO $db) use ($batch,$job,$scope): void {
                 self::write($db,$batch);
                 $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
                     ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1')
-                    ->execute([self::FACT.'_receipt',$job['key'],Importer::json($job)]);
+                    ->execute([$scope->namespace(self::FACT.'_receipt'),$job['key'],Importer::json($job)]);
             });
         };
         unset($job['error']);
@@ -182,7 +207,7 @@ final class VariableExpenseIssue
                 $job['state']='rolled_back';
             } else {
                 if (!isset($job['data'])) {
-                    $registry=VariableExpenses::registry($db,VariableExpenses::MONTH);
+                    $registry=VariableExpenses::registry($db,VariableExpenses::MONTH,$scope);
                     $group=$registry['groups'][$id] ?? [];
                     if (empty($group['ready']) || $group['basis']!==$job['basis']
                         || VariableExpenses::confirmedAmount($group)!==$job['amount'] || !empty($group['invoice_profile_stale'])
@@ -191,6 +216,10 @@ final class VariableExpenseIssue
                     }
                     $job['room_days']=self::roomDays($group,$registry['accountShares'][$id]);
                     if (isset($group['invoice_lines'])) $job['calculated_lines']=$group['invoice_lines'];
+                    if ($scope===VariableExpenseScope::Second) {
+                        $job['calculation']=['basis'=>$group['basis'],'rooms'=>$group['rooms'],'contract'=>$group['contract'],
+                            'amount'=>$job['amount'],'rounding'=>$group['invoice_rounding'] ?? null];
+                    }
                     $prepared=$progress->measure('Проверка реквизитов и строк в 1С',fn()=>$transport->prepare($job));
                     $job=array_replace($prepared,['progress'=>$job['progress']]);
                     $save($job);
@@ -240,6 +269,6 @@ final class VariableExpenseIssue
     {
         $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
             ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1')
-            ->execute([self::FACT,VariableExpenses::MONTH,Importer::json($batch)]);
+            ->execute([VariableExpenseScope::fromInput($batch['type'] ?? null)->namespace(self::FACT),VariableExpenses::MONTH,Importer::json($batch)]);
     }
 }

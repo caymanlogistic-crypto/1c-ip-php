@@ -1187,12 +1187,20 @@ final class Controller {
         unset($in['_csrf']);
         $action = (string)($in['action'] ?? '');
         if (str_starts_with($action,'template.')) throw new RuntimeException('Откройте раздел «Шаблоны документов».',404);
+        if ($action===VariableExpenseRules::PREVIEW) {
+            echo VariableExpenseRulesPage::preview($in);
+            exit;
+        }
+        $expenseActions=[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS];
+        $expenseScope=in_array($action,$expenseActions,true) ? VariableExpenseScope::fromInput($in['type'] ?? null) : VariableExpenseScope::First;
         $target = match (true) {
+            in_array($action,VariableExpenseRules::SAVE_ACTIONS,true) => VariableExpenseRulesPage::route((string)($in['month'] ?? ''),(string)($in['flag'] ?? 'all'),
+                ['rule'=>(string)($in['rule'] ?? '')]),
             in_array($action,VariableExpenseUpd::ACTIONS,true)
-                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')).'&upd=1&progress=1',
+                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&upd=1&progress=1',
             in_array($action,VariableExpenseIssue::ACTIONS,true) && ($in['issue_dialog'] ?? '')==='1'
-                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')).'&issue=1&progress=1',
-            in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all')),
+                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&issue=1&progress=1',
+            in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope),
             in_array($action,OnecRequest::ACTIONS,true) => OnecRequest::route((int)($in['id']??0)),
             in_array($action,InitialInvoice::ACTIONS,true) => InitialInvoiceCard::route((int)($in['id']??0)),
             $action===LeasePaymentTerms::SAVE => LeasePaymentTermsCard::route((int)($in['id']??0),(string)($in['month']??'')),
@@ -1223,8 +1231,8 @@ final class Controller {
             if (in_array($action,PacketEdoDelivery::ACTIONS,true)) {
                 $result['message']=PacketEdoDelivery::run($result['edo_intent'],!empty($result['edo_check']));
             }
-            if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch']);
-            if (in_array($action,VariableExpenseUpd::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],upd:true);
+            if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],scope:$expenseScope);
+            if (in_array($action,VariableExpenseUpd::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],upd:true,scope:$expenseScope);
             if (in_array($action,RentalServices::ACTIONS,true) && !empty($result['service_id'])) $target='/rental/service?id='.$result['service_id'];
             if ($action===PremisesInventory::MOVE) $target='/rental/object-inventory?id='.(int)$result['id'];
             $completion = self::completionTarget($action,$in,$result);
@@ -1257,7 +1265,7 @@ final class Controller {
                 && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
                 $dialog=in_array($action,VariableExpenseUpd::ACTIONS,true) ? 'upd' : 'issue';
                 $_GET=[$dialog=>'1','progress'=>'1','flag'=>(string)($in['flag'] ?? 'all')];
-                echo VariableExpensesPage::page(VariableExpenses::MONTH);
+                echo VariableExpensesPage::page(VariableExpenses::MONTH,$expenseScope);
                 exit;
             }
             if (in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {

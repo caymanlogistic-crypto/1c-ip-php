@@ -3,7 +3,17 @@ declare(strict_types=1);
 namespace App;
 use PDO;
 final class RoleService {
-    public static function admin():void {Auth::requirePermission('identity.manage');if((Auth::user()['role_id']??null)!=='admin')throw new \RuntimeException('Управление ролями доступно только Администратору.',403);}
+    public static function canAdmin(?array $actor): bool
+    {
+        return ($actor['role_id'] ?? null)==='admin' && Auth::canFor($actor,'identity.manage');
+    }
+
+    public static function admin(): void
+    {
+        if (self::canAdmin(Auth::user())) return;
+        Auth::requirePermission('identity.manage');
+        throw new \RuntimeException('Управление ролями доступно только Администратору.',403);
+    }
     public static function role(string $id):array {$q=DB::pdo()->prepare('SELECT r.*,rp.kind workflow_kind FROM roles r LEFT JOIN role_profiles rp ON rp.role_id=r.id WHERE r.id=?');$q->execute([$id]);return $q->fetch()?:throw new \RuntimeException('Роль не найдена.',404);}
     public static function grants(array $role):array {if(empty($role['id']))return array_fill_keys(array_keys(PagePolicy::catalog()),0);$out=[];foreach(PagePolicy::catalog()as $key=>$page)$out[$key]=PagePolicy::levelForRole($role['id'],$role['id']==='admin'?'admin':($role['workflow_kind']??'viewer'),(bool)$role['grants_configured'],$key);return $out;}
     public static function save(?string $id,array $input):string {

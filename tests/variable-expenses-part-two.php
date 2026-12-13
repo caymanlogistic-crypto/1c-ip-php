@@ -1,0 +1,408 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__).'/app/bootstrap.php';
+
+use App\{Auth,DB};
+use Modules\Integrations\{Config,OnecMapping,Support};
+use Modules\Rental\{Documents,Importer,Service,VariableExpensePrint,VariableExpenseInvoice,VariableExpenseIssue,VariableExpensePartTwo,VariableExpensePrimary,VariableExpenseReport,VariableExpenseRules,
+    VariableExpenseRulesPage,VariableExpenseScope,VariableExpenses,VariableExpensesPage,VariableExpenseUpd};
+
+function expectPartTwo(bool $condition,string $message): void
+{
+    if (!$condition) throw new RuntimeException($message);
+}
+
+function expectSettingsForbidden(callable $request,string $message): void
+{
+    try {
+        $request();
+    } catch (RuntimeException $error) {
+        expectPartTwo($error->getCode()===403,$message);
+        return;
+    }
+    throw new RuntimeException($message);
+}
+
+$db=DB::pdo();
+expectPartTwo(PHP_SAPI==='cli' && !getenv('APP_STAND') && !getenv('IPPHP_ALLOW_EXTERNAL')
+    && $db->query('SELECT DATABASE()')->fetchColumn()==='ip_ya_php_scratch_variable_expenses_test',
+    'Use a separate variable expenses fixture database without provider profiles.');
+$scope=VariableExpenseScope::Second;
+$month=VariableExpenses::MONTH;
+$browser=($argv[1] ?? '')==='--browser-fixture';
+$settingsPath=APP_ROOT.'/.local/onec-yakovlev-variable-expenses-2026-11-part-2.json';
+expectPartTwo(!is_file($settingsPath),'Remove the local provider profile before running the fixtures.');
+$db->beginTransaction();
+try {
+    $actor=$db->prepare('INSERT INTO users(username,name,password_hash,role) VALUES(?,?,?,?)');
+    $password=password_hash('variable-fixture-local',PASSWORD_DEFAULT);
+    $actor->execute(['variable-2-accountant','Бухгалтер · учебные данные',$password,'accountant']);
+    $accountant=(int)$db->lastInsertId();
+    $db->exec("INSERT IGNORE INTO role_permissions(role_id,permission_key) VALUES('accountant','integrations.read')");
+    $actor->execute(['variable-2-manager','Менеджер · учебные данные',$password,'manager']);
+    $manager=(int)$db->lastInsertId();
+    $actor->execute(['variable-2-admin','Системный администратор · учебные данные',$password,'admin']);
+    $admin=(int)$db->lastInsertId();
+    $db->exec("INSERT INTO roles(id,name) VALUES('variable-2-delegated','Учебный администратор с делегированными правами')");
+    $db->exec("INSERT INTO role_profiles(role_id,kind) VALUES('variable-2-delegated','accountant')");
+    $db->exec("INSERT INTO role_permissions(role_id,permission_key) VALUES('variable-2-delegated','*')");
+    $actor->execute(['variable-2-delegate','Делегированный администратор · учебные данные',$password,'variable-2-delegated']);
+    $delegate=(int)$db->lastInsertId();
+
+    $positions=VariableExpensePartTwo::offices();
+    $cadastre=$db->prepare("INSERT INTO cadastre(id,number,area,source_json) VALUES(?,?,1500,'{}')");
+    $object=$db->prepare("INSERT INTO rental_objects(id,name,type,area,cadastre_id,source_json) VALUES(?,?,'Офис',?,?,'{}')");
+    $party=$db->prepare("INSERT INTO parties(id,name,source_json) VALUES(?,?,'{}')");
+    $contract=$db->prepare("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,source_json) VALUES(?,?,?,?,?,'active','{}')");
+    $rel=$db->prepare('INSERT INTO contract_objects(contract_id,object_id) VALUES(?,?)');
+    $known=[
+        201=>[['127',1,18],['159',19,30]],206=>[['153',1,30]],207=>[['134',1,30]],208=>[['138',1,30]],304=>[['143',1,30]],
+        '301-303 и 305-315'=>[['120',1,30]],413=>[['130',1,30]],414=>[['142',1,30]],409=>[['125',1,10],['158',11,30]],
+        404=>[['133',1,30]],412=>[['135',1,30]],407=>[['156',1,30]],408=>[['128',1,28],['160',29,30]],
+        403=>[['150',1,30]],411=>[['146',1,30]],406=>[['141',1,30]],402=>[['150',1,30]],410=>[['151',1,30]],401=>[['115',1,30]],
+    ];
+    $byCadastre=$byContract=[];
+    $exact=['125'=>[1033,1004],'158'=>[1053,1004],'141'=>[1040,1027],'142'=>[1032,1025]];
+    $ruleSources=[];
+    $index=420000;
+    foreach ($positions as $position) {
+        $index++;
+        $name=$position['name'];
+        $number=$position['cadastre'];
+        if (!isset($byCadastre[$number])) {
+            $cadastre->execute([$index,$number]);
+            $byCadastre[$number]=$index;
+        }
+        $object->execute([$index,$name,$name==='404'?'77.6':$position['area'],$byCadastre[$number]]);
+        foreach ($known[$name] ?? [] as [$number,$from,$until]) {
+            if (!isset($byContract[$number])) {
+                [$id,$owner]=$exact[$number] ?? [425000+(int)$number,426000+(int)$number];
+                if ($number!=='158') $party->execute([$owner,'Учебный арендатор №'.$number]);
+                $contract->execute([$id,$number,$owner,sprintf('2026-11-%02d',$from),sprintf('2026-11-%02d',$until)]);
+                $byContract[$number]=$id;
+            }
+            $rel->execute([$byContract[$number],$index]);
+        }
+        foreach ($position['rules'] as $rule) {
+            if (($rule['mode'] ?? '')==='excluded') continue;
+            $ruleSources[VariableExpensePartTwo::sourceId($rule)]=$rule;
+        }
+    }
+
+    $doc=$db->prepare("INSERT INTO external_documents(id,provider,source_id,document_date,number,title,amount,raw_sha256,raw_path,batch_id)
+        VALUES(?,?,?,?,?,'Учебный оригинал',?,?,?,?)");
+    $details=$db->prepare("INSERT INTO external_document_details(document_id,account_display,search_text) VALUES(?,?,'')");
+    $file=$db->prepare("INSERT INTO external_files(id,document_id,source_id,filename,mime,sha256,byte_size,private_path,provenance)
+        VALUES(?,?,?,'receipt.pdf','application/pdf',?,?,?,'native')");
+    $store=Config::store();
+    $cache=APP_ROOT.'/runtime/variable-expense-pdf-v1';
+    if (!is_dir($cache)) mkdir($cache,0700,true);
+    $documents=[];
+    foreach ($ruleSources as $key=>$rule) {
+        $provider=$rule['provider'];
+        if ($rule['key']==='77660001012162') continue;
+        $imported=$provider==='ecotechprom'?'diadoc':$provider;
+        $uuid=Support::uuid();
+        $raw=Importer::json(['period'=>'2026-11-01','charge'=>'300.00','charge_correct'=>'0.00','total'=>'900.00']);
+        $pdf='%PDF-fixture-'.$uuid;
+        $sha=hash('sha256',$pdf);
+        $date=$provider==='pik'?'2026-11-01':'2026-12-03';
+        $amount=$provider==='mosvodokanal'?'122.00':'300.00';
+        $doc->execute([$uuid,$imported,$uuid,$date,$rule['key'],$amount,hash('sha256',$raw),$store->put('raw',$raw),$uuid]);
+        $details->execute([$uuid,$rule['key']]);
+        $file->execute([$uuid,$uuid,$uuid,$sha,strlen($pdf),$store->put('native',$pdf)]);
+        if ($provider==='pik') {
+            $layout="Виды услуг\nСодержание помещения 100,00 м2 1,00 100,00\n"
+                ."Горячее водоснабжение 100,00 м3 1,00 100,00\n"
+                ."Электроэнергия пик 100,00 кВт.ч 1,00 100,00\nВсего к оплате за Услуги\n";
+        } elseif ($provider==='mosvodokanal') {
+            $layout="Водоснабжение (учебное) куб.м 100.00 1.00 100.00 0.00 22.00 122.00\n";
+        } else {
+            $layout='';
+            $documents[$key]=['period'=>$month,'pdf'=>$uuid,'sha256'=>$sha,'rows'=>[
+                ['amount'=>'300.00','rate'=>'1.00','quantity'=>'300.00','correction'=>'0.00'],
+            ]];
+        }
+        if ($layout!=='') {
+            $signature=hash_hmac('sha256','variable-expense-pdf-v1:'.$sha.':'.$layout,Config::key());
+            file_put_contents($cache.'/'.$sha,$signature.$layout);
+        }
+    }
+    $fact=$db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+        ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json)');
+    $fact->execute(['rental_variable_expense_part_two_evidence',$month,Importer::json(['documents'=>$documents])]);
+
+    $first=VariableExpenses::registry($db,$month);
+    $second=VariableExpenses::registry($db,$month,$scope);
+    expectPartTwo(count($second['rooms'])===22 && $second['summary']['rented']===19 && count($second['groups'])===21
+        && $second['summary']['vacant']===3 && count($first['rooms'])===23,'The two November registries retain their own occupancy.');
+    expectPartTwo($second['summary']['expected']===27 && $second['summary']['received']===26,'Supplier documents are counted once.');
+    expectPartTwo($second['groups'][$byContract['127']]['rooms'][201]['days']===range(1,18)
+        && $second['groups'][$byContract['159']]['rooms'][201]['days']===range(19,30)
+        && $second['groups'][1053]['rooms'][409]['days']===range(11,30)
+        && $second['groups'][$byContract['160']]['rooms'][408]['days']===range(29,30),'The contract periods cover each day once.');
+    $office=$second['groups'][1032]['rooms'][414];
+    $main=array_filter($office['explanation'],static fn(array $item): bool=>$item['rule']['key']==='110505600223');
+    $common=array_filter($office['explanation'],static fn(array $item): bool=>$item['rule']['key']==='110505600203' && $item['rule']['kind']==='corridor');
+    expectPartTwo(reset($main)['rule']['denominator']==='118.9' && reset($common)['rule']['denominator']==='1311',
+        '414 keeps separate main and corridor receipts.');
+    $floor=array_filter($second['ruleState']['rules'],static fn(array $rule): bool=>$rule['key']==='110505600192' && $rule['kind']==='main');
+    $row=reset($floor);
+    expectPartTwo(bcadd(bcdiv(bcmul(bcadd($positions[304]['area'],$positions['301-303 и 305-315']['area'],4),'100',8),$row['base'],8),
+        '0.005',2)==='101.77','The original over-allocation is left intact.');
+    $noMes=array_filter($second['rooms'][201]['explanation'],static fn(array $item): bool=>$item['rule']['provider']==='mosenergo');
+    expectPartTwo(reset($noMes)['rule']['mode']==='excluded' && reset($noMes)['source']===null
+        && $second['groups'][1032]['ready'] && !$second['groups'][$byContract['143']]['ready']
+        && !$second['groups'][$byContract['133']]['ready'],'Explicit zero, missing electricity and area review are distinct.');
+
+    if ($browser) {
+        $db->commit();
+        echo "Local browser fixture ready. Contract 142 internal ID 1032.\n";
+        exit;
+    }
+
+    $_SESSION=['user_id'=>$manager,'auth_version'=>1];
+    try {
+        Modules\Rental\VariableExpensesPage::page($month,$scope);
+        throw new LogicException('Manager reached a finance registry.');
+    } catch (RuntimeException $error) {
+        expectPartTwo($error->getCode()===403,'Manager receives a server-side refusal.');
+    }
+    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    $templates=[];
+    foreach ([
+        'Переменная часть арендной платы (содержание помещения)',
+        'Переменная часть арендной платы (электроэнергия)',
+        'Переменная часть арендной платы (горячее водоснабжение)',
+        'Переменная часть арендной платы (холодное водоснабжение)',
+        'Возмещение расходов по приему, транспортированию, обработке, обезвреживанию, утилизации, захоронению ТКО',
+    ] as $label) {
+        $templates[]=['item'=>Support::uuid(),'item_name'=>$label,'unit'=>'м³','print_label'=>$label];
+    }
+    file_put_contents($settingsPath,Importer::json(['type'=>$scope->value,'scope'=>'yakovlev-variable-expense-invoice-draft',
+        'month'=>$month,'invoice_header'=>Support::uuid(),'contracts'=>[],
+        'billing'=>array_fill_keys(array_keys($second['groups']),['lines'=>$templates])]));
+    try {
+        putenv('APP_STAND=ui');
+        $groups=VariableExpenses::registry($db,$month,$scope)['groups'];
+        $ready=VariableExpenseIssue::selection($groups,[],'mass');
+        expectPartTwo(count($ready)>5 && isset($ready[$byContract['127']]) && !isset($ready[$byContract['143']]),
+            'Canonical pricing enables invoice selection only for contracts with complete evidence and reconciled lines.');
+        $firstId=$byContract['127'];
+        $priced=$ready[$firstId];
+        $items=[];
+        foreach ($templates as $template) {
+            $items[$template['item']]=['Ref_Key'=>$template['item'],'Description'=>$template['item_name'],
+                'Услуга'=>true,'DataVersion'=>'fixture','IsFolder'=>false,'DeletionMark'=>false];
+        }
+        $textBasis='Договор аренды нежилых помещений № 127 от 01.11.2026';
+        [$invoiceLines,$units]=(new ReflectionMethod(VariableExpenseInvoice::class,'invoiceLines'))->invoke(null,
+            $priced['invoice_lines'],$items,[201=>range(1,18)],$textBasis);
+        $reference=static fn(string $kind,string $key): array=>['type'=>OnecMapping::REFS[$kind],'key'=>$key,'version'=>'fixture'];
+        $org=$reference('organization',OnecMapping::ORGANIZATION);
+        $buyer=$reference('counterparty',Support::uuid());
+        $gross=$priced['invoice_total'];
+        $plan=['key'=>Support::uuid(),'contract'=>$firstId,'amount'=>$gross,'header'=>Support::uuid(),'units'=>$units,
+            'description'=>'Переменные расходы за ноябрь', 'payer'=>['name'=>'Учебный покупатель'],'print_basis'=>$textBasis,
+            'payee'=>['name'=>'Учебный поставщик','bankDetails'=>['account'=>str_repeat('1',20),'bank'=>'Банк',
+                'bik'=>str_repeat('2',9),'correspondent_account'=>str_repeat('3',20)]],
+            'data'=>['organization'=>$org,'counterparty'=>$buyer,'currency'=>$reference('currency',Support::uuid()),
+                'contract'=>$reference('contract',Support::uuid())+['organization_key'=>$org['key'],'counterparty_key'=>$buyer['key']],
+                'date'=>'2026-12-15','prices_include_vat'=>false,'total'=>$gross,'lines'=>$invoiceLines]];
+        $adapter=new VariableExpenseInvoice($db,[],0);
+        $body=(new ReflectionMethod(VariableExpenseInvoice::class,'body'))->invoke($adapter,$plan);
+        $print=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$plan,$body,'');
+        $readback=Importer::decodeExact(OnecMapping::json($body));
+        $basis=VariableExpenseUpd::basis($readback);
+        $previewHtml=VariableExpensePrint::html($db,$print,$priced['invoice_rounding']);
+        expectPartTwo($basis['amount']===$gross && count($basis['lines'])===count($priced['invoice_lines'])
+            && str_contains($previewHtml,'18.11.2026') && str_starts_with(Documents::renderPdf($previewHtml),'%PDF-'),
+            'The same amount, line data and dates feed the actual PDF renderer, 1C payload and UPD basis.');
+        $params=['month'=>$month,'type'=>$scope->value,'batch'=>'','mode'=>'one','party'=>$groups[$firstId]['contract']['party_id'],
+            'command_key'=>Support::uuid()];
+        $started=Service::command(VariableExpenseIssue::START,$params);
+        expectPartTwo(Service::command(VariableExpenseIssue::START,$params)===$started
+            && VariableExpenseIssue::current($db,$scope)['targets']===[(int)$firstId]
+            && VariableExpenseIssue::current($db)===[],'One trial is scoped and the same command returns the same batch.');
+        $batch=VariableExpenseIssue::current($db,$scope);
+        $transport=new class($db,[],0) extends VariableExpenseInvoice {
+            public int $issued=0;
+            public int $drafts=0;
+            public int $rollbacks=0;
+            public bool $failFirst=true;
+            public function prepare(array $job): array
+            {
+                expectPartTwo(OnecMapping::expenseInvoiceTotal($job['calculated_lines'])===$job['amount'],
+                    'The queue uses the same canonical lines and total.');
+                return $job+['data'=>['verified'=>true]];
+            }
+            public function issue(array $job): array
+            {
+                $this->issued++;
+                return ['number'=>'TRAIN-127','date'=>'2026-12-15','version'=>'fixture'];
+            }
+            public function draft(array $job,callable $save): array
+            {
+                if ($this->failFirst) {
+                    $this->failFirst=false;
+                    throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+                }
+                $this->drafts++;
+                return $job+['edo'=>'draft','draft'=>'fixture-draft'];
+            }
+            public function rollback(array $job): void
+            {
+                $this->rollbacks++;
+            }
+        };
+        $process=new ReflectionMethod(VariableExpenseIssue::class,'process');
+        $process->invokeArgs(null,[$db,&$batch,(int)$firstId,$transport]);
+        expectPartTwo($batch['jobs'][$firstId]['state']==='failed' && isset($batch['jobs'][$firstId]['invoice']),
+            'A failed draft retains the read-back invoice receipt.');
+        $batch['state']='finished';
+        $fact->execute([$scope->namespace('rental_variable_expense_issue'),$month,Importer::json($batch)]);
+        Service::command(VariableExpenseIssue::RESUME,array_replace($params,['batch'=>$batch['key'],'command_key'=>Support::uuid()]));
+        $batch=VariableExpenseIssue::current($db,$scope);
+        $process->invokeArgs(null,[$db,&$batch,(int)$firstId,$transport]);
+        expectPartTwo($transport->issued===1 && $transport->drafts===1 && $batch['jobs'][$firstId]['state']==='complete',
+            'Continuing reuses the invoice and completes a single draft.');
+        $batch['state']='finished';
+        $fact->execute([$scope->namespace('rental_variable_expense_issue'),$month,Importer::json($batch)]);
+        $updInput=['month'=>$month,'type'=>$scope->value,'batch'=>'','mode'=>'one','party'=>$groups[$firstId]['contract']['party_id'],
+            'command_key'=>Support::uuid()];
+        Service::command(VariableExpenseUpd::START,$updInput);
+        $upd=VariableExpenseUpd::current($db,$scope);
+        $invoiceKey=$batch['jobs'][$firstId]['key'];
+        expectPartTwo($upd['targets']===[$invoiceKey] && $upd['jobs'][$invoiceKey]['date']==='2026-11-18'
+            && VariableExpenseUpd::current($db)===[],'The scoped UPD uses the same posted invoice and the last day.');
+        $upd['state']='finished';
+        $upd['jobs'][$invoiceKey]['state']='complete';
+        $upd['jobs'][$invoiceKey]['case']=['fixture'=>true];
+        $fact->execute([$scope->namespace('rental_variable_expense_upd'),$month,Importer::json($upd)]);
+        try {
+            VariableExpenseUpd::assertCanUndoInvoices($db,$batch['jobs'],[(int)$firstId],$scope);
+            throw new LogicException('Invoice rollback should preserve a linked UPD.');
+        } catch (RuntimeException $error) {
+            expectPartTwo($error->getCode()===409,'Invoice rollback is blocked while its UPD exists.');
+        }
+        Service::command(VariableExpenseUpd::ROLLBACK,array_replace($updInput,
+            ['batch'=>$upd['key'],'upd_targets'=>[$invoiceKey],'command_key'=>Support::uuid()]));
+        expectPartTwo(VariableExpenseUpd::current($db,$scope)['targets']===[$invoiceKey]
+            && VariableExpenseIssue::current($db,$scope)['jobs'][$firstId]['invoice']['number']==='TRAIN-127',
+            'UPD rollback reserves only the selected UPD and leaves the invoice in place.');
+        $upd=VariableExpenseUpd::current($db,$scope);
+        $upd['state']='finished';
+        $upd['jobs'][$invoiceKey]['state']='rolled_back';
+        $fact->execute([$scope->namespace('rental_variable_expense_upd'),$month,Importer::json($upd)]);
+        Service::command(VariableExpenseIssue::ROLLBACK,array_replace($params,
+            ['batch'=>$batch['key'],'invoice_targets'=>[(string)$firstId],'command_key'=>Support::uuid()]));
+        $batch=VariableExpenseIssue::current($db,$scope);
+        $process->invokeArgs(null,[$db,&$batch,(int)$firstId,$transport]);
+        expectPartTwo($transport->rollbacks===1 && $batch['jobs'][$firstId]['state']==='rolled_back',
+            'Addressed invoice rollback follows the existing provider path.');
+        foreach (['five','mass'] as $mode) {
+            $batch['state']='finished';
+            $fact->execute([$scope->namespace('rental_variable_expense_issue'),$month,Importer::json($batch)]);
+            $expected=VariableExpenseIssue::selection($groups,$batch['jobs'],$mode);
+            Service::command(VariableExpenseIssue::START,array_replace($params,
+                ['batch'=>$batch['key'],'mode'=>$mode,'party'=>0,'command_key'=>Support::uuid()]));
+            $batch=VariableExpenseIssue::current($db,$scope);
+            expectPartTwo($batch['targets']===array_keys($expected) && count($expected)>0,
+                'The stored batch matches the selected five or all eligible recipients.');
+            foreach ($batch['targets'] as $id) $batch['jobs'][$id]['state']='rolled_back';
+        }
+    } finally {
+        putenv('APP_STAND');
+        unlink($settingsPath);
+    }
+    $ruleId=array_key_first($main);
+    $rule=$second['ruleState']['rules'][$ruleId];
+    $command=['month'=>$month,'type'=>$scope->value,'rule'=>$ruleId,'version'=>'0','provider'=>'pik','account'=>$rule['key'],
+        'kind'=>'main','service'=>'','mode'=>'area','base'=>'120','offices'=>$rule['offices'],'reference'=>'Учебное основание',
+        'reason'=>'Проверка изменения базы','command_key'=>Support::uuid()];
+    foreach ([$accountant,$manager,$delegate] as $operator) {
+        $_SESSION=['user_id'=>$operator,'auth_version'=>1];
+        foreach ([['settings'=>'1'],['settings'=>'1','rule'=>$ruleId],['settings'=>'1','rule'=>$ruleId,'revision'=>'0']] as $query) {
+            $_GET=$query;
+            expectSettingsForbidden(static fn()=>VariableExpensesPage::page($month,$scope),'The settings list, editor and history require the system admin.');
+        }
+        expectSettingsForbidden(static fn()=>VariableExpenseRulesPage::preview($command),'A direct settings preview requires the system admin.');
+        expectSettingsForbidden(static fn()=>Service::command(VariableExpenseRules::SAVE,$command),'A direct settings save requires the system admin.');
+    }
+    foreach ([$accountant,$delegate,$admin] as $operator) {
+        $_SESSION=['user_id'=>$operator,'auth_version'=>1];
+        $_GET=[];
+        $registryHtml=VariableExpensesPage::page($month,$scope);
+        $_GET=['contract'=>'1032','explain'=>'414'];
+        $explanation=VariableExpensesPage::page($month,$scope);
+        expectPartTwo(str_contains($registryHtml,'Отчёт') && str_contains($explanation,'110505600223')
+            && str_contains($explanation,'118,9 м²') && str_contains($explanation,'/integrations/file?')
+            && str_contains($registryHtml,'Настройки расчёта')===($operator===$admin)
+            && str_contains($explanation,'&amp;settings=1')===($operator===$admin),
+            'Accountants keep the registry and the original evidence; only the system admin sees settings links.');
+    }
+    $_SESSION=['user_id'=>$admin,'auth_version'=>1];
+    $_GET=['settings'=>'1','rule'=>$ruleId];
+    expectPartTwo(str_contains(VariableExpensesPage::page($month,$scope),'Проверить изменения')
+        && str_contains(VariableExpenseRulesPage::preview($command),'Проверка изменений'),
+        'The system admin can open the editor and preview changes.');
+    $_GET=[];
+    $draft=VariableExpenseRules::draft($db,$month,$command);
+    expectPartTwo($draft['oldRegistry']['groups'][1032]['calculated_gross']!==$draft['newRegistry']['groups'][1032]['calculated_gross']
+        && VariableExpenseRules::read($db,$month)['version']===0,'A pending settings change previews amounts without saving.');
+    $command['preview']=VariableExpenseRules::signature($month,$ruleId,$draft['next']);
+
+    $snapshot=$second['groups'][1032]['rooms'];
+    $invoice=['key'=>Support::uuid(),'state'=>'complete','contract'=>1032,'party'=>1025,'number'=>'142','amount'=>'350.00',
+        'data'=>['verified'=>true],'invoice'=>['number'=>'TEST-142','date'=>'2026-12-15'],
+        'room_days'=>[414=>range(1,30)],'calculation'=>['rooms'=>$snapshot,'amount'=>'350.00']];
+    $fact->execute([$scope->namespace('rental_variable_expense_issue'),$month,Importer::json(['state'=>'finished','jobs'=>[1032=>$invoice]])]);
+    Service::command(VariableExpenseRules::SAVE,$command);
+    Service::command(VariableExpenseRules::SAVE,$command);
+    $changed=VariableExpenses::registry($db,$month,$scope);
+    expectPartTwo($changed['groups'][$byContract['130']]['rule_review']
+        && count(VariableExpenseRules::history($db,$month,$ruleId))===1
+        && VariableExpenseIssue::current($db,$scope)['jobs'][1032]['calculation']['rooms'][414]['explanation'][$ruleId]['rule']['denominator']==='118.9'
+        && !VariableExpenseIssue::current($db),'A rule revision preserves the invoice snapshot and leaves the other part independent.');
+
+    $_GET=['settings'=>'1','rule'=>$ruleId,'revision'=>'0'];
+    expectPartTwo(str_contains(VariableExpensesPage::page($month,$scope),'118,9 м²'),'The system admin can open the saved historical revision.');
+    $_GET=[];
+    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    expectSettingsForbidden(static fn()=>Service::command(VariableExpenseRules::SAVE,$command),'A previous save cannot be replayed by an accountant.');
+    $group=$changed['groups'][$byContract['130']];
+    $choice=['month'=>$month,'type'=>$scope->value,'id'=>$byContract['130'],'basis'=>$group['basis'],'version'=>'0','command_key'=>Support::uuid()];
+    Service::command(VariableExpenses::EXCLUDE,$choice);
+    expectPartTwo(VariableExpenses::confirmedAmount(VariableExpenses::registry($db,$month,$scope)['groups'][$byContract['130']])==='0.00',
+        'A finance operator can exclude a contract.');
+    Service::command(VariableExpenses::WITHDRAW,array_replace($choice,['version'=>'1','command_key'=>Support::uuid()]));
+    expectPartTwo(!VariableExpenses::canWithdraw(VariableExpenses::registry($db,$month,$scope)['groups'][$byContract['130']],[]),
+        'The exclusion can be withdrawn.');
+
+    $report=VariableExpenseReport::read($db,$second,[],'2026-12-15',[]);
+    expectPartTwo($report['providers']['mosvodokanal']['expected']===4 && $report['providers']['pik']['expected']===19,
+        'The report counts archived receipts, not repeated customer shares.');
+    expectPartTwo(VariableExpenseUpd::closingDate([201=>range(1,18)])==='2026-11-18','UPD uses the last billable day.');
+    $primaryRule=array_key_first(array_filter($changed['ruleState']['rules'],static fn(array $entry): bool=>
+        $entry['key']==='77660001012119' && $entry['mode']==='area'));
+    $primary=['month'=>$month,'type'=>$scope->value,'rule'=>$primaryRule,'version'=>'1','source_version'=>'0',
+        'pdf'=>$documents['mosenergo:77660001012119']['pdf'],'confirmed_period'=>'1',
+        'primary_reference'=>'Учебный ноябрьский оригинал','primary_rows'=>"200 1 200 0\n100 1 100 0",
+        'command_key'=>Support::uuid()];
+    foreach ([$accountant,$manager,$delegate] as $operator) {
+        $_SESSION=['user_id'=>$operator,'auth_version'=>1];
+        expectSettingsForbidden(static fn()=>Service::command(VariableExpensePrimary::SAVE,$primary),'Only the system admin can confirm a supplier original.');
+    }
+    $_SESSION=['user_id'=>$admin,'auth_version'=>1];
+    Service::command(VariableExpensePrimary::SAVE,$primary);
+    $fromArchive=VariableExpenses::registry($db,$month,$scope)['supplierSources']['mosenergo:77660001012119'];
+    expectPartTwo(count($fromArchive['rows'])===2 && $fromArchive['amount']==='300.00'
+        && $fromArchive['pdf']===$primary['pdf'],'Primary confirmation stores the exact archived original and preserves source rows.');
+    echo "Part two: sources, formulas, dates, roles, settings, PDF and 1C/UPD totals, queue and rollback, supplier report OK\n";
+} catch (Throwable $error) {
+    fwrite(STDERR,$error->getMessage().':'.$error->getLine().PHP_EOL);
+    exit(1);
+} finally {
+    if ($db->inTransaction()) $db->rollBack();
+}

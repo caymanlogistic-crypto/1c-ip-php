@@ -18,13 +18,13 @@ final class VariableExpenseReport
         RegularInvoice::requireAccessFor($actor,1);
     }
 
-    public static function forMonth(PDO $db,string $month,string $today,?array $registry=null): array
+    public static function forMonth(PDO $db,string $month,string $today,?array $registry=null,VariableExpenseScope $scope=VariableExpenseScope::First): array
     {
         $coverage = self::bankCoverage($db);
         $lastDate = $coverage[0]['last_date'] ?? null;
         $paymentAsOf = $lastDate !== null ? min($today,$lastDate) : null;
-        return self::read($db,$registry ?? VariableExpenses::registry($db,$month),
-            VariableExpenseIssue::current($db),$paymentAsOf ?? $today,$coverage) + ['payment_as_of'=>$paymentAsOf];
+        return self::read($db,$registry ?? VariableExpenses::registry($db,$month,$scope),
+            VariableExpenseIssue::current($db,$scope),$paymentAsOf ?? $today,$coverage) + ['payment_as_of'=>$paymentAsOf];
     }
 
     public static function generate(string $today,array $parameters,array $actor): array
@@ -121,7 +121,7 @@ final class VariableExpenseReport
         $totals=array_fill_keys(['reimbursable','to_bill','posted','paid','balance'],self::ZERO);
         $known=array_fill_keys(array_keys($totals),0);
         $incomplete=array_fill_keys(['suppliers','reimbursable','to_bill','posted','paid','balance'],0);
-        $providers=self::supplierTotals($registry['rooms']);
+        $providers=self::supplierTotals(isset($registry['supplierSources']) ? [['sources'=>$registry['supplierSources']]] : $registry['rooms']);
         foreach ($providers as $provider) $incomplete['suppliers']+=$provider['missing'];
 
         foreach ($registry['groups'] as $id=>$group) {
@@ -231,6 +231,7 @@ final class VariableExpenseReport
     {
         $totals=[];
         foreach ($rooms as $room) foreach ($room['sources'] as $provider=>$source) {
+            $provider=$source['provider'] ?? $provider;
             $totals[$provider]??=self::emptySupplierTotal();
             $row=&$totals[$provider];
             $row['expected']++;
