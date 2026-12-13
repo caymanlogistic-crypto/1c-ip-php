@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace App;
 
 use DateTimeImmutable;
-use Modules\Rental\{VacantAreasReport, VariableExpenseReport, VariableExpenses};
+use Modules\Rental\{MonthlyRentInvoiceReport, VacantAreasReport, VariableExpenseReport, VariableExpenses};
 use RuntimeException;
 use Throwable;
 
@@ -25,6 +25,13 @@ final class ReportsApi
             'parameters' => ['month'=>['default'=>VariableExpenses::MONTH,'values'=>[VariableExpenses::MONTH]]],
             'authorize' => [VariableExpenseReport::class,'authorize'],
             'generate' => [VariableExpenseReport::class,'generate'],
+        ],
+        'monthly-rent-invoices' => [
+            'title' => 'Счета за аренду по месяцам',
+            'schema_version' => 1,
+            'parameters' => [MonthlyRentInvoiceReport::class,'parameters'],
+            'authorize' => [MonthlyRentInvoiceReport::class,'authorize'],
+            'generate' => [MonthlyRentInvoiceReport::class,'generate'],
         ],
     ];
 
@@ -60,12 +67,13 @@ final class ReportsApi
             if (!$actor || (int)$actor['auth_version'] !== $credential['auth_version']) {
                 self::unauthorized();
             }
+            $now = new DateTimeImmutable();
             if ($path === self::PREFIX) {
                 self::parameters($query,[]);
                 $reports = [];
                 foreach (self::REPORTS as $id=>$report) {
                     if (self::allowed($id,$report,$credential['reports'],$actor)) {
-                        $reports[] = self::describe($id,$report);
+                        $reports[] = self::describe($id,$report,$now);
                     }
                 }
                 return ['api_version'=>1,'reports'=>$reports];
@@ -75,8 +83,7 @@ final class ReportsApi
             if (!self::allowed($id,$report,$credential['reports'],$actor)) {
                 throw new RuntimeException('Нет доступа к этому отчёту.',403);
             }
-            $parameters = self::parameters($query,$report['parameters']);
-            $now = new DateTimeImmutable();
+            $parameters = self::parameters($query,self::parameterDefinitions($report,$now));
             return [
                 'api_version'=>1,
                 'report_id'=>$id,
@@ -90,10 +97,16 @@ final class ReportsApi
         }
     }
 
-    private static function describe(string $id,array $report): array
+    private static function describe(string $id,array $report,DateTimeImmutable $now): array
     {
         return ['id'=>$id,'title'=>$report['title'],'schema_version'=>$report['schema_version'],
-            'url'=>self::PREFIX.'/'.$id,'parameters'=>(object)$report['parameters']];
+            'url'=>self::PREFIX.'/'.$id,'parameters'=>(object)self::parameterDefinitions($report,$now)];
+    }
+
+    private static function parameterDefinitions(array $report,DateTimeImmutable $now): array
+    {
+        $definitions = $report['parameters'];
+        return is_callable($definitions) ? $definitions($now) : $definitions;
     }
 
     private static function parameters(array $query,array $definitions): array

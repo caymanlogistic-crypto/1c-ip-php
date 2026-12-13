@@ -151,7 +151,7 @@ final class MonthlyRentReconciliation
                     $entry = &$this->entry($report[$month], $contract);
                     $entry['billed'][$archived['source_id']] = ['number'=>$archived['number'],
                         'contract'=>$contract['number'],'amount'=>$amount,'invoice_id'=>$invoiceId,'name'=>$archived['name'],
-                        'reference'=>$archived['reference'],'party_ref'=>$sourceParty];
+                        'reference'=>$archived['reference'],'party_ref'=>$sourceParty,'issued'=>$archived['document_date']];
                     unset($entry);
                 }
             }
@@ -192,17 +192,20 @@ final class MonthlyRentReconciliation
                     if (bccomp($advance,$balance,2)>0) $advance=$balance;
                     $balance=bcsub($balance,$advance,2);
                 }
-                $invoiceFacts[$id][$month] = ['due'=>$due,'paid_from_1c'=>$fromOnec,'balance'=>$balance,'allocated'=>$monthlyPaid];
+                $monthlyOverdue = $overdue && $balance !== null && bccomp($balance,self::ZERO,2)>0;
+                $invoiceFacts[$id][$month] = ['due'=>$due,'paid_from_1c'=>$fromOnec,'balance'=>$balance,
+                    'allocated'=>$monthlyPaid,'advance'=>$advance,'overdue'=>$monthlyOverdue];
                 if (!self::includesContract($contract,$month,$preceding)) continue;
                 $entry = &$this->entry($report[$month],$contract);
                 $entry['due'][] = ['id'=>$id,'number'=>$invoice['number'],'contract'=>$contract['number'],
                     'due'=>$due,'amount'=>$amount,'paid'=>$monthlyPaid,'paid_from_1c'=>$fromOnec,'balance'=>$balance,'advance'=>$advance,
-                    'verified'=>true,'overdue'=>$overdue && $balance !== null && bccomp($balance,self::ZERO,2)>0];
+                    'verified'=>true,'overdue'=>$monthlyOverdue];
                 unset($entry);
             }
         }
         if (!$reviewOnly) $this->settledBills($report,$invoiceFacts,$originals,$today);
-        return ['months'=>$report, 'issues'=>$issues, 'archive'=>MonthlyInvoiceArchive::lastImports($this->db), 'invoice_facts'=>$invoiceFacts,
+        $coverage = MonthlyInvoiceArchive::latestImportCoverage($this->db);
+        return ['months'=>$report, 'issues'=>$issues, 'archive'=>array_map(static fn(?array $run): ?string=>$run['finished_at'] ?? null,$coverage), 'coverage'=>$coverage, 'invoice_facts'=>$invoiceFacts,
             'generated'=>$now->format('d.m.Y H:i:s').' МСК'];
     }
 

@@ -122,13 +122,20 @@ final class MonthlyInvoiceArchive
 
     public static function lastImports(PDO $db): array
     {
-        $query = $db->prepare("SELECT MAX(finished_at) FROM integration_runs
+        return array_map(static fn(?array $run): ?string=>$run['finished_at'] ?? null,self::latestImportCoverage($db));
+    }
+
+    public static function latestImportCoverage(PDO $db): array
+    {
+        $query = $db->prepare("SELECT JSON_UNQUOTE(JSON_EXTRACT(coverage_json,'$.scope.from')) first_date,
+                JSON_UNQUOTE(JSON_EXTRACT(coverage_json,'$.scope.to')) last_date,finished_at FROM integration_runs
             WHERE provider=? AND operation='yakovlev-load' AND status='success'
-            AND JSON_UNQUOTE(JSON_EXTRACT(coverage_json,'$.scope.kind'))=?");
+            AND JSON_UNQUOTE(JSON_EXTRACT(coverage_json,'$.scope.kind'))=?
+            ORDER BY finished_at DESC,id DESC LIMIT 1");
         $archive = [];
         foreach (['invoices','bank'] as $tab) {
             $query->execute([YakovlevImport::PROVIDER,'yakovlev-'.$tab]);
-            $archive[$tab] = $query->fetchColumn() ?: null;
+            $archive[$tab] = $query->fetch() ?: null;
         }
         return $archive;
     }
