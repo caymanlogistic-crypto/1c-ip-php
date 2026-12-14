@@ -300,6 +300,20 @@ function assertWordSecurity(PDO $db,array &$created): void {
         $gross=$kind==='office'?'284742.40':'10500.01';
         $id=fixture($type,rates:[$gross],partyType:$partyType,confirmSecurity:false,documentDate:date('Y-m-d'));
         $contract=Service::get($db,'contracts',$id);
+        if ($kind==='office') {
+            $objectId=(int)\App\BillableTerms::forContract($db,$id)[0]['object_id'];
+            $object=Service::get($db,'rental_objects',$objectId);
+            $db->prepare("UPDATE rental_objects SET floor='2' WHERE id=?")->execute([$objectId]);
+            DirectoryDetails::store($db,'rental_objects',$objectId,['building_room_number'=>'201']);
+            DirectoryDetails::store($db,'cadastre',(int)$object['cadastre_id'],
+                ['ownership_record'=>'77-77-01/001/2026-1','ownership_date'=>'2026-01-15']);
+            $db->prepare("UPDATE parties SET postal_same_as_legal=1,email='office@example.test' WHERE id=?")
+                ->execute([$contract['party_id']]);
+            $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
+                VALUES(?,'Учебный банк','40702810000000000001','044525001','30101810000000000001',1,'{}')")
+                ->execute([$contract['party_id']]);
+            confirmChecks($contract,false);
+        }
         $version=(int)$contract['version'];
         $selection=[$kind=>0];
         $input=['id'=>$id,'version'=>$version];
@@ -347,6 +361,26 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     ok(str_contains($doc,'в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5%')
                         && !str_contains($doc,'кратность к месячной арендной плате'),
                         'Office lease uses the original clause for security equal to two months of rent');
+                    $legacyPack=$pack;
+                    unset($legacyPack['office_security_wording']);
+                    $archiveSourcesMatch=new ReflectionMethod(WordPack::class,'archiveSourcesMatch');
+                    ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$legacyPack)
+                        && $archiveSourcesMatch->invoke(null,$db,$contract,$pack),
+                        'Archive download refreshes an older multi-month office clause with the same amount');
+                    $db->exec('SAVEPOINT before_legacy_security_word');
+                    $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='word_pack' AND source_key=?")
+                        ->execute([Importer::json($legacyPack),$pack['primary']]);
+                    reject(fn()=>WordPack::produce($db,'contract',$id,$version,$selection,$data,$hashes,$request,$created),
+                        'Откройте форму заново');
+                    $prepareArchive=new ReflectionMethod(WordPack::class,'prepareArchive');
+                    $fresh=$prepareArchive->invokeArgs(null,[$db,$contract,bin2hex(random_bytes(16)),&$created]);
+                    ok($fresh['primary']!==$legacyPack['primary'] && $archiveSourcesMatch->invoke(null,$db,$contract,$fresh),
+                        'Rebuilding the automatic ZIP stores a fresh office package');
+                    ok(str_contains(wordText($db,$fresh['files'][0]),'за два месяца аренды'),
+                        'The automatic ZIP contains the multi-month clause');
+                    ok(Importer::canonicalJson(WordPack::evidence($db,$legacyPack['primary']))===Importer::canonicalJson($legacyPack),
+                        'The old office package remains available in history');
+                    $db->exec('ROLLBACK TO SAVEPOINT before_legacy_security_word');
                 }
                 ok(str_contains(mb_strtolower($doc),$kind==='office'?'в течение 2 (двух) рабочих дней с момента подписания настоящего договора':
                     'одновременно с первым платежом вносит обеспечительный платёж'), 'Keep the original payment deadline');

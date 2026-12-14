@@ -11,6 +11,7 @@ final class WordPack
 {
     public const DRAFT_ROUTE='/rental/draft-word-zip';
     private const LAYOUT_VERSION=3;
+    private const OFFICE_MULTI_MONTH_SECURITY_WORDING=1;
 
     public static function plan(PDO $db,string $entity,int $id,int $version,array $selection=[],bool $forForm=false,bool $automatic=false): array
     {
@@ -234,7 +235,8 @@ final class WordPack
             $current=array_map(self::sourceProof(...),$plan['sources']);
             foreach ($plan['acts'] as $objectId=>$act) $current['act-'.$objectId]=self::sourceProof($act['source']);
             if (Importer::canonicalJson($current)!==Importer::canonicalJson($pack['sources']??[])
-                || !self::signerSourceMatches($db,$plan['contract'],$pack)) {
+                || !self::signerSourceMatches($db,$plan['contract'],$pack)
+                || !self::securityWordingMatches($pack,$plan['security'])) {
                 throw new RuntimeException('Шаблоны изменились. Откройте форму заново.',409);
             }
             return $pack;
@@ -282,6 +284,9 @@ final class WordPack
         $pack['signer_source']=self::signerSource($db,$plan['contract']);
         if ($plan['planProof']) $pack['plan_sources']=$plan['planProof'];
         if ($plan['security']!==null) $pack['security']=$plan['security'];
+        if (self::usesOfficeMultiMonthSecurity($pack,$plan['security'])) {
+            $pack['office_security_wording']=self::OFFICE_MULTI_MONTH_SECURITY_WORDING;
+        }
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('word_pack',?,?,0)")->execute([$pack['primary'],Importer::json($pack)]);
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('word_request',?,?,0)")->execute([$requestKey,Importer::json(['fingerprint'=>$fingerprint,'primary'=>$pack['primary']])]);
         Audit::record('document.generate-package',$entity,$id,null,['files'=>$files,'sources'=>$proof]);
@@ -390,11 +395,23 @@ final class WordPack
         return Importer::canonicalJson($current)===Importer::canonicalJson($pack['signer_source']);
     }
 
+    private static function usesOfficeMultiMonthSecurity(array $pack,?array $security): bool
+    {
+        return ($pack['files'][0]['kind']??null)==='office' && ($security['multiple']??0)>1;
+    }
+
+    private static function securityWordingMatches(array $pack,?array $security): bool
+    {
+        return !self::usesOfficeMultiMonthSecurity($pack,$security)
+            || ($pack['office_security_wording']??null)===self::OFFICE_MULTI_MONTH_SECURITY_WORDING;
+    }
+
     private static function archiveSourcesMatch(PDO $db,array $contract,array $pack): bool
     {
         if (!$pack) return false;
         $kind=$pack['files'][0]['kind'];
-        if (!self::signerSourceMatches($db,$contract,$pack)) return false;
+        if (!self::securityWordingMatches($pack,$pack['security']??null)
+            || !self::signerSourceMatches($db,$contract,$pack)) return false;
         $owners=OriginalDocuments::ownerKinds();
         if (isset($owners[$kind]) && ($pack['sources'][$kind]['sha256']??null)!==OwnerWordTemplates::digest($db,$kind)) return false;
         $apartment=$kind==='apartment-person';
