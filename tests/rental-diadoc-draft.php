@@ -56,6 +56,19 @@ try {
     $outgoing=array_replace($message,['MessageId'=>$out,'Entities'=>$entities,'IsDraft'=>false]);
     check(YakovlevRentalDraft::message($outgoing,$seller,$buyer,$files,false)===$out
         && YakovlevRentalDraft::signatureEntity($outgoing,$files)===$main,'A renamed outgoing file matches the approved bytes and exact attachment.');
+    $technical=['EntityType'=>'Attachment','ParentEntityId'=>$main,'NeedRecipientSignature'=>false];
+    $comment=$technical+['AttachmentType'=>'AttachmentComment','Content'=>['Data'=>base64_encode('Комментарий')]];
+    $confirmation=$technical+['AttachmentType'=>'InvoiceConfirmation','FileName'=>'operator-confirmation.xml','Content'=>['Size'=>5208]];
+    $outgoingWithService=array_replace($outgoing,['Entities'=>[$confirmation,...$entities,$comment]]);
+    check(YakovlevRentalDraft::message($outgoingWithService,$seller,$buyer,$files,false)===$out
+        && YakovlevRentalDraft::signatureEntity($outgoingWithService,$files)===$main,
+        'Service attachments from Diadoc do not hide the unchanged signed document package.');
+    $wrongParent=array_replace($confirmation,['ParentEntityId'=>$other]);
+    $extraFile=$technical+['AttachmentType'=>'Nonformalized','FileName'=>'extra.pdf','Content'=>['Data'=>base64_encode('%PDF-1.4 extra')]];
+    $changedSignature=array_replace($entities[0],['NeedRecipientSignature'=>false]);
+    foreach ([[$wrongParent,...$entities],[$extraFile,...$entities],[$confirmation,$changedSignature,$entities[1]]] as $attachments) {
+        rejected(fn()=>YakovlevRentalDraft::message(array_replace($outgoing,['Entities'=>$attachments]),$seller,$buyer,$files,false));
+    }
     rejected(fn()=>YakovlevRentalDraft::message(array_replace($message,['Entities'=>$entities]),$seller,$buyer,$files,true));
     rejected(fn()=>YakovlevRentalDraft::message(array_replace($outgoing,['Entities'=>$changed]),$seller,$buyer,$files,false));
     $document=['MessageId'=>$out,'EntityId'=>$main,'CounteragentBoxId'=>$buyer,'DocumentDirection'=>'Outbound',
