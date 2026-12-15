@@ -29,6 +29,10 @@ final class ActiveLeaseCard
             $documents.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
         }
         $documents.=HandoverQuestionCard::section($contract).ContractReviewFiles::presentation($contract);
+        if ($canManage && PersonalDocumentHandoff::pendingContract(DB::pdo(),$contract)) {
+            $documents.=RentalUI::alert(PersonalDocumentHandoff::STAGE,PersonalDocumentHandoff::TASK.'. После подписания загрузите договор.','info');
+            $documents.=LegalHandoffCard::accountantDocuments(PersonalDocumentHandoff::approvedContractFiles(DB::pdo(),$contract));
+        }
         if (ContractPacketNext::available($contract)) {
             $documents.=RentalUI::button('Действия по пакету',ContractPacketNext::route($id));
         }

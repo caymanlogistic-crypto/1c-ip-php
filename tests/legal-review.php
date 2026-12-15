@@ -8,7 +8,7 @@ set_exception_handler(static function(Throwable $error): void {
 
 use App\{Auth, DB, PagePolicy};
 use Modules\Rental\{AccountantReviewCard, ContractPacketNext, ContractReviewFiles, Controller, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PacketEdoDelivery, PacketSendCard, PartyDeliveryChannel, PartyLegalReview, Service, SourceCards, WorkflowEvents};
-use Modules\Rental\{AddendumController, ApprovalRegistry, Evidence, ManagerPacketReview, ManagerPacketReviewCard};
+use Modules\Rental\{AddendumController, ApprovalRegistry, Evidence, ExpiryNotice, ExpiryNoticeCard, ManagerPacketReview, ManagerPacketReviewCard};
 
 // Run only against a verified, separately restored local worktree copy.
 $db=DB::pdo();
@@ -526,6 +526,105 @@ try {
     check(Service::get($db,'rental_documents',$document)['status']==='accounting'
         && Evidence::addendumApprovalFile($db,$document)['sha256']===$dsReplacement['hash'],
         'The accountant receives the saved DS unchanged');
+    $db->exec('SAVEPOINT personal_addendum');
+    \Modules\Rental\SourceCalendar::localTest()->recordReference($db);
+    DirectoryDetails::store($db,'parties',(int)$accounting['party_id'],['party_type'=>'person']);
+    actor('accountant');
+    $preview=NativePacket::preview($db,'document',$document,Auth::user());
+    command('document.packet',['id'=>$document,'version'=>Service::get($db,'rental_documents',$document)['version'],
+        'expected_packet_hash'=>$preview['expected_packet_hash'],'packet_confirmed'=>1,
+        'counterparty_confirmed'=>1,'financial_confirmed'=>1,'document_confirmed'=>1]);
+    actor('manager');
+    $_GET=['id'=>$document];
+    check(str_contains(AddendumController::card(),'Документы переданы клиенту'),
+        'The accountant approval actually assigns the saved addendum to the manager');
+    $db->exec('ROLLBACK TO SAVEPOINT personal_addendum');
+    $db->exec('RELEASE SAVEPOINT personal_addendum');
+
+    $personalId=fixture('770000000001','2026-12-01');
+    $personalContract=record($personalId);
+    $personalParty=(int)$personalContract['party_id'];
+    DirectoryDetails::store($db,'parties',$personalParty,['party_type'=>'person']);
+    actor('lawyer');
+    $personalInput=['id'=>$personalId,'version'=>$personalContract['version']];
+    command(LegalHandoff::PARTY,$personalInput+['party_confirmed'=>'1','party_basis'=>LegalHandoff::partyBasis($db,$personalContract)]);
+    command(LegalHandoff::TERMS,$personalInput);
+    command(LegalHandoff::SECURITY_MULTIPLE,$personalInput+['multiple'=>'1']);
+    stageFiles($db,$personalContract,1,$files);
+    command('contract.legal',approveInput($personalId));
+    actor('accountant');
+    $preview=NativePacket::preview($db,'contract',$personalId,Auth::user());
+    $personalPacket=['id'=>$personalId,'version'=>record($personalId)['version'],'packet_confirmed'=>1,
+        'expected_packet_hash'=>$preview['expected_packet_hash'],'counterparty_confirmed'=>1,
+        'financial_confirmed'=>1,'document_confirmed'=>1];
+    command('contract.packet',$personalPacket);
+    $personalContract=record($personalId);
+    denied(fn()=>command('contract.edo-draft',['id'=>$personalId,'version'=>$personalContract['version']]),'передаёт менеджер лично',409);
+    check(InitialInvoice::issuedFor($db,$personalId)===[] && PacketEdoDelivery::latest($db,'contract',$personalId)===null,
+        'Personal delivery does not issue invoices or create an EDO draft');
+    actor('manager');
+    $_GET=['id'=>$personalId];
+    $personalCard=SourceCards::show();
+    check(str_contains($personalCard,'Распечатать и передать документы арендатору')
+        && str_contains($personalCard,'Документы от юриста') && str_contains($personalCard,'Загрузить подписанный договор'),
+        'Manager receives the actual approved contract file and the next signature step');
+
+    foreach (['renewal','termination'] as $kind) {
+        $personalDoc=(int)$db->query('SELECT MAX(id)+1 FROM rental_documents')->fetchColumn();
+        $db->prepare("INSERT INTO rental_documents(id,contract_id,number,kind,status,document_date,effective_date,base_hash,source_json)
+            VALUES(?,?,'Учебный',?,'approved','2026-12-01','2026-12-01',?,'{}')")
+            ->execute([$personalDoc,$personalId,$kind,Evidence::documentBase($db,$personalId)]);
+        $_GET=['id'=>$personalDoc];
+        actor('accountant');
+        denied(fn()=>command('document.handed',['id'=>$personalDoc,'version'=>1,'confirmed'=>'1']),'Действие недоступно',403);
+        denied(fn()=>command('document.send',['id'=>$personalDoc,'version'=>1]),'передаёт менеджер лично',409);
+        actor('manager');
+        $card=AddendumController::card();
+        check(str_contains($card,'Документы переданы клиенту') && !str_contains($card,'Отправить ДС и счета'),
+            'Manager can record delivery for '.$kind);
+        $key=bin2hex(random_bytes(16));
+        $handoff=['id'=>$personalDoc,'version'=>1,'confirmed'=>'1','command_key'=>$key];
+        $done=Service::command('document.handed',$handoff);
+        check($done===Service::command('document.handed',$handoff)
+            && Service::get($db,'rental_documents',$personalDoc)['status']==='sent',
+            'Personal delivery advances once for '.$kind);
+    }
+
+    $end=$personalContract['end_date'];
+    $noticeInputs=['id'=>$personalId,'version'=>$personalContract['version'],'notice_end'=>$end];
+    command(ExpiryNotice::PREPARE,$noticeInputs+['price_mode'=>'same','channel'=>'personal','recipient'=>'Учебный получатель',
+        'recipient_name_manual'=>'Проверяемому Адресату Отчеству',
+        'notice_number'=>'УВ-71','signer'=>'Учебный подписант','new_end'=>'2028-11-30','notice_date'=>'2026-12-01','response_due'=>'2027-10-30']);
+    command(ExpiryNotice::SUBMIT,$noticeInputs+['notice_version'=>1]);
+    actor('lawyer');
+    command(ExpiryNotice::LEGAL,$noticeInputs+['notice_version'=>2]);
+    actor('accountant');
+    $result=command(ExpiryNotice::FINANCE,$noticeInputs+['notice_version'=>3]);
+    check(!isset($result['expiry_edo_intent'])
+        && ExpiryNotice::read($db,$personalId,$end)['offer']['recipient_name']==='Проверяемому Адресату Отчеству',
+        'Personal notice approval keeps its printed addressee and does not prepare an EDO draft');
+    actor('lawyer');
+    denied(fn()=>command(ExpiryNotice::SENT,$noticeInputs+['notice_version'=>4]),'Действие недоступно',403);
+    actor('manager');
+    $_GET=['id'=>$personalId,'end'=>$end];
+    $noticeCard=ExpiryNoticeCard::page();
+    check(str_contains($noticeCard,'Личная передача') && str_contains($noticeCard,'Файл с подтверждением вручения'),
+        'Manager sees the approved notice and proof form');
+    $_GET=['flag'=>'mine','q'=>$personalContract['number']];
+    check(str_contains(ApprovalRegistry::page(),'Уведомление · №'),'Personal notice is on the manager’s task list');
+    $notice=ExpiryNotice::read($db,$personalId,$end);
+    $proofId=bin2hex(random_bytes(16));
+    $proofName=$proofId.'.pdf';
+    $proofPath=Documents::directory().'/'.$proofName;
+    $files[]=$proofPath;
+    file_put_contents($proofPath,Documents::renderPdf('<p>Учебная отметка о вручении</p>'));
+    $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime,baseline_hash)
+        VALUES(?,'contract',?,?,'expiry-send-proof','Подтверждение.pdf',?,?,'application/pdf',?)")
+        ->execute([$proofId,$personalId,$personalContract['version'],$proofName,hash_file('sha256',$proofPath),ExpiryNotice::fingerprint($notice)]);
+    command(ExpiryNotice::SENT,$noticeInputs+['notice_version'=>4,'sent_at'=>date('Y-m-d\TH:i'),'file_id'=>$proofId,
+        'reference'=>'Учебная расписка','confirmed'=>'1']);
+    check(ExpiryNotice::read($db,$personalId,$end)['sent']['channel']==='personal'
+        && !str_contains(ApprovalRegistry::page(),'Уведомление · №'),'Recorded handoff removes the manager task');
     echo "PASS: legal handoff, manager review for contracts and addenda, separate multiplier, stale terms, permissions, idempotency and files\n";
 } finally {
     $db->rollBack();

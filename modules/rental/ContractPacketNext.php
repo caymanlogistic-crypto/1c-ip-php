@@ -16,6 +16,11 @@ final class ContractPacketNext
         'edo'=>'Подготовить пакет для Диадока',
     ];
 
+    public static function options(bool $personal): array
+    {
+        return $personal ? array_diff_key(self::OPTIONS,['edo'=>true]) : self::OPTIONS;
+    }
+
     public static function selected(mixed $value): array
     {
         return is_array($value)
@@ -52,9 +57,11 @@ final class ContractPacketNext
     {
         [$contract,$packet]=self::confirmedContract();
         $id=(int)$contract['id'];
-        $steps=self::selected($_GET['packet_next']??[]);
-        if (!$steps) $steps=array_keys(self::OPTIONS);
         $party=$packet['party'];
+        $personal=PersonalDocumentHandoff::forParty(DB::pdo(),(int)$party['id']);
+        $options=self::options($personal);
+        $steps=array_intersect(self::selected($_GET['packet_next']??[]),array_keys($options));
+        if (!$steps) $steps=array_keys($options);
         $body=RentalUI::pairs([['Договор',$contract['number']],['Контрагент',$party['name']]]);
         foreach ($steps as $step) {
             $content=match ($step) {

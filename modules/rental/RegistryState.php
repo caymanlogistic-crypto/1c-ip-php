@@ -26,9 +26,11 @@ final class RegistryState
         return empty($raw['imported']) || !empty($raw['workflowTouched']) || !empty($contract['servicing_document_id']);
     }
 
-    public static function owner(array $record): ?string
+    public static function owner(array $record,?int $partyId=null): ?string
     {
         if (ManagerPacketReview::pending($record)) return 'manager';
+        if ($record['status']==='approved'
+            && PersonalDocumentHandoff::forParty(\App\DB::pdo(),$partyId ?? (int)($record['party_id']??0))) return 'manager';
         return match($record['status']) {
             'legal'=>'lawyer','accounting','approved'=>'accountant','returned'=>($record['return_to'] ?? null) ?: 'manager',
             'draft','sent'=>'manager',default=>null,
@@ -51,7 +53,7 @@ final class RegistryState
     {
         $cancelled=$record['status']==='cancelled';
         $source=$kind==='contract' && !self::managed($contract);
-        $target=$source || $cancelled?null:self::owner($record);
+        $target=$source || $cancelled?null:self::owner($record,(int)($contract['party_id']??0));
         $mine=array_values(array_filter($tasks,static fn($task)=>$task['role']===$role
             && ($kind==='document'?$task['entity']==='document' && (int)$task['id']===(int)$record['id']:$task['entity']==='contract' && (int)$task['id']===(int)$record['id'] && $task['page']==='approvals')
             && ($role!=='director' || !in_array($task['severity'],['red','yellow'],true))));
@@ -62,6 +64,7 @@ final class RegistryState
         }:self::stage($record));
         $severity=self::severity($mine);
         if (ManagerPacketReview::pending($record)) $stage=ManagerPacketReview::STAGE;
+        if ($record['status']==='approved' && $target==='manager') $stage=PersonalDocumentHandoff::STAGE;
         if ($kind==='document' && $record['status']==='signed' && !$record['applied'] && in_array($role,['manager','director'],true)) $severity='blue';
         $comment=$cancelled?($record['reason'] ?: 'Проект аннулирован. История сохранена.')
             :($source?'Исходные сведения. Назначение этапа согласования не подтверждено.':implode('; ',array_unique(array_column($mine,'text'))));

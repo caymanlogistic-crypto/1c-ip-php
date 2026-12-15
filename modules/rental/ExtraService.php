@@ -405,6 +405,8 @@ final class ExtraService {
         if ($action==='document.send') {
             if (!$d) throw new RuntimeException('Документ не найден.',404);
             Service::roles(['accountant']);
+            if (PersonalDocumentHandoff::forParty($p,(int)$c['party_id']))
+                throw new RuntimeException('Документы физлицу передаёт менеджер лично.',409);
             $intent=Delivery::prepareDocument($p,$u,$d,$in);
             Service::event($p,$u,$action,'Подготовлена отправка ДС и счетов; подтверждение транспорта ещё не получено.',(int)$c['id']);
             return ['id'=>$id,'intent'=>$intent,'message'=>$intent['send_error'] ?? (in_array($intent['status'],['unknown','claimed'],true)
@@ -677,10 +679,8 @@ final class ExtraService {
             if ($status==='accounting') AddendumBilling::issue($p, $c, $d);
             $next = 'approved';
             break;
-            case 'document.handed':Service::roles([
-                'manager',
-                'accountant'
-            ]);
+            case 'document.handed':
+            Service::roles(PersonalDocumentHandoff::forParty($p,(int)$c['party_id'])?['manager']:['manager','accountant']);
             if ($status !== 'approved' || empty($in['confirmed']))throw new RuntimeException('Подтвердите личную передачу согласованного ДС.');
             $next = 'sent';
             break;

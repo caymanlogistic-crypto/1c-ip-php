@@ -557,6 +557,8 @@ final class Service {
             $returnAct = null;
             $legalDecision = null;
             if ($action === 'contract.send') {
+                if (PersonalDocumentHandoff::forParty($p,(int)$c['party_id']))
+                    throw new RuntimeException('Документы физлицу передаёт менеджер лично.',409);
                 $intent = Delivery::prepare($p, $u, $c, $in);
                 self::event($p, $u, $action, 'Подготовлена отправка пакета; подтверждение транспорта ещё не получено.', $id);
                 return [
@@ -708,10 +710,8 @@ final class Service {
                 ]);
                 $next = 'active';
                 break;
-                case 'contract.handed':self::roles([
-                    'manager',
-                    'accountant'
-                ]);
+                case 'contract.handed':
+                self::roles(PersonalDocumentHandoff::forParty($p,(int)$c['party_id'])?['manager']:['manager','accountant']);
                 if ($status !== 'approved')throw new RuntimeException('Пакет не подготовлен.');
                 if (empty($in['confirmed']))throw new RuntimeException('Подтвердите передачу пакета.');
                 $next = 'sent';

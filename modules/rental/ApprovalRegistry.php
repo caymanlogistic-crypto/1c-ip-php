@@ -31,14 +31,7 @@ final class ApprovalRegistry
             ]];
         }
         if (ExpiryNotice::canRead()) {
-            $notices=Controller::query("SELECT c.id,c.number,p.name,c.end_date,n.fact_json FROM rental_facts n
-                JOIN contracts c ON c.status='active' AND n.source_key=CONCAT(c.id,':',c.end_date)
-                JOIN parties p ON p.id=c.party_id
-                WHERE n.namespace=? AND n.operative=1 AND JSON_UNQUOTE(JSON_EXTRACT(n.fact_json,'$.state'))='draft'
-                AND ".ContractDraft::visibleSql()." ORDER BY c.id",[ExpiryNotice::NS]);
-            $readable=Access::readableContractIds(array_column($notices,'id'));
-            foreach ($notices as $record) {
-                if (!isset($readable[(int)$record['id']])) continue;
+            foreach (ExpiryNotice::approvalDrafts() as $record) {
                 $notice=Importer::decodeExact($record['fact_json']);
                 $stage=ExpiryNotice::reviewStage($notice);
                 if (!isset(ExpiryNotice::REVIEW_STAGES[$stage])) continue;
@@ -46,9 +39,11 @@ final class ApprovalRegistry
                 $record['new_start']=$notice['offer']['new_start'];
                 $record['new_end']=$notice['offer']['new_end'];
                 $record['amount']=$notice['offer']['new_amount'];
-                $owner=ExpiryNotice::reviewOwner($stage);
-                $entries[]=['kind'=>'notice','record'=>$record,'filter'=>'notice:'.$stage,'view'=>[
-                    'stage'=>ExpiryNotice::REVIEW_STAGES[$stage],'comment'=>$notice['review']['reason'] ?? '',
+                $personal=$stage==='approved' && PersonalDocumentHandoff::forParty(\App\DB::pdo(),(int)$record['party_id']);
+                $owner=ExpiryNotice::reviewOwner($stage,$personal);
+                $entries[]=['kind'=>'notice','record'=>$record,'filter'=>$personal?PersonalDocumentHandoff::FILTER:'notice:'.$stage,'view'=>[
+                    'stage'=>$personal?ExpiryNotice::PERSONAL_LABEL:ExpiryNotice::REVIEW_STAGES[$stage],
+                    'comment'=>$personal?PersonalDocumentHandoff::TASK:($notice['review']['reason'] ?? ''),
                     'responsible'=>$owner,'actionNeeded'=>$owner===$role,'cancelled'=>false,'severity'=>$owner===$role?'yellow':'',
                 ]];
             }
@@ -98,6 +93,9 @@ final class ApprovalRegistry
             }
             $contract=$entry['contract'];
             $title=$kind==='document'?($record['number']?'ДС №'.$record['number']:'ДС'):$record['number'];
+            if ($kind==='document' && $record['kind']==='termination' && $entry['filter']===PersonalDocumentHandoff::FILTER) {
+                $title='Соглашение о расторжении'.($record['number']?' №'.$record['number']:'');
+            }
             $comment=($kind==='document'?'<div>К договору №'.View::e($contract['number']).($contract['document_date']?' от '.RegistryState::date($contract['document_date']):'').'</div>':'').View::e($view['comment'] ?: '—');
             $rows[]=['_attrs'=>'class="'.($view['cancelled']?'registry-ui-soft-error':RegistryState::rowClass($view['severity'])).'" data-rental-url="/rental/'.$kind.'?id='.(int)$record['id'].'" tabindex="0"',
                 '<strong>'.View::e($title).'</strong>'.($record['document_date']?'<div class="doc-meta">'.RegistryState::date($record['document_date']).'</div>':''),
@@ -129,6 +127,7 @@ final class ApprovalRegistry
         $view=RegistryState::approval($kind,$record,$contract,$role,$tasks);
         $filter=$view['source']?'source:'.$view['stage']:($view['edo_filter']??$record['status']);
         if (ManagerPacketReview::pending($record)) $filter=ManagerPacketReview::TARGET;
+        if ($view['stage']===PersonalDocumentHandoff::STAGE) $filter=PersonalDocumentHandoff::FILTER;
         if ($correction !== null && AddendumCorrection::eligible($record)) {
             $pending=AddendumCorrection::pending($correction);
             $view['dateCorrectionPending']=$pending;

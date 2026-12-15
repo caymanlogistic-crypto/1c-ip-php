@@ -3,17 +3,18 @@ declare(strict_types = 1);
 namespace Modules\Rental;
 use App\DB;
 final class Indicators {
-    public static function documentTasks(array $document,bool $resubmitted=false,bool $sendError=false): array
+    public static function documentTasks(array $document,bool $resubmitted=false,bool $sendError=false,?int $partyId=null): array
     {
         if($document['status']==='signed')return !empty($document['applied'])?[]:array_map(
             static fn($role)=>['role'=>$role,'severity'=>'blue','text'=>'Подписано, ожидает применения'],['manager','director']);
         if (!in_array($document['status'],['legal','accounting','returned','approved','sent'],true)) return [];
         $raw=json_decode($document['source_json'] ?? '{}',true) ?: [];
         $title=$raw['type'] ?? ($document['kind']==='termination'?'Соглашение о досрочном расторжении':'Допсоглашение о пролонгации');
-        $target=RegistryState::owner($document);
+        $target=RegistryState::owner($document,$partyId);
         $pending=ManagerPacketReview::pending($document);
         $severity=($document['status']==='returned' && !$pending) || $sendError?'red':($document['status']==='legal' && $resubmitted?'blue':'yellow');
         if ($pending) $title='Проверить условия аренды и редакцию юриста';
+        if ($document['status']==='approved' && $target==='manager') $title=PersonalDocumentHandoff::TASK;
         $tasks=[['role'=>$target,'severity'=>$severity,'text'=>$title.(!empty($document['reason'])?': '.$document['reason']:'')]];
         $observers=['manager','director'];
         if (in_array($document['status'],['accounting','approved','returned'],true)) $observers=array_merge($observers,['lawyer','accountant']);
@@ -103,7 +104,7 @@ final class Indicators {
                 'page' => $page,
                 'text' => $text,
                 'contract_id' => $contract,
-                'url' => '/rental/'
+                'url' => $metadata['url'] ?? '/rental/'
                 . match($entity){'invoice'=>'invoice','document'=>'document','object'=>'object','reservation'=>'booking','party'=>'party',default=>'contract'}
                 . '?id='
                 . $id
@@ -130,6 +131,7 @@ final class Indicators {
                 $severity=$status==='returned' && !$pending?'red':($sla['severity']??'yellow');
                 $message=$pending?'Проверить условия аренды и редакцию юриста'
                     :($status==='returned'?'Исправить замечания: '.$c['reason']:($status==='sent'?'Получить подписи или оплату':'Согласовать и подготовить пакет'));
+                if ($status==='approved' && $target==='manager') $message=PersonalDocumentHandoff::TASK;
                 if(($sla['state']??null)==='UNKNOWN')$message.=' · Срок проверки не подтверждён';
                 if(($sla['working_seconds']??0)>=21600)$message.=' · Истекли 6 рабочих часов юридической проверки';
                 $add('contract',$id,$target,$severity,'approvals',$message,$id,['version'=>(int)$c['version'],'legal_sla'=>$sla]);
@@ -144,7 +146,10 @@ final class Indicators {
                 if ($severity!=='') $add('contract', $id, 'manager', $severity, 'contracts-active', 'Окончание '
                     . $c['end_date'] . ': выберите пролонгацию или завершение', $id);
                 if ($managed && !$c['signed']) {
-                    $add('contract', $id, 'manager', 'yellow', 'contracts-active', 'Получить подписи обеих сторон', $id);
+                    $message=PersonalDocumentHandoff::pendingContract(DB::pdo(),$c)
+                        ? PersonalDocumentHandoff::TASK.' и получить подписи'
+                        : 'Получить подписи обеих сторон';
+                    $add('contract', $id, 'manager', 'yellow', 'contracts-active', $message, $id);
                     $add('contract', $id, 'director', 'blue', 'contracts-active', 'Ожидается подписанный экземпляр', $id);
                 }
             }
@@ -209,7 +214,8 @@ final class Indicators {
             foreach(self::documentTasks($d) as $task)$add('document',(int)$d['id'],$task['role'],$task['severity'],'contracts-active',$task['text'],(int)$d['contract_id'],
                 ['version'=>(int)$d['version'],'legal_sla'=>['state'=>'NOT_APPLICABLE']]);
         }
-        if ($allow('approvals'))foreach (Controller::query("SELECT * FROM rental_documents WHERE status IN ('legal','accounting','returned','approved','sent')") as $d) {
+        if ($allow('approvals'))foreach (Controller::query("SELECT d.*,c.party_id FROM rental_documents d JOIN contracts c ON c.id=d.contract_id
+            WHERE d.status IN ('legal','accounting','returned','approved','sent')") as $d) {
             if (isset($corrections[$d['id']])) continue;
             $raw=json_decode($d['source_json'],true) ?: [];
             $resubmitted=!empty($raw['resubmittedFromManager']);
@@ -220,7 +226,7 @@ final class Indicators {
             }
             $delivery=Controller::query("SELECT status FROM rental_delivery_intents WHERE entity_type='document' AND entity_id=? AND operation='addendum-packet' ORDER BY CAST(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.delivery_order')),'0') AS UNSIGNED) DESC LIMIT 1",[$d['id']])[0]['status'] ?? null;
             $sla=$legalInfo('document',$d);
-            foreach (self::documentTasks($d,$resubmitted,!empty($raw['sendError']) || in_array($delivery,['blocked','failed','unknown'],true)) as $task) {
+            foreach (self::documentTasks($d,$resubmitted,!empty($raw['sendError']) || in_array($delivery,['blocked','failed','unknown'],true),(int)$d['party_id']) as $task) {
                 if($d['status']==='legal'&&$task['role']==='lawyer'){
                     // Existing immediate red errors retain precedence over a legal timer.
                     if($task['severity']!=='red'&&($sla['reason']??null)!=='LEGAL_HANDOFF_NOT_RECORDED')$task['severity']=$sla['severity']??$task['severity'];
@@ -230,6 +236,12 @@ final class Indicators {
                 $add('document',(int)$d['id'],$task['role'],$task['severity'],'approvals',$task['text'],(int)$d['contract_id'],
                     ['version'=>(int)$d['version'],'legal_sla'=>$sla,'reason'=>$d['reason']]);
             }
+        }
+        if ($allow('approvals') && ExpiryNotice::canRead()) foreach (ExpiryNotice::approvalDrafts() as $record) {
+            $notice=Importer::decodeExact($record['fact_json']);
+            if (ExpiryNotice::reviewStage($notice)!=='approved' || !PersonalDocumentHandoff::forParty(DB::pdo(),(int)$record['party_id'])) continue;
+            $id=(int)$record['id'];
+            $add('notice',$id,'manager','yellow','approvals',PersonalDocumentHandoff::TASK,$id,['url'=>ExpiryNoticeCard::route($id,$record['end_date'])]);
         }
         if ($allow('approvals') && ($actor=\App\Auth::user())) foreach (PartyLegalReview::work($actor) as $party) {
             if ($party['mine']) $add('party',(int)$party['id'],$party['owner'],'yellow','approvals',$party['comment']);

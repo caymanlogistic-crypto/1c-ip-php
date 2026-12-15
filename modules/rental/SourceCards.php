@@ -50,7 +50,9 @@ final class SourceCards {
         foreach (\App\BillingParts::terms(\App\DB::pdo(), 'contract', $id) as $part) {
             $objects .= ($objects!==''?', ':'').PartTerms::label($part);
         }
-        $responsible = match ($c['status']) {
+        $owner=RegistryState::owner($c);
+        $personalHandoff=$c['status']==='approved' && $owner==='manager';
+        $responsible = $personalHandoff ? 'Менеджер' : match ($c['status']) {
             'legal' => 'Юрист', 'accounting', 'approved' => 'Бухгалтер', 'returned' => $c['return_to'] === 'lawyer'?'Юрист':'Менеджер', default => $managed?'Менеджер':'Не назначен'
         };
         $pairs = [
@@ -125,6 +127,10 @@ final class SourceCards {
         $body.=ExpiryNoticeCard::entry($c);
         $body.='<div class="demo-row">'.RentalUI::button('Клининг и допуслуги','/rental/services?contract_id='.$id).'</div>';
         $body.=HandoverQuestionCard::section($c).ContractReviewFiles::presentation($c);
+        if ($personalHandoff && in_array($role,['manager','admin'],true)) {
+            $body.=RentalUI::alert(PersonalDocumentHandoff::STAGE,PersonalDocumentHandoff::TASK.'.','info')
+                .LegalHandoffCard::accountantDocuments(PersonalDocumentHandoff::approvedContractFiles(\App\DB::pdo(),$c));
+        }
         $add = function(string $label, string $action, bool $primary = false, bool $danger = false)use(&$actions, $id) {
             $user=Auth::user();
             $grant=match($user['role']) {'lawyer'=>'rental.approve.legal','accountant'=>'finance.write','director'=>'rental.approve.executive',default=>'rental.write'};
@@ -148,6 +154,7 @@ final class SourceCards {
                 . $id);
                 $add('Отправить на согласование', 'contract.submit', true);
             }
+            if ($personalHandoff) $add('Документы переданы клиенту','contract.handed',true);
             if ($managed && $c['status']==='sent' && !$c['signed'])$add('Загрузить подписанный договор', 'contract.sign', true);
             if ($c['status'] === 'reconciling' && !$actState['confirmed'] && empty($actState['not_applicable']))$add('Акт возврата', 'contract.return-act', true);
             if ($managed && in_array($c['status'], [
@@ -180,7 +187,7 @@ final class SourceCards {
                 $add('Вернуть на доработку','contract.return',danger:$role==='accountant');
                 $add('Согласовано', 'contract.packet', true);
             }
-            if ($c['status'] === 'approved')$add('Пакет и отправка', 'contract.send', true);
+            if ($c['status']==='approved' && !$personalHandoff) $add('Пакет и отправка', 'contract.send', true);
             if (in_array($c['status'], [
                 'reconciling',
                 'ended'
