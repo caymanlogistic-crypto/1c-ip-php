@@ -351,18 +351,20 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     'Zero has no security invoice and neutralizes payment obligations in the contract');
             } else {
                 $expected=preg_replace('/[\p{Z}\s]+/u',' ',Documents::amountText($amount));
-                $printedAmount=$kind==='office' && $multiple===2
-                    ? 'всего с НДС — '.$expected.' руб.'
-                    : $expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')';
-                ok(count($security)===1 && $security[0]['amount']===$amount
-                    && str_contains($doc,$printedAmount),
-                    'Word and first calculation report the same exact gross amount');
+                ok(count($security)===1 && $security[0]['amount']===$amount,
+                    'The first calculation uses the exact gross security amount');
+                if ($kind!=='office' || $multiple!==2) {
+                    ok(str_contains($doc,$expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')'),
+                        'The other security clauses still print the calculated gross amount');
+                }
                 if ($kind==='office' && $multiple===2) {
-                    ok(str_contains($doc,'в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5%')
-                        && !str_contains($doc,'кратность к месячной арендной плате'),
+                    $clause='в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5% (п. 8 ст. 164 НК))';
+                    ok(str_contains($doc,$clause)
+                        && !str_contains($doc,'кратность к месячной арендной плате')
+                        && !str_contains($doc,'всего с НДС — '.$expected.' руб.'),
                         'Office lease uses the original clause for security equal to two months of rent');
                     $legacyPack=$pack;
-                    unset($legacyPack['office_security_wording']);
+                    $legacyPack['office_security_wording']=1;
                     $archiveSourcesMatch=new ReflectionMethod(WordPack::class,'archiveSourcesMatch');
                     ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$legacyPack)
                         && $archiveSourcesMatch->invoke(null,$db,$contract,$pack),
@@ -376,8 +378,9 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     $fresh=$prepareArchive->invokeArgs(null,[$db,$contract,bin2hex(random_bytes(16)),&$created]);
                     ok($fresh['primary']!==$legacyPack['primary'] && $archiveSourcesMatch->invoke(null,$db,$contract,$fresh),
                         'Rebuilding the automatic ZIP stores a fresh office package');
-                    ok(str_contains(wordText($db,$fresh['files'][0]),'за два месяца аренды'),
-                        'The automatic ZIP contains the multi-month clause');
+                    $freshDoc=wordText($db,$fresh['files'][0]);
+                    ok(str_contains($freshDoc,$clause) && !str_contains($freshDoc,'всего с НДС — '.$expected.' руб.'),
+                        'The automatic ZIP contains the revised multi-month clause');
                     ok(Importer::canonicalJson(WordPack::evidence($db,$legacyPack['primary']))===Importer::canonicalJson($legacyPack),
                         'The old office package remains available in history');
                     $db->exec('ROLLBACK TO SAVEPOINT before_legacy_security_word');
