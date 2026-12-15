@@ -10,6 +10,7 @@ final class YakovlevRentalDraft
         'AttachmentComment',
         'InvoiceConfirmation',
         'InvoiceReceipt',
+        'ResolutionRequest',
     ];
 
     public static function box(mixed $value): ?string
