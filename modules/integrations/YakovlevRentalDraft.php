@@ -6,6 +6,12 @@ use RuntimeException;
 
 final class YakovlevRentalDraft
 {
+    private const SERVICE_ATTACHMENTS = [
+        'AttachmentComment',
+        'InvoiceConfirmation',
+        'InvoiceReceipt',
+    ];
+
     public static function box(mixed $value): ?string
     {
         if (!is_string($value)) return null;
@@ -74,8 +80,15 @@ final class YakovlevRentalDraft
             $key=$draft?$file['filename']:$file['sha256'];
             $expected[$key][]=[$file['sha256'],$file['need_recipient_signature'] ?? ($index===0)];
         }
+        $matchedIds=[];
+        $serviceParents=[];
         foreach ($message['Entities'] ?? [] as $entity) {
             if (($entity['EntityType'] ?? null)!=='Attachment') continue;
+            if (in_array($entity['AttachmentType']??null,self::SERVICE_ATTACHMENTS,true)
+                && empty($entity['DocumentInfo']) && empty($entity['NeedRecipientSignature'])) {
+                $serviceParents[]=self::box($entity['ParentEntityId']??null);
+                continue;
+            }
             $body=base64_decode((string)($entity['Content']['Data'] ?? ''),true);
             $hash=is_string($body)?hash('sha256',$body):'';
             $key=$draft?($entity['FileName'] ?? ''):$hash;
@@ -85,8 +98,15 @@ final class YakovlevRentalDraft
             }
             unset($expected[$key][$index]);
             if (!$expected[$key]) unset($expected[$key]);
+            $entityId=self::box($entity['EntityId']??null);
+            if ($entityId!==null) $matchedIds[$entityId]=true;
         }
         if ($expected) throw new RuntimeException('В Диадоке найдены не все файлы пакета.',409);
+        foreach ($serviceParents as $parent) {
+            if ($parent===null || !isset($matchedIds[$parent])) {
+                throw new RuntimeException('Состав вложений в Диадоке отличается от согласованного пакета.',409);
+            }
+        }
         return $id;
     }
 
