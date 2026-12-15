@@ -112,6 +112,12 @@ $lines = [
 $source = ['СуммаВключаетНДС'=>true,'Услуги'=>$lines];
 same(MonthlyRentReconciliation::sourceMonths($source,'255.00','2026-10-25',$lines,true),
     ['2026-11'=>'100.00','2026-12'=>'130.00']);
+$incompleteLines = $lines;
+unset($incompleteLines[1]['СуммаНДС']);
+$incompleteLines[1]['СтавкаНДС'] = 'НДС20';
+$incompleteSource = ['СуммаВключаетНДС'=>true,'Услуги'=>$incompleteLines];
+same(MonthlyRentReconciliation::sourceMonths($incompleteSource,'255.00','2026-10-25',$incompleteLines,true),
+    ['2026-11'=>'100.00','2026-12'=>null]);
 $lines[0]['Сумма'] = '100.00';
 $lines[1]['Сумма'] = '100.00';
 $lines[2]['СуммаНДС'] = '0.00';

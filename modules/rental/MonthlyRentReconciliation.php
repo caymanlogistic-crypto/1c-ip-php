@@ -437,10 +437,16 @@ final class MonthlyRentReconciliation
             if ($selectedLines === null ? !self::isRentLine($line) : !in_array($line, $selectedLines, true)) continue;
             [$period] = YakovlevInvoiceCoverage::period(trim((string)$line['Содержание']), $issued);
             if ($withoutVat) {
-                $tax = $line['СуммаНДС'] ?? null;
-                if ($tax === null && in_array($line['СтавкаНДС'] ?? null,['БезНДС','НДС0'],true)) $tax = self::ZERO;
-                $amount = bcsub($amount,YakovlevRentalSync::cents($tax,true),2);
-                if (bccomp($amount,self::ZERO,2)<0) throw new DomainException('НДС превышает сумму строки.');
+                if (array_key_exists($period,$periods) && $periods[$period] === null) continue;
+                try {
+                    $tax = $line['СуммаНДС'] ?? null;
+                    if ($tax === null && in_array($line['СтавкаНДС'] ?? null,['БезНДС','НДС0'],true)) $tax = self::ZERO;
+                    $amount = bcsub($amount,YakovlevRentalSync::cents($tax,true),2);
+                    if (bccomp($amount,self::ZERO,2)<0) throw new DomainException('НДС превышает сумму строки.');
+                } catch (DomainException) {
+                    $periods[$period] = null;
+                    continue;
+                }
             }
             $periods[$period] = bcadd($periods[$period] ?? self::ZERO, $amount, 2);
         }
