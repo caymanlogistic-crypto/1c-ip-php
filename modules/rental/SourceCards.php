@@ -58,7 +58,7 @@ final class SourceCards {
         $pairs = [
             [
                 'Стадия',
-                Controller::status($c['status'])
+                FinalSettlement::scheduled($c)?'Подготовка расторжения':Controller::status($c['status'])
             ],
             [
                 'Ответственный',
@@ -111,6 +111,7 @@ final class SourceCards {
             'closed'
         ], true)) {
             $actState = ReturnAct::state(\App\DB::pdo(), $c);
+            if (($_GET['tab'] ?? '')==='termination' && FinalReview::ready($c)) return FinalSettlementCard::agreementCard($c);
             $body.=FinalSettlementCard::section($c,$actState).FinalSettlementCard::actions($c);
             $reviews=FinalReview::approvals(\App\DB::pdo(),$id);
             foreach (FinalReview::LABELS as $kind=>$reviewLabel) {

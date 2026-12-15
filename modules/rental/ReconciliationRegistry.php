@@ -73,6 +73,7 @@ final class ReconciliationRegistry
         $contracts=Controller::query("SELECT c.*,p.name party_name FROM contracts c JOIN parties p ON p.id=c.party_id WHERE c.status IN ('reconciling','ended','closed') ORDER BY c.id DESC");
         $parties=[];$views=[];
         foreach ($contracts as $contract) {
+            if (FinalSettlement::scheduled($contract)) continue;
             $parties[(string)$contract['party_id']]=$contract['party_name'];
             if ($party!=='all' && $party!==(string)$contract['party_id']) continue;
             $baseline=Evidence::signature(DB::pdo(),(int)$contract['id']);

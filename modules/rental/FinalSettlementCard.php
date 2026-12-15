@@ -13,6 +13,9 @@ final class FinalSettlementCard
         FinalReview::RESUBMIT=>'Передать на повторную проверку',FinalSettlement::TERMS=>'Причина и сроки завершения',
         FinalSettlement::FINANCE=>'Итоговые расчёты',FinalSettlement::AGREEMENT=>'Юридическое основание завершения',
         FinalSettlement::APPROVE_FINANCE=>'Взаиморасчёты согласованы',
+        FinalSettlement::SUBMIT_AGREEMENT=>'Передать проект юристу',
+        FinalSettlement::REVIEW_AGREEMENT=>'Согласовать проект соглашения',
+        FinalSettlement::RETURN_AGREEMENT=>'Вернуть проект менеджеру',
         ReturnAct::RECORD_ONE=>'Односторонний акт возврата',
     ];
 
@@ -34,7 +37,8 @@ final class FinalSettlementCard
             ['Соблюдение срока',$notice && $due ? ($notice<=$due?'Срок соблюдён':'Срок не соблюдён') : 'Не подтверждено'],
             ['Последний оплачиваемый день',Documents::dateText($timeline['last_payable_day'] ?? null)],
         ];
-        $body='<h3 class="registry-ui-modal-summary">Финальная сверка</h3>'.RentalUI::pairs($fields);
+        $title=FinalSettlement::scheduled($contract)?'Подготовка расторжения':'Финальная сверка';
+        $body='<h3 class="registry-ui-modal-summary">'.View::e($title).'</h3>'.RentalUI::pairs($fields);
         $reviews=FinalReview::approvals($db,$id);
         $signature=Evidence::signature($db,$id);
         $rows=[];
@@ -61,7 +65,8 @@ final class FinalSettlementCard
         $mode=$agreement['state'] ?? 'unresolved';
         $files=$mode==='signed'?FinalSettlement::files($db,$id):FinalSettlement::legalBasisFiles($db,$id);
         $file=$files[$agreement['id'] ?? ''] ?? null;
-        $body.='<h3 class="registry-ui-modal-summary">Юридическое основание завершения</h3>'
+        $body.='<h3 class="registry-ui-modal-summary" id="termination-agreement">Соглашение о расторжении</h3>'
+            .self::agreementReview($contract)
             .RentalUI::pairs([['Итоговое соглашение',FinalSettlement::AGREEMENT_STATES[$mode]],
                 ['Основание решения',($agreement['reason'] ?? '') ?: '—']])
             .ClosingWord::links($contract,false);
@@ -84,6 +89,48 @@ final class FinalSettlementCard
             }
             $body.='<h3 class="registry-ui-modal-summary">История проверок</h3>'
                 .Controller::table(['Проверка','Действие','Кто','Дата','Прежнее решение','Комментарий'],$rows);
+        }
+        return $body;
+    }
+
+    public static function agreementCard(array $contract): string
+    {
+        $body=RentalUI::notice().RentalUI::pairs([
+            ['Контрагент',$contract['party_name']],
+            ['Дата прекращения',Documents::dateText($contract['finish_date'])],
+        ]).ClosingWord::links($contract,false).self::agreementReview($contract);
+        $user=Auth::user();
+        if (FinalReview::ready($contract) && PagePolicy::level('rental.reconciliation',$user)>=2
+            && in_array($user['role'],['lawyer','admin'],true) && Auth::can('rental.approve.legal')) {
+            $body.='<div class="demo-row">'.self::link((int)$contract['id'],FinalSettlement::AGREEMENT,label:'Подтвердить подписанное соглашение').'</div>';
+        }
+        $footer=RentalUI::button('Открыть договор','/rental/contract?id='.(int)$contract['id']);
+        return RentalUI::modal('Соглашение о расторжении · договор №'.$contract['number'],$body,$footer,'approvals');
+    }
+
+    private static function agreementReview(array $contract): string
+    {
+        $db=DB::pdo();
+        $progress=FinalSettlement::agreementProgress($db,$contract);
+        if (!$progress) return '';
+        $draft=FinalSettlement::draftFile($db,$contract);
+        $body=RentalUI::pairs([['Стадия',$progress['stage']],
+            ['Ответственный',$progress['owner']?\App\People::workflowName($progress['owner']):'—']]);
+        if (!empty($progress['review']['comment'])) {
+            $body.=RentalUI::alert('Комментарий к проекту',$progress['review']['comment']);
+        }
+        if ($draft) $body.='<div class="demo-row">'.Controller::link('/rental/download?id='.$draft['id'],$draft['filename']).'</div>';
+        $user=Auth::user();
+        if (PagePolicy::level('rental.approvals',$user)<2) return $body;
+        $id=(int)$contract['id'];
+        if (in_array($user['role'],['manager','admin'],true) && Auth::can('rental.write')
+            && in_array($progress['state'],['draft','returned'],true)) {
+            $body.=AuxController::uploadForm($contract,FinalSettlement::DRAFT_FILE,'Проект соглашения для проверки');
+            if ($draft) $body.='<div class="demo-row">'.self::link($id,FinalSettlement::SUBMIT_AGREEMENT).'</div>';
+        }
+        if (in_array($user['role'],['lawyer','admin'],true) && Auth::can('rental.approve.legal') && $progress['state']==='legal') {
+            $body.='<div class="demo-row">'.self::link($id,FinalSettlement::REVIEW_AGREEMENT)
+                .self::link($id,FinalSettlement::RETURN_AGREEMENT).'</div>';
         }
         return $body;
     }
@@ -183,7 +230,8 @@ final class FinalSettlementCard
         PagePolicy::requireCommand($action);
         $role=match($action) {
             FinalReview::RETURN_FINANCE,FinalSettlement::FINANCE,FinalSettlement::APPROVE_FINANCE=>'accountant',
-            FinalReview::RETURN_LEGAL,FinalSettlement::AGREEMENT=>'lawyer',default=>'manager',
+            FinalReview::RETURN_LEGAL,FinalSettlement::AGREEMENT,FinalSettlement::REVIEW_AGREEMENT,FinalSettlement::RETURN_AGREEMENT=>'lawyer',
+            default=>'manager',
         };
         Service::roles([$role]);
         Auth::requirePermission(match($role){'accountant'=>'finance.write','lawyer'=>'rental.approve.legal',default=>'rental.write'});
@@ -193,7 +241,17 @@ final class FinalSettlementCard
         $label=match($action){FinalReview::RETURN_FINANCE,FinalReview::RETURN_LEGAL=>'Вернуть на доработку',
             FinalSettlement::APPROVE_FINANCE=>'Подтвердить расчёты',
             FinalReview::RESUBMIT=>'Передать на проверку',default=>'Сохранить'};
-        if (in_array($action,FinalReview::ACTIONS,true)) {
+        if (in_array($action,FinalSettlement::AGREEMENT_ACTIONS,true)) {
+            $draft=FinalSettlement::draftFile(DB::pdo(),$contract) ?? throw new RuntimeException('Приложите проект соглашения.',409);
+            $progress=FinalSettlement::agreementProgress(DB::pdo(),$contract);
+            if (!in_array($progress['state'] ?? '',$role==='manager'?['draft','returned']:['legal'],true)) {
+                throw new RuntimeException('Этап соглашения изменился. Откройте карточку заново.',409);
+            }
+            $fields='<div class="demo-row">'.Controller::link('/rental/download?id='.$draft['id'],$draft['filename']).'</div>'
+                .PremisesActsCard::hidden('file_id',$draft['id'])
+                .Controller::input('comment','Комментарий к проекту','', 'text',$action===FinalSettlement::RETURN_AGREEMENT);
+            $label=self::TITLES[$action];
+        } elseif (in_array($action,FinalReview::ACTIONS,true)) {
             $fields='<label class="field"><span class="field-label">Комментарий необязателен</span>'
                 .'<textarea class="field-input" name="comment" maxlength="1500"></textarea></label>';
             if ($action===FinalReview::RESUBMIT) {
@@ -247,7 +305,8 @@ final class FinalSettlementCard
             $extra.=ReturnAct::history(DB::pdo(),$id);
         }
         $body=RentalUI::notice().$extra.($fields!==''?Controller::form($action,$id,(int)$contract['version'],$fields,$label):'');
-        return RentalUI::modal(self::TITLES[$action],$body,'','reconciliation');
+        $page=in_array($action,FinalSettlement::AGREEMENT_ACTIONS,true)?'approvals':'reconciliation';
+        return RentalUI::modal(self::TITLES[$action],$body,'',$page);
     }
 
     private static function financeFields(int $id,array $data,bool $approval=false): string

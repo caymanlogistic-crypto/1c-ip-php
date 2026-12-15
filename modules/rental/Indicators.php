@@ -71,7 +71,7 @@ final class Indicators {
         ], true);
         $contractWhere = [
         ];
-        if ($allow('approvals'))$contractWhere[] = "status IN ('legal','accounting','returned','approved','sent')";
+        if ($allow('approvals'))$contractWhere[] = "(status IN ('legal','accounting','returned','approved','sent') OR (status='reconciling' AND finish_date IS NOT NULL))";
         if ($allow('contracts-active'))$contractWhere[] = "status IN ('active','reconciling')";
         if ($allow('contracts-completed'))$contractWhere[] = "status IN ('ended','closed')";
         if ($allow('reconciliation'))$contractWhere[] = "status IN ('reconciling','ended')";
@@ -153,10 +153,11 @@ final class Indicators {
                     $add('contract', $id, 'director', 'blue', 'contracts-active', 'Ожидается подписанный экземпляр', $id);
                 }
             }
-            if (in_array($status, [
-                'reconciling',
-                'ended'
-            ], true) && $c['finish_date']) {
+            $agreement=FinalSettlement::agreementProgress(DB::pdo(),$c,$today);
+            if ($agreement && $agreement['owner']) {
+                $add('contract',$id,$agreement['owner'],'yellow','approvals','Соглашение о расторжении · '.$agreement['stage'],$id);
+            }
+            if (!FinalSettlement::scheduled($c,$today) && in_array($status,['reconciling','ended'],true) && $c['finish_date']) {
                 $noReturn=(bool)ReturnAct::alternative(DB::pdo(),$c);
                 $text='Финальная сверка: нужны актуальные финансовая и юридическая проверки'
                     .($noReturn?'':' и акт возврата');

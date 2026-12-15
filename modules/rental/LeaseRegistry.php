@@ -105,7 +105,11 @@ final class LeaseRegistry
             ?'Взаиморасчёты и юридическая проверка подтверждены. Физический возврат не применяется.'
             :'Взаиморасчёты, юридическая проверка и акт возврата подтверждены.';
         elseif ($comment==='' && $completed) $comment='Аренда завершена. Подтверждения финальной сверки пока не представлены.';
-        if ($contract['status']==='reconciling') {
+        if (FinalSettlement::scheduled($contract)) {
+            $agreement=FinalSettlement::agreementProgress(DB::pdo(),$contract);
+            $responsible=$agreement['owner']?[$agreement['owner']]:[];
+            $comment=$agreement['stage'].' · прекращение '.RegistryState::date($contract['finish_date']);
+        } elseif ($contract['status']==='reconciling') {
             $responsible=[];
             foreach (['finance'=>'accountant','legal'=>'lawyer','act'=>'manager'] as $key=>$owner) if (empty($reviews[$key])) $responsible[]=$owner;
         } else {
@@ -222,7 +226,7 @@ final class LeaseRegistry
     {
         return match($flag) {
             'ending'=>$item['view']['ending'],
-            'review'=>$item['contract']['status']==='reconciling',
+            'review'=>$item['contract']['status']==='reconciling' && !FinalSettlement::scheduled($item['contract']),
             'ended'=>$item['contract']['status']==='ended',
             'closed'=>$item['view']['closed'],
             default=>true,

@@ -151,6 +151,7 @@ final class Documents {
         $guarantee=$kind===DebtFollowUp::FILE;
         $expiry=$kind===ExpiryNotice::FILE;
         $closingAgreement=$kind===FinalSettlement::AGREEMENT_FILE;
+        $agreementDraft=$kind===FinalSettlement::DRAFT_FILE;
         $oneReturn=$kind===ReturnAct::ONE_FILE;
         $invoiceId=$guarantee?(int)($_POST['invoice_id']??0):0;
         $serviceKey=$serviceDoc?DirectoryDetails::text($_POST,'service_id',32):'';
@@ -164,7 +165,7 @@ final class Documents {
         else throw new RuntimeException('Неизвестный контекст документа.', 403);
         if (($type==='party')!==($kind===PartyLegalReview::FILE) ||
             (isset(ContractRevision::KINDS[$kind]) && $type!=='contract') ||
-            (($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $oneReturn) && $type!=='contract') || ($photo && $type!=='object'))
+            (($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn) && $type!=='contract') || ($photo && $type!=='object'))
             throw new RuntimeException('Вид файла не соответствует карточке.',422);
         if (!in_array($kind, [
             'signed-contract',
@@ -179,6 +180,7 @@ final class Documents {
             DebtFollowUp::FILE,
             ExpiryNotice::FILE,
             FinalSettlement::AGREEMENT_FILE,
+            FinalSettlement::DRAFT_FILE,
             ReturnAct::ONE_FILE,
             ...array_keys(ContractRevision::KINDS),
         ], true))throw new RuntimeException('Неизвестный вид документа.');
@@ -192,6 +194,7 @@ final class Documents {
             ]);
         }
         if ($kind === ReturnAct::KIND) \App\PagePolicy::requireCommand('contract.return-act');
+        if ($agreementDraft) \App\PagePolicy::requireCommand(FinalSettlement::SUBMIT_AGREEMENT);
         if ($closingAgreement || $oneReturn) \App\PagePolicy::requireCommand($closingAgreement?FinalSettlement::AGREEMENT:ReturnAct::RECORD_ONE);
         $state['stage']='upload_payload';
         $f = $_FILES['file'] ?? null;
@@ -232,9 +235,9 @@ final class Documents {
         . '.'
         . $ext;
         try {
-            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $oneReturn, &$state) {
+            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $agreementDraft, $oneReturn, &$state) {
                 $state['stage']='row_lock';
-                if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $oneReturn) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
+                if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
                 FileOrder::lock($p);
                 $table=match($type){'contract'=>'contracts','party'=>'parties','object'=>'rental_objects',default=>'rental_documents'};
                 $r = Service::get($p,$table,$id);
@@ -256,6 +259,7 @@ final class Documents {
                 if ($kind === 'lawyer-file' && !($r['status'] === 'legal' || ($r['status'] === 'returned' && $r['return_to'] === 'lawyer')))throw new RuntimeException('Работа с файлом не назначена юристу.');
                 if ($kind === ReturnAct::KIND && $r['status'] !== 'reconciling')throw new RuntimeException('Договор не на сверке.', 409);
                 if ($closingAgreement) FinalSettlement::stage($r);
+                if ($agreementDraft) FinalSettlement::draftUpload($p,$r);
                 if ($oneReturn && $r['status']!=='reconciling') throw new RuntimeException('Договор не на сверке.',409);
                 if (($oneReturn || $kind===ReturnAct::KIND) && ReturnAct::alternative($p,$r)) {
                     throw new RuntimeException('Физический возврат не применяется.',409);
@@ -267,6 +271,13 @@ final class Documents {
                 if ($kind==='lawyer-file' && $type==='document') {
                     $previous=Evidence::findLatest($p,$type,$id,$kind,$version);
                     if ($previous && $previous['filename']===$filename && hash_equals($previous['sha256'],$sha)) {
+                        Evidence::integrity($previous);
+                        return;
+                    }
+                }
+                if ($agreementDraft) {
+                    $previous=FinalSettlement::draftFile($p,$r);
+                    if ($previous && hash_equals($previous['sha256'],$sha)) {
                         Evidence::integrity($previous);
                         return;
                     }

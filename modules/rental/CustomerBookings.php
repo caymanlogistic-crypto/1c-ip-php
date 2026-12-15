@@ -112,12 +112,12 @@ final class CustomerBookings
         return array_column($q->fetchAll(),null,'object_id');
     }
 
-    public static function checkActivation(PDO $db,array $contract): void
+    public static function checkActivation(PDO $db,array $contract,bool $futureLease=false): void
     {
         ExpiryContinuation::beforeActivation($db,$contract);
         $predecessor=ExpiryContinuation::origin($contract)['contract_id'] ?? null;
         foreach(self::periods($db,(int)$contract['id']) as $term)
-            Service::available($db,[(int)$term['object_id']],$term['start_date'],$term['end_date'],(int)$contract['id'],null,false,null,true,$predecessor);
+            Service::available($db,[(int)$term['object_id']],$term['start_date'],$term['end_date'],(int)$contract['id'],null,false,null,true,$predecessor,$futureLease);
     }
 
     public static function cancelOthers(PDO $db,int $contractId,?array $prior=null,?array $document=null): void

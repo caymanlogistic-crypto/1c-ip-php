@@ -15,7 +15,12 @@ final class FinalSettlement
     public const OFFSET='recorded-offset';
     public const AGREEMENT='closing.agreement';
     public const AGREEMENT_FILE='closing-agreement';
-    public const ACTIONS=[self::TERMS,self::FINANCE,self::AGREEMENT];
+    public const DRAFT_FILE='closing-agreement-draft';
+    public const SUBMIT_AGREEMENT='closing.submit-agreement';
+    public const REVIEW_AGREEMENT='closing.review-agreement';
+    public const RETURN_AGREEMENT='closing.return-agreement';
+    public const AGREEMENT_ACTIONS=[self::SUBMIT_AGREEMENT,self::REVIEW_AGREEMENT,self::RETURN_AGREEMENT];
+    public const ACTIONS=[self::TERMS,self::FINANCE,self::AGREEMENT,...self::AGREEMENT_ACTIONS];
     public const VARIABLES=['open'=>'Открытый расчёт','counted'=>'Сумма подтверждена','exempt'=>'Не применяется по подтверждённому основанию'];
     public const AGREEMENT_STATES=['signed'=>'Отдельное соглашение подписано','not_required'=>'Отдельное соглашение не требуется','unresolved'=>'Применимость требует решения'];
     private const NS='rental_closing_basis';
@@ -35,6 +40,77 @@ final class FinalSettlement
     public static function stage(array $contract): void
     {
         if (!FinalReview::ready($contract)) throw new RuntimeException('Договор не на финальной сверке.',409);
+    }
+
+    public static function scheduled(array $contract,?string $today=null): bool
+    {
+        return $contract['status']==='reconciling' && !empty($contract['finish_date'])
+            && $contract['finish_date']>($today ?? date('Y-m-d'));
+    }
+
+    public static function agreementProgress(PDO $db,array $contract,?string $today=null): ?array
+    {
+        if ($contract['status']!=='reconciling' || empty($contract['finish_date'])) return null;
+        $data=self::read($db,(int)$contract['id']);
+        $agreement=$data['agreement']['state'] ?? 'unresolved';
+        $review=$data['agreement_review'] ?? [];
+        if (!self::scheduled($contract,$today)
+            && ($agreement!=='unresolved' || !empty($contract['legal_review']) || !$data)) return null;
+        [$state,$stage,$owner]=match ($agreement) {
+            'signed'=>['resolved','Соглашение подписано',null],
+            'not_required'=>['resolved','Соглашение не требуется',null],
+            default=>match ($review['state'] ?? '') {
+                'legal'=>['legal','Проект на проверке','lawyer'],
+                'signing'=>['signing','Ожидает подписания','lawyer'],
+                'returned'=>['returned','Проект возвращён на доработку','manager'],
+                default=>['draft','Подготовить соглашение','manager'],
+            },
+        };
+        return compact('state','stage','owner','review');
+    }
+
+    public static function draftFile(PDO $db,array $contract): ?array
+    {
+        return Evidence::findLatest($db,'contract',(int)$contract['id'],self::DRAFT_FILE);
+    }
+
+    public static function draftUpload(PDO $db,array $contract): void
+    {
+        if (!in_array(self::agreementProgress($db,$contract)['state'] ?? '',['draft','returned'],true)) {
+            throw new RuntimeException('Проект можно заменить на этапе подготовки или доработки.',409);
+        }
+    }
+
+    private static function reviewAgreement(PDO $db,array $actor,string $action,array $contract,array $input): array
+    {
+        $manager=$action===self::SUBMIT_AGREEMENT;
+        Service::roles([$manager?'manager':'lawyer']);
+        $progress=self::agreementProgress($db,$contract);
+        if (!in_array($progress['state'] ?? '',$manager?['draft','returned']:['legal'],true)) {
+            throw new RuntimeException('Этап соглашения изменился. Откройте карточку заново.',409);
+        }
+        $file=self::draftFile($db,$contract);
+        if (!$file || $file['id']!==($input['file_id'] ?? null)
+            || (!$manager && !hash_equals((string)$progress['review']['sha256'],$file['sha256']))) {
+            throw new RuntimeException('Откройте актуальный проект соглашения.',409);
+        }
+        Evidence::integrity($file);
+        $comment=DirectoryDetails::text($input,'comment',1500);
+        if ($action===self::RETURN_AGREEMENT && $comment==='') {
+            throw new RuntimeException('Укажите, что нужно исправить.',422);
+        }
+        $id=(int)$contract['id'];
+        $before=self::read($db,$id);
+        $value=['state'=>match($action) {
+            self::SUBMIT_AGREEMENT=>'legal',self::REVIEW_AGREEMENT=>'signing',default=>'returned',
+        },'file_id'=>$file['id'],'sha256'=>$file['sha256'],'comment'=>$comment];
+        self::saveBasis($db,$actor,$action,$id,'agreement_review',$before,$value);
+        $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
+        return ['id'=>$id,'message'=>match($action) {
+            self::SUBMIT_AGREEMENT=>'Проект соглашения передан юристу.',
+            self::REVIEW_AGREEMENT=>'Проект соглашения согласован. Ожидается подписанный файл.',
+            default=>'Проект соглашения возвращён менеджеру.',
+        }];
     }
 
     public static function timeline(array $input): array
@@ -103,7 +179,12 @@ final class FinalSettlement
 
     public static function scoped(PDO $db,int $id): bool
     {
-        return (bool)self::read($db,$id);
+        return self::hasClosingBasis(self::read($db,$id));
+    }
+
+    private static function hasClosingBasis(array $data): bool
+    {
+        return isset($data['timeline']) || isset($data['finance']) || isset($data['agreement']);
     }
 
     public static function assertReview(PDO $db,array $contract,string $kind,?array $finance=null): void
@@ -111,7 +192,7 @@ final class FinalSettlement
         $id=(int)$contract['id'];
         $data=self::read($db,$id);
         // A legacy in-flight review keeps its original rules until its closing basis is recorded.
-        if (!$data && $finance===null) return;
+        if (($kind==='finance'?!self::hasClosingBasis($data):!$data) && $finance===null) return;
         if ($kind==='legal') {
             $decision=$data['agreement'] ?? [];
             $mode=$decision['state'] ?? 'unresolved';
@@ -163,6 +244,13 @@ final class FinalSettlement
 
     public static function execute(PDO $db,array $actor,string $action,array $input): array
     {
+        if (in_array($action,self::AGREEMENT_ACTIONS,true)) {
+            $id=(int)($input['id'] ?? 0);
+            Access::contract($id,2);
+            $contract=Service::get($db,'contracts',$id);
+            Service::version($contract,$input);
+            return self::reviewAgreement($db,$actor,$action,$contract,$input);
+        }
         $kind=match($action){self::TERMS=>'timeline',self::FINANCE=>'finance',default=>'agreement'};
         Service::roles([match($kind){'timeline'=>'manager','finance'=>'accountant',default=>'lawyer'}]);
         $id=(int)($input['id'] ?? 0);
@@ -187,6 +275,11 @@ final class FinalSettlement
         $keys=match($kind){'timeline'=>['finance','legal'],'finance'=>['finance'],default=>['legal']};
         foreach ($keys as $key) FinalReview::clear($db,$id,$key);
         self::saveBasis($db,$actor,$action,$id,$kind,$before,$value);
+        if ($kind==='timeline' && in_array($before['agreement_review']['state'] ?? '',['legal','signing'],true)) {
+            $saved=self::read($db,$id);
+            $review=array_replace($saved['agreement_review'],['state'=>'returned','comment'=>'Сроки или основание завершения изменились. Сверьте проект и передайте его снова.']);
+            self::saveBasis($db,$actor,$action,$id,'agreement_review',$saved,$review);
+        }
         $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
         return ['id'=>$id,'message'=>'Основание финальной сверки сохранено.'];
     }
