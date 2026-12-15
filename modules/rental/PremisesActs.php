@@ -176,6 +176,10 @@ final class PremisesActs
             if ($from>$until || $keys==='') throw new RuntimeException('Укажите период допуска и переданные ключи.',422);
             $details=['period_from'=>$from,'period_until'=>$until,'keys'=>$keys];
         }
+        if (Occupancy::physical(Occupancy::relations($db,$id)[$objectId] ?? null)) {
+            Service::get($db,'rental_objects',$objectId);
+            Occupancy::assertPreviousReturn($db,$contract,$objectId,$details['period_from'] ?? $date);
+        }
         $items=$kind==='transfer' && !self::parking($object)?PremisesInventory::items($db,$objectId):[];
         if (!hash_equals(self::inventoryDigest($items),(string)($input['inventory_hash']??''))) {
             throw new RuntimeException('Опись изменилась. Сверьте её и откройте форму заново.',409);

@@ -12,6 +12,7 @@ final class RegistryState
     public static function stage(array $contract): string
     {
         if (ManagerPacketReview::pending($contract)) return ManagerPacketReview::STAGE;
+        if (FinalSettlement::scheduled($contract)) return 'Подготовка расторжения';
         $raw=json_decode($contract['source_json'],true) ?: [];
         if (!self::managed($contract) && empty($contract['finish_date'])) return $raw['sourceStatus'] ?? '—';
         return match($contract['status']) {

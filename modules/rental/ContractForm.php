@@ -134,7 +134,7 @@ final class ContractForm {
         . '. Суммы включают НДС.</span>'
         . ContractObjectEditor::render($selected,
             Availability::options(Availability::items($availabilityStart, $availabilityEnd, $c?(int)$c['id']:null, $booking?(int)$booking['id']:null, true,
-                $continuation['contract_id'] ?? null,true), empty($draft['draft_object_id'])?null:(int)$draft['draft_object_id']),
+                $continuation['contract_id'] ?? null,true,futureLease:true), empty($draft['draft_object_id'])?null:(int)$draft['draft_object_id']),
             $sum, null, true, 'Выбрано')
         . '</section>'
         . ($parts!=='' && $design!==''?'<div'.$section('parts').'>'.$parts.'</div>':$parts)
