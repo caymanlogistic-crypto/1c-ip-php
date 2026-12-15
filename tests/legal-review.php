@@ -593,13 +593,16 @@ try {
     $end=$personalContract['end_date'];
     $noticeInputs=['id'=>$personalId,'version'=>$personalContract['version'],'notice_end'=>$end];
     command(ExpiryNotice::PREPARE,$noticeInputs+['price_mode'=>'same','channel'=>'personal','recipient'=>'Учебный получатель',
+        'recipient_name_manual'=>'Проверяемому Адресату Отчеству',
         'notice_number'=>'УВ-71','signer'=>'Учебный подписант','new_end'=>'2028-11-30','notice_date'=>'2026-12-01','response_due'=>'2027-10-30']);
     command(ExpiryNotice::SUBMIT,$noticeInputs+['notice_version'=>1]);
     actor('lawyer');
     command(ExpiryNotice::LEGAL,$noticeInputs+['notice_version'=>2]);
     actor('accountant');
     $result=command(ExpiryNotice::FINANCE,$noticeInputs+['notice_version'=>3]);
-    check(!isset($result['expiry_edo_intent']),'Personal notice approval does not prepare an EDO draft');
+    check(!isset($result['expiry_edo_intent'])
+        && ExpiryNotice::read($db,$personalId,$end)['offer']['recipient_name']==='Проверяемому Адресату Отчеству',
+        'Personal notice approval keeps its printed addressee and does not prepare an EDO draft');
     actor('lawyer');
     denied(fn()=>command(ExpiryNotice::SENT,$noticeInputs+['notice_version'=>4]),'Действие недоступно',403);
     actor('manager');

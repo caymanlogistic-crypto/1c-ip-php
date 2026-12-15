@@ -11,7 +11,7 @@ final class WordPack
 {
     public const DRAFT_ROUTE='/rental/draft-word-zip';
     private const LAYOUT_VERSION=3;
-    private const OFFICE_MULTI_MONTH_SECURITY_WORDING=1;
+    private const OFFICE_MULTI_MONTH_SECURITY_WORDING=2;
 
     public static function plan(PDO $db,string $entity,int $id,int $version,array $selection=[],bool $forForm=false,bool $automatic=false): array
     {

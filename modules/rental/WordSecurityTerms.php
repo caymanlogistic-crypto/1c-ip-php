@@ -67,7 +67,7 @@ final class WordSecurityTerms
         $replacement=match($sourceClause) {
             self::OFFICE => match (true) {
                 $multiple===0 => '5.1. '.$zero,
-                $multiple>1 => self::officeMultipleClause($multiple,$security['amount'],$vat),
+                $multiple>1 => self::officeMultipleClause($multiple,$vat),
                 default => '5.1. Арендатор вносит Арендодателю обеспечительный платёж в размере '.$amount
                     .' в течение 2 (двух) рабочих дней с момента подписания настоящего Договора.',
             },
@@ -79,7 +79,7 @@ final class WordSecurityTerms
         return ['values'=>$values,'phrases'=>$replacement===null?[]:[$sourceClause=>$replacement]];
     }
 
-    private static function officeMultipleClause(int $multiple,string $gross,?string $vat): string
+    private static function officeMultipleClause(int $multiple,?string $vat): string
     {
         $words=(new \NumberFormatter('ru_RU',\NumberFormatter::SPELLOUT))->format($multiple,\NumberFormatter::TYPE_INT64);
         $month=match (true) {
@@ -93,11 +93,10 @@ final class WordSecurityTerms
             '20','22' => ' (п. 3 ст. 164 НК)',
             default => '',
         };
-        $total='всего с НДС — '.Documents::amountText($gross).' руб.';
-        $tax=$vat===null ? $total : 'кроме того НДС по ставке '.$vat.'%'.$reference.', '.$total;
+        $tax=$vat===null ? '' : ' (кроме того НДС по ставке '.$vat.'%'.$reference.')';
         return '5.1. Арендатор выплачивает Арендодателю Обеспечительный платеж в размере постоянной арендной платы за '
-            .($words===false?(string)$multiple:$words).' '.$month.' аренды ('.$tax
-            .') в течение 2 (двух) рабочих дней с момента подписания настоящего договора (далее – Обеспечительный платеж).';
+            .($words===false?(string)$multiple:$words).' '.$month.' аренды'.$tax
+            .' в течение 2 (двух) рабочих дней с момента подписания настоящего договора (далее – Обеспечительный платеж).';
     }
 
     public static function draftWording(array $source): array

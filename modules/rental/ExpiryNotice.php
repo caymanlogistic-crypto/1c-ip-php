@@ -228,7 +228,8 @@ final class ExpiryNotice
             if ($notice && Importer::canonicalJson($notice['offer'])===Importer::canonicalJson($offer))
                 return ['id'=>$id,'message'=>'Этот проект уже сохранён.'];
             $notice=['contract_id'=>$id,'old_end'=>$end,'state'=>'draft','version'=>(int)($notice['version'] ?? 0)+1,
-                'offer_revision'=>(int)($notice['offer_revision'] ?? 0)+1,'offer'=>$offer];
+                'offer_revision'=>(int)($notice['offer_revision'] ?? 0)+1,'offer'=>$offer]
+                + (self::reviewStage($notice)==='returned' ? ['review'=>$notice['review']] : []);
             $message='Проект уведомления сохранён.';
         } elseif (in_array($action,self::REVIEW,true)) {
             if (!$notice || $notice['state']!=='draft' || $contract['status']!=='active' || $contract['end_date']!==$end
@@ -368,6 +369,11 @@ final class ExpiryNotice
         if ($mode!=='same') {
             $recipientName=ExpiryNoticeWord::indexedRecipientTitle($texts['recipient_title'])===ExpiryNoticeWord::DIRECTOR_TITLE
                 ? self::directorName($details) : '';
+        }
+        $manualRecipient=DirectoryDetails::text($input,'recipient_name_manual',180);
+        if ($manualRecipient!=='') {
+            $texts['recipient_name_manual']=$manualRecipient;
+            $recipientName=$manualRecipient;
         }
         $securityMultiple=InitialInvoice::legalSecurityMultiple($db,$contract);
         return $texts+[

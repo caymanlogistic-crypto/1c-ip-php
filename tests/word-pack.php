@@ -82,6 +82,58 @@ function assertExpiryNoticeForms(PDO $db,string $out): void
     }
 }
 
+function assertManualExpiryRecipient(PDO $db,string $out): void
+{
+    $id=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM contracts')->fetchColumn();
+    $party=(int)$db->query('SELECT COALESCE(MAX(id),0)+1 FROM parties')->fetchColumn();
+    $edo='00000000-0000-0000-0000-000000000075';
+    $db->prepare("INSERT INTO parties(id,name,edo,edo_id,source_json) VALUES(?,'Учебный адресат','Диадок',?,'{}')")
+        ->execute([$party,$edo]);
+    DirectoryDetails::store($db,'parties',$party,['signer'=>'Первоначальный Подписант', 'signer_position'=>'Генеральный директор']);
+    $end='2026-12-31';
+    $db->prepare("INSERT INTO contracts(id,number,party_id,document_date,start_date,end_date,amount,status,signed,source_json)
+        VALUES(?,?,?,'2026-01-01','2026-01-01',?,10000,'active',1,'{}')")->execute([$id,'QA-75-'.$id,$party,$end]);
+    $context=['id'=>$id,'version'=>1,'notice_end'=>$end];
+    $input=$context+['channel'=>'edo','recipient'=>$edo,'notice_number'=>'УВ-75','signer'=>'Учебный отправитель',
+        'notice_date'=>'2026-12-01','response_due'=>'2026-12-20','new_end'=>'2027-12-31','recipient_title'=>'Генеральному директору'];
+    actor('manager');
+    command(ExpiryNotice::PREPARE,$input+['price_mode'=>'same','notice_version'=>0]);
+    $notice=ExpiryNotice::read($db,$id,$end);
+    ok($notice['offer']['recipient_name']==='Первоначальный Подписант','An empty field keeps the existing directory fallback');
+    command(ExpiryNotice::SUBMIT,$context+['notice_version'=>1]);
+    actor('lawyer');
+    command(ExpiryNotice::BACK,$context+['notice_version'=>2,'review_reason'=>'Сверить шапку']);
+    actor('accountant');
+    reject(fn()=>command(ExpiryNotice::PREPARE,$input+['price_mode'=>'same','notice_version'=>3,'recipient_name_manual'=>'Проверяемому Адресату']),
+        'Действие недоступно');
+    actor('manager');
+    foreach (['same'=>'D26','amount'=>'D27'] as $mode=>$template) {
+        $before=ExpiryNotice::read($db,$id,$end);
+        $payload=$input+['price_mode'=>$mode,'new_amount'=>'10500.00','notice_version'=>$before['version'],
+            'recipient_name_manual'=>'Проверяемому Адресату Отчеству','command_key'=>bin2hex(random_bytes(16))];
+        $result=Service::command(ExpiryNotice::PREPARE,$payload);
+        $notice=ExpiryNotice::read($db,$id,$end);
+        ok(Service::command(ExpiryNotice::PREPARE,$payload)===$result && $notice['version']===$before['version']+1,
+            'Replaying a save does not create another notice revision');
+        ok(ExpiryNotice::reviewStage($notice)==='returned' && $notice['review']['reason']==='Сверить шапку'
+            && $notice['offer']['recipient']===$edo,'Editing preserves the manager task and the actual EDO recipient');
+        $path=$out.'/notice-manual-'.strtolower($template).'.docx';
+        $offer=ExpiryNotice::wordOffer($db,Service::get($db,'contracts',$id),$notice);
+        ExpiryNoticeWord::build($db,$offer,$path);
+        $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+        ok($offer['template']===$template && str_contains($text,'Проверяемому Адресату Отчеству')
+            && !str_contains($text,'Первоначальный Подписант') && !str_contains($text,$edo),
+            'The downloaded '.$template.' uses the manual heading and omits the transport identifier');
+    }
+    $version=$notice['version'];
+    command(ExpiryNotice::SUBMIT,$context+['notice_version'=>$version]);
+    actor('lawyer');
+    command(ExpiryNotice::LEGAL,$context+['notice_version'=>$version+1]);
+    $approved=ExpiryNotice::read($db,$id,$end);
+    ok($approved['offer']['recipient_name']==='Проверяемому Адресату Отчеству'
+        && $approved['offer']['recipient']===$edo,'Legal approval freezes the exact manual name for the final document');
+}
+
 function assertNailForms(PDO $db,array &$created,string $out): void
 {
     $id=fixture('Офис',partyType:'person',documentDate:'2026-11-18',asApartment:true);
@@ -351,18 +403,20 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     'Zero has no security invoice and neutralizes payment obligations in the contract');
             } else {
                 $expected=preg_replace('/[\p{Z}\s]+/u',' ',Documents::amountText($amount));
-                $printedAmount=$kind==='office' && $multiple===2
-                    ? 'всего с НДС — '.$expected.' руб.'
-                    : $expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')';
-                ok(count($security)===1 && $security[0]['amount']===$amount
-                    && str_contains($doc,$printedAmount),
-                    'Word and first calculation report the same exact gross amount');
+                ok(count($security)===1 && $security[0]['amount']===$amount,
+                    'The first calculation uses the exact gross security amount');
+                if ($kind!=='office' || $multiple!==2) {
+                    ok(str_contains($doc,$expected.' руб. с НДС (кратность к месячной арендной плате — '.$multiple.')'),
+                        'The other security clauses still print the calculated gross amount');
+                }
                 if ($kind==='office' && $multiple===2) {
-                    ok(str_contains($doc,'в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5%')
-                        && !str_contains($doc,'кратность к месячной арендной плате'),
+                    $clause='в размере постоянной арендной платы за два месяца аренды (кроме того НДС по ставке 5% (п. 8 ст. 164 НК))';
+                    ok(str_contains($doc,$clause)
+                        && !str_contains($doc,'кратность к месячной арендной плате')
+                        && !str_contains($doc,'всего с НДС — '.$expected.' руб.'),
                         'Office lease uses the original clause for security equal to two months of rent');
                     $legacyPack=$pack;
-                    unset($legacyPack['office_security_wording']);
+                    $legacyPack['office_security_wording']=1;
                     $archiveSourcesMatch=new ReflectionMethod(WordPack::class,'archiveSourcesMatch');
                     ok(!$archiveSourcesMatch->invoke(null,$db,$contract,$legacyPack)
                         && $archiveSourcesMatch->invoke(null,$db,$contract,$pack),
@@ -376,8 +430,9 @@ function assertWordSecurity(PDO $db,array &$created): void {
                     $fresh=$prepareArchive->invokeArgs(null,[$db,$contract,bin2hex(random_bytes(16)),&$created]);
                     ok($fresh['primary']!==$legacyPack['primary'] && $archiveSourcesMatch->invoke(null,$db,$contract,$fresh),
                         'Rebuilding the automatic ZIP stores a fresh office package');
-                    ok(str_contains(wordText($db,$fresh['files'][0]),'за два месяца аренды'),
-                        'The automatic ZIP contains the multi-month clause');
+                    $freshDoc=wordText($db,$fresh['files'][0]);
+                    ok(str_contains($freshDoc,$clause) && !str_contains($freshDoc,'всего с НДС — '.$expected.' руб.'),
+                        'The automatic ZIP contains the revised multi-month clause');
                     ok(Importer::canonicalJson(WordPack::evidence($db,$legacyPack['primary']))===Importer::canonicalJson($legacyPack),
                         'The old office package remains available in history');
                     $db->exec('ROLLBACK TO SAVEPOINT before_legacy_security_word');
@@ -833,6 +888,7 @@ try{
     if (!is_dir($out)) mkdir($out,0700,true);
     if (in_array('--expiry-notice-only',$argv,true)) {
         assertExpiryNoticeForms($db,$out);
+        assertManualExpiryRecipient($db,$out);
         echo "PASS: D26, indexed D27, and legacy D27 with unconfirmed data\n";
         return;
     }
@@ -851,6 +907,7 @@ try{
     assertParkingIndexationWord($db,$created);
     assertPersonParkingRenewal($db,$out,$created);
     assertExpiryNoticeForms($db,$out);
+    assertManualExpiryRecipient($db,$out);
     assertNailForms($db,$created,$out);
 
     ok(WordGenerationData::floorWords('-1')==='минус первом'&&WordGenerationData::floorWords('0')==='нулевом'

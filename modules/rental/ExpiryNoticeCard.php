@@ -98,6 +98,7 @@ final class ExpiryNoticeCard
             ['Прежняя ставка',Controller::money($offer['old_amount'])],['Предложенная ставка',Controller::money($offer['new_amount'])],
             ['Канал',$channel===ExpiryNotice::PERSONAL_CHANNEL?ExpiryNotice::PERSONAL_LABEL:ExpiryNotice::CHANNELS[$channel]],['Адресат',$offer['recipient']],
         ];
+        if (isset($offer['recipient_name_manual'])) $fields[]=['ФИО адресата в шапке',$offer['recipient_name_manual']];
         if (isset($offer['percent'])) $fields[]=['Согласованный процент',$offer['percent'].' %'];
         if (isset($notice['sent'])) $fields=[
             ...$fields,['Фактическая отправка',self::time($notice['sent']['when'])],
@@ -204,7 +205,8 @@ final class ExpiryNoticeCard
             .Controller::input('recipient','Адресат или идентификатор получателя',$v['recipient'] ?? '','text',true)
             .Controller::input('signer','Подписант для проекта',$v['signer'] ?? '','text',true);
         foreach ([
-            'recipient_title'=>'Должность адресата','renewal_basis'=>'Подтверждённое основание для предложения о новом сроке',
+            'recipient_title'=>'Должность адресата','recipient_name_manual'=>'ФИО адресата для шапки (кому?)',
+            'renewal_basis'=>'Подтверждённое основание для предложения о новом сроке',
             'notice_basis'=>'Условие договора об уведомлении','payment_terms'=>'Согласованный порядок оплаты',
             'security_terms'=>'Условие об обеспечении','utilities_terms'=>'Условие о коммунальных услугах','index_terms'=>'Оговорка об индексации',
         ] as $name=>$label) $body.=Controller::input($name,$label,$v[$name] ?? '','text',false);
