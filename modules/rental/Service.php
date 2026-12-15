@@ -109,6 +109,8 @@ final class Service {
             return in_array($action,[RentalServices::CONFIRM,RentalServices::BOOK],true)?'finance.write':'rental.write';
         }
         return match ($action) {
+            FinalSettlement::SUBMIT_AGREEMENT => 'rental.write',
+            FinalSettlement::REVIEW_AGREEMENT, FinalSettlement::RETURN_AGREEMENT => 'rental.approve.legal',
             'contract.legal', 'contract.forward', 'template.edit', OwnerWordTemplates::REPLACE, 'document.legal', 'reconcile.legal' => 'rental.approve.legal', 'contract.packet', 'contract.send', 'contract.close', 'document.packet', 'document.apply', 'payment.allocate', 'payment.create', 'invoice.issue', InvoiceBatch::SAVE, InvoiceCycle::SAVE, 'organization.save', 'organization.bank.save', 'reconcile.finance' => 'finance.write', 'template.approve', 'party.unblock' => 'rental.approve.executive', default => match ($actor['role']) {
                 'lawyer' => 'rental.approve.legal', 'accountant' => 'finance.write', 'director' => 'rental.approve.executive', default => 'rental.write'
             }
@@ -207,23 +209,19 @@ final class Service {
         return $result;
     }
 
-    public static function available(PDO $p, array $ids, string $start, string $end, ?int $except = null, ?int $partyId = null, bool $consume = false, ?int $bookingId = null, bool $sharedCustomerBookings = false, ?int $predecessor=null): void {
+    public static function available(PDO $p, array $ids, string $start, string $end, ?int $except = null, ?int $partyId = null, bool $consume = false, ?int $bookingId = null, bool $sharedCustomerBookings = false, ?int $predecessor=null, bool $futureLease=false): void {
+        $planning=$futureLease && $start>date('Y-m-d');
         sort($ids, SORT_NUMERIC);
         foreach ($ids as $id) {
             $o = self::get($p, 'rental_objects', (int)$id);
             if (!$o['active'])throw new RuntimeException('Объект неактивен.');
             $parent = $o['cadastre_id']?self::get($p, 'cadastre', (int)$o['cadastre_id']):null;
             if (!$parent || !DirectoryScope::signals($o, $parent))throw new RuntimeException('Объект недоступен для аренды.');
-            $q = $p->prepare("SELECT c.id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id WHERE ".\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease()
-                ." AND co.object_id=? AND c.id<>? AND c.id<>? AND c.status='reconciling' AND NOT "
-                .Occupancy::signedSuccessor('COALESCE(c.finish_date,c.end_date)','?').' LIMIT 1 FOR UPDATE');
-            $q->execute([
-                $start,
-                $id,
-                $except ?? 0,
-                $predecessor ?? 0,
-                $start
-            ]);
+            $q = $p->prepare("SELECT c.id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id"
+                .Occupancy::REQUESTED_PERIOD.' WHERE '.\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease()
+                .' AND co.object_id=? AND c.id<>? AND c.id<>? AND '
+                .Occupancy::pendingReconciliation('requested_period.starts_on',$planning).' LIMIT 1 FOR UPDATE');
+            $q->execute([$start,$end,$start,$id,$except ?? 0,$predecessor ?? 0]);
             if ($q->fetchColumn())throw new RuntimeException('Финальная сверка: возврат помещения ещё не завершён.');
             $q = $p->prepare("SELECT h.contract_id FROM rental_object_holds h JOIN contracts c ON c.id=h.contract_id WHERE ".\App\ContractOccupancy::physicalPredicate('h')." AND h.object_id=? AND h.contract_id<>? AND h.return_confirmed=0 AND c.status<>'closed' LIMIT 1 FOR UPDATE");
             $q->execute([
@@ -467,7 +465,7 @@ final class Service {
                 if ($booking && isset($exceptions[(int)$booking['object_id']])) {
                     throw new RuntimeException('Расчётная строка не использует физическую бронь.',409);
                 }
-                self::available($p, $physicalIds, $start, $end, $old?$id:null, $party, false, null, true,$continuation['contract_id'] ?? null);
+                self::available($p, $physicalIds, $start, $end, $old?$id:null, $party, false, null, true,$continuation['contract_id'] ?? null,futureLease:true);
                 if ($old)$p->prepare('UPDATE contracts SET number=?,party_id=?,start_date=?,end_date=?,amount=?,version=version+1 WHERE id=?')->execute([
                     $number,
                     $party,
@@ -597,7 +595,7 @@ final class Service {
                 ]);
                 ExpiryContinuation::beforeActivation($p,$c);
                 self::available($p, $q->fetchAll(PDO::FETCH_COLUMN), $c['start_date'], $c['end_date'], $id, null, false, null, true,
-                    ExpiryContinuation::origin($c)['contract_id'] ?? null);
+                    ExpiryContinuation::origin($c)['contract_id'] ?? null,futureLease:true);
                 $next = 'legal';
                 break;
                 case 'contract.legal':self::roles([
@@ -688,7 +686,7 @@ final class Service {
                 if (!$legal || $legal['baseline_hash'] !== Evidence::approvalSignature($p, $id, $legal['file_id']))throw new RuntimeException('Юрист должен подтвердить актуальный файл и условия.');
                 if ($c['end_date'] && $c['end_date']<date('Y-m-d'))
                     throw new RuntimeException('Срок аренды уже истёк. Проверьте даты договора перед подтверждением пакета.',409);
-                CustomerBookings::checkActivation($p,$c);
+                CustomerBookings::checkActivation($p,$c,futureLease:true);
                 $next = 'active';
                 break;
                 case 'contract.sign':self::roles([

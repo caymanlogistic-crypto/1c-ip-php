@@ -14,10 +14,23 @@ final class ApprovalRegistry
         $query=isset($_GET['reset'])?'':trim((string)($_GET['q'] ?? ''));
         $filter=isset($_GET['reset'])?'all':(string)($_GET['filter'] ?? 'all');
         $flag=(string)($_GET['flag'] ?? 'all');
-        if (!in_array($flag,['all','mine','returned','cancelled'],true)) $flag='all';
+        if (!in_array($flag,['all','mine','returned','cancelled','termination'],true)) $flag='all';
         $tasks=Indicators::tasks(null,null,['approvals']);$entries=[];$stages=[];
         foreach (Controller::query("SELECT c.*,COALESCE(p.name,'—') party_name,p.inn party_inn FROM contracts c LEFT JOIN parties p ON p.id=c.party_id WHERE c.status IN ('legal','accounting','returned','approved','sent','cancelled') AND ".ContractDraft::visibleSql()." ORDER BY c.id") as $contract) {
             $entries[]=self::entry('contract',$contract,$contract,$role,$tasks);
+        }
+        foreach (Controller::query("SELECT c.*,p.name party_name,p.inn party_inn FROM contracts c JOIN parties p ON p.id=c.party_id
+            WHERE c.status='reconciling' AND c.finish_date IS NOT NULL ORDER BY c.finish_date,c.id") as $contract) {
+            if (!isset(Access::readableContractIds([(int)$contract['id']])[(int)$contract['id']])) continue;
+            $progress=FinalSettlement::agreementProgress(\App\DB::pdo(),$contract);
+            if (!$progress) continue;
+            $entry=self::entry('contract',$contract,$contract,$role,$tasks);
+            $mine=$progress['owner']===$role;
+            $entry['kind']='termination';
+            $entry['filter']='termination:'.$progress['state'];
+            $entry['view']=['stage'=>$progress['stage'],'comment'=>$progress['review']['comment'] ?? '',
+                'responsible'=>$progress['owner'],'actionNeeded'=>$mine,'cancelled'=>false,'severity'=>$mine?'yellow':''];
+            $entries[]=$entry;
         }
         $corrections=AddendumCorrection::all(\App\DB::pdo());
         foreach (Controller::query("SELECT d.* FROM rental_documents d WHERE d.status<>'draft' AND ".WorkspaceReset::visibleSql('d')." ORDER BY d.id") as $document) {
@@ -48,7 +61,7 @@ final class ApprovalRegistry
                 ]];
             }
         }
-        foreach ($entries as $entry) $stages[$entry['filter']]=$entry['view']['stage'];
+        foreach ($entries as $entry) $stages[$entry['filter']]=($entry['kind']==='termination'?'Расторжение · ':'').$entry['view']['stage'];
         $searched=[];
         foreach ($entries as $entry) {
             if ($filter!=='all' && $filter!==$entry['filter']) continue;
@@ -64,18 +77,22 @@ final class ApprovalRegistry
                 continue;
             }
             $contract=$entry['contract'];
-            if (!WorkRegistry::matches($query,[$entry['kind']==='document'?'ДС':'Договор',$record['number'],$record['document_date'],RegistryState::date($record['document_date']),
+            $searchType=match($entry['kind']){'document'=>'ДС','termination'=>'Соглашение о расторжении',default=>'Договор'};
+            if (!WorkRegistry::matches($query,[$searchType,$record['number'],$record['document_date'],RegistryState::date($record['document_date']),
                 $contract['number'],$contract['party_name'],$contract['party_inn'],$record['start_date'],$record['end_date'],RegistryState::date($record['start_date']),RegistryState::date($record['end_date']),
+                $entry['kind']==='termination'?RegistryState::date($contract['finish_date']):null,
                 $entry['objects'],$view['stage'],$view['comment'],$record['amount'],$view['responsible']?\App\People::workflowName($view['responsible']):''])) continue;
             $searched[]=$entry;
         }
         $tabs=['all'=>['Все',count($searched)],'mine'=>['Моё действие',count(array_filter($searched,fn($entry)=>$entry['view']['actionNeeded']))],
+            'termination'=>['Расторжения',count(array_filter($searched,fn($entry)=>$entry['kind']==='termination'))],
             'returned'=>['Возвращённые',count(array_filter($searched,self::isReturned(...)))],
             'cancelled'=>['Аннулированные',count(array_filter($searched,fn($entry)=>$entry['view']['cancelled']))]];
         $rows=[];
         foreach ($searched as $entry) {
             $record=$entry['record'];$view=$entry['view'];$kind=$entry['kind'];
-            if ($flag==='mine' && !$view['actionNeeded'] || $flag==='returned' && !self::isReturned($entry) || $flag==='cancelled' && !$view['cancelled']) continue;
+            if ($flag==='mine' && !$view['actionNeeded'] || $flag==='returned' && !self::isReturned($entry)
+                || $flag==='cancelled' && !$view['cancelled'] || $flag==='termination' && $kind!=='termination') continue;
             if ($kind==='party') {
                 $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['severity']).'" data-rental-url="/rental/party?id='.(int)$record['id'].'" tabindex="0"',
                     'Карточка клиента',View::e($record['name']).($record['inn']?'<div class="doc-meta">ИНН '.View::e($record['inn']).'</div>':''),
@@ -92,6 +109,15 @@ final class ApprovalRegistry
                 continue;
             }
             $contract=$entry['contract'];
+            if ($kind==='termination') {
+                $url='/rental/contract?id='.(int)$contract['id'].'&tab=termination';
+                $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['severity']).'" data-rental-url="'.View::e($url).'" tabindex="0"',
+                    '<strong>Соглашение о расторжении</strong><div class="doc-meta">К договору №'.View::e($contract['number']).'</div>',
+                    View::e($contract['party_name']),RegistryState::date($contract['start_date']),RegistryState::date($contract['finish_date']),View::e($entry['objects']),
+                    View::e($view['stage']),View::e($view['comment'] ?: '—'),'—',
+                    View::e($view['responsible']?\App\People::workflowName($view['responsible']):'—')];
+                continue;
+            }
             $title=$kind==='document'?($record['number']?'ДС №'.$record['number']:'ДС'):$record['number'];
             if ($kind==='document' && $record['kind']==='termination' && $entry['filter']===PersonalDocumentHandoff::FILTER) {
                 $title='Соглашение о расторжении'.($record['number']?' №'.$record['number']:'');
@@ -118,7 +144,7 @@ final class ApprovalRegistry
 
     private static function isReturned(array $entry): bool
     {
-        return ($entry['record']['status']==='returned' && !ManagerPacketReview::pending($entry['record']))
+        return $entry['filter']==='termination:returned' || ($entry['record']['status']==='returned' && !ManagerPacketReview::pending($entry['record']))
             || !empty($entry['view']['dateCorrectionPending']);
     }
 

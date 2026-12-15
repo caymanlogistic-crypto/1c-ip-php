@@ -150,6 +150,7 @@ final class PagePolicy {
             || $action===\Modules\Rental\ExpiryNoticeDelivery::RETRY) return 'rental.approvals';
         if (in_array($action, \Modules\Rental\ExpiryNotice::ACTIONS, true))return 'rental.contracts-active';
         if (in_array($action, [\Modules\Rental\PremisesActs::COUNT,\Modules\Rental\PremisesActs::CONFIRM], true))return 'rental.contracts-active';
+        if (in_array($action,\Modules\Rental\FinalSettlement::AGREEMENT_ACTIONS,true)) return 'rental.approvals';
         if ((str_starts_with($action, 'closing.') || str_starts_with($action, 'reconcile.')) || in_array($action, [
             'contract.reconcile',
             'contract.close',

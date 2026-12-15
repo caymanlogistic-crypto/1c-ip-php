@@ -4,7 +4,7 @@ namespace Modules\Rental;
 use App\Http;
 final class Availability {
 
-    public static function items(string $start, string $end, ?int $except = null, ?int $booking = null, bool $sharedCustomerBookings = false, ?int $predecessor=null, bool $occupiedBilling=false): array {
+    public static function items(string $start, string $end, ?int $except = null, ?int $booking = null, bool $sharedCustomerBookings = false, ?int $predecessor=null, bool $occupiedBilling=false, bool $futureLease=false): array {
         Service::date($start);
         Service::date($end);
         if ($start>$end)throw new \RuntimeException('Проверьте даты аренды.', 422);
@@ -12,9 +12,10 @@ final class Availability {
         $busy=[];$held=[];$reserved=[];$expired=[];
         $contracts='SELECT DISTINCT co.object_id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id'
             .Occupancy::REQUESTED_PERIOD.' WHERE '.\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease();
-        foreach (Controller::query($contracts." AND c.id<>? AND (c.status='reconciling' AND c.id<>? AND NOT "
-            .Occupancy::signedSuccessor('COALESCE(c.finish_date,c.end_date)','requested_period.starts_on')
-            ." OR c.status='active' AND ".Occupancy::overlapsRequestedPeriod().')',
+        $planning=$futureLease && $start>date('Y-m-d');
+        foreach (Controller::query($contracts." AND c.id<>? AND ((c.id<>? AND "
+            .Occupancy::pendingReconciliation('requested_period.starts_on',$planning)
+            .") OR c.status='active' AND ".Occupancy::overlapsRequestedPeriod().')',
             [$start,$end,$start,$except ?? 0,$predecessor ?? 0]) as $row) $busy[$row['object_id']]=true;
         foreach (Controller::query($contracts.' AND c.id<>? AND c.id<>? AND '
             .Occupancy::expiredWithoutReturn(Occupancy::boundary('end_date','co','c',Occupancy::RETURN_CHECK_DATE),Occupancy::RETURN_CHECK_DATE,'requested_period.starts_on'),
@@ -76,7 +77,7 @@ final class Availability {
             $predecessor=ContinuousLease::context(\App\DB::pdo(),$record,$origin)['contract_id'];
         }
         $mode=$_GET['mode'] ?? '';
-        Http::json(['items' => self::items($start, $end, $except, $booking, in_array($mode,['booking','contract'],true),$predecessor,$mode==='contract')]);
+        Http::json(['items' => self::items($start, $end, $except, $booking, in_array($mode,['booking','contract'],true),$predecessor,$mode==='contract',futureLease:$mode==='contract')]);
     }
 
     public static function options(array $items, ?int $selected = null): string {
