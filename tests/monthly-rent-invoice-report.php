@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Rental\MonthlyRentInvoiceReport;
+use Modules\Rental\{MonthlyRentInvoiceReport,MonthlyRentReconciliation};
 
 function same(mixed $actual, mixed $expected): void
 {
@@ -68,6 +68,56 @@ same(array_column($data['rows'],'status'),['settled','waiting','overdue','review
 same($data['rows'][3]['paid_amount'],null);
 same($data['rows'][3]['balance'],null);
 same($data['issues'][count($data['issues'])-1]['included'],false);
+
+$netReport = $report;
+foreach ($netReport['months'] as &$clients) {
+    foreach ($clients[0]['billed'] as &$bill) $bill['net_amount'] = '95.24';
+    unset($bill);
+}
+unset($clients);
+$netReport['months']['2026-12'][0]['billed'][0]['net_amount'] = '100.00';
+$net = MonthlyRentInvoiceReport::summarize($netReport,'2026-12-13',true);
+same($net['amount_basis'],'net');
+same($net['totals']['issued_amount'],'766.68');
+same($net['totals']['difference'],'0.00');
+same(array_column($net['rows'],'status'),array_column($data['rows'],'status'));
+same($net['rows'][0]['paid_amount'],'95.24');
+same($net['rows'][1]['waiting_amount'],'28.57');
+same($net['rows'][1]['balance'],'28.57');
+same($net['rows'][2]['overdue_amount'],'57.14');
+same($net['rows'][3]['paid_amount'],null);
+same($net['rows'][3]['review_amount'],'95.24');
+same($net['rows'][4]['erp_without_bank_amount'],'95.24');
+same($net['rows'][5]['review_amount'],'0.03');
+same($net['rows'][7]['paid_amount'],'100.00');
+same($net['rows'][0]['amounts_with_vat']['paid_amount'],'100.00');
+same($net['rows'][3]['amounts_with_vat']['paid_amount'],null);
+same(isset($data['rows'][0]['amounts_with_vat']),false);
+same(isset($net['totals']['amounts_with_vat']),false);
+
+unset($netReport['months']['2026-11'][0]['billed'][0]['net_amount']);
+$incomplete = MonthlyRentInvoiceReport::summarize($netReport,'2026-12-13',true);
+same($incomplete['totals']['issued_amount'],null);
+same($incomplete['totals']['difference'],null);
+same($incomplete['months'][1]['issued_amount'],'100.00');
+same($incomplete['rows'][0]['issued_amount'],null);
+same($incomplete['rows'][0]['amounts_with_vat']['issued_amount'],'100.00');
+same(in_array('Сверить НДС по строкам оригинала счёта 1С.',array_column($incomplete['issues'],'reason'),true),true);
+
+$lines = [
+    ['Содержание'=>'Аренда офиса за ноябрь 2026 г.','Сумма'=>'105.00','СуммаНДС'=>'5.00'],
+    ['Содержание'=>'Аренда офиса за декабрь 2026 г.','Сумма'=>'120.00','СуммаНДС'=>'20.00'],
+    ['Содержание'=>'Аренда офиса за декабрь 2026 г.','Сумма'=>'30.00','СтавкаНДС'=>'БезНДС'],
+];
+$source = ['СуммаВключаетНДС'=>true,'Услуги'=>$lines];
+same(MonthlyRentReconciliation::sourceMonths($source,'255.00','2026-10-25',$lines,true),
+    ['2026-11'=>'100.00','2026-12'=>'130.00']);
+$lines[0]['Сумма'] = '100.00';
+$lines[1]['Сумма'] = '100.00';
+$lines[2]['СуммаНДС'] = '0.00';
+$source = ['СуммаВключаетНДС'=>false,'Услуги'=>$lines];
+same(MonthlyRentReconciliation::sourceMonths($source,'255.00','2026-10-25',$lines,true),
+    ['2026-11'=>'100.00','2026-12'=>'130.00']);
 
 $parameters = MonthlyRentInvoiceReport::parameters(new DateTimeImmutable('2026-12-31T12:00:00+03:00'));
 same([$parameters['from']['default'],$parameters['to']['default']],['2026-09','2027-01']);

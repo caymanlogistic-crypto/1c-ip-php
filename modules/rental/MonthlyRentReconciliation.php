@@ -151,6 +151,7 @@ final class MonthlyRentReconciliation
                     $entry = &$this->entry($report[$month], $contract);
                     $entry['billed'][$archived['source_id']] = ['number'=>$archived['number'],
                         'contract'=>$contract['number'],'amount'=>$amount,'invoice_id'=>$invoiceId,'name'=>$archived['name'],
+                        'net_amount'=>$archived['net_periods'][$month] ?? null,
                         'reference'=>$archived['reference'],'party_ref'=>$sourceParty,'issued'=>$archived['document_date']];
                     unset($entry);
                 }
@@ -420,7 +421,8 @@ final class MonthlyRentReconciliation
     }
 
     /** Totals from the priced lines of the original, independent of ERP tariff matching. */
-    public static function sourceMonths(array $source, string $total, ?string $issued = null, ?array $selectedLines = null): array
+    public static function sourceMonths(array $source, string $total, ?string $issued = null, ?array $selectedLines = null,
+        bool $withoutVat = false): array
     {
         $periods = [];
         $sum = self::ZERO;
@@ -434,6 +436,12 @@ final class MonthlyRentReconciliation
             $sum = bcadd($sum, $amount, 2);
             if ($selectedLines === null ? !self::isRentLine($line) : !in_array($line, $selectedLines, true)) continue;
             [$period] = YakovlevInvoiceCoverage::period(trim((string)$line['Содержание']), $issued);
+            if ($withoutVat) {
+                $tax = $line['СуммаНДС'] ?? null;
+                if ($tax === null && in_array($line['СтавкаНДС'] ?? null,['БезНДС','НДС0'],true)) $tax = self::ZERO;
+                $amount = bcsub($amount,YakovlevRentalSync::cents($tax,true),2);
+                if (bccomp($amount,self::ZERO,2)<0) throw new DomainException('НДС превышает сумму строки.');
+            }
             $periods[$period] = bcadd($periods[$period] ?? self::ZERO, $amount, 2);
         }
         if (bccomp($sum, $total, 2) !== 0) throw new DomainException('Суммы строк расходятся с итогом.');

@@ -116,6 +116,7 @@ final class ReportsApi
         }
         $validated = [];
         foreach ($definitions as $key=>$rule) {
+            if (!array_key_exists($key,$query) && ($rule['optional'] ?? false)) continue;
             $value = $query[$key] ?? $rule['default'];
             if (!is_string($value) || (isset($rule['values']) && !in_array($value,$rule['values'],true))) {
                 throw new RuntimeException('Значение параметра не поддерживается.',422);
