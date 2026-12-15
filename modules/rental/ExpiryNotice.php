@@ -17,7 +17,9 @@ final class ExpiryNotice
     public const LEGAL='contract.expiry-legal';
     public const FINANCE='contract.expiry-finance';
     public const BACK='contract.expiry-back';
-    public const REVIEW=[self::SUBMIT,self::LEGAL,self::FINANCE,self::BACK];
+    public const SAVE_CLAUSE='contract.expiry-save-clause';
+    public const DEFAULT_CLAUSE='5.2.20';
+    public const REVIEW=[self::SUBMIT,self::LEGAL,self::FINANCE,self::BACK,self::SAVE_CLAUSE];
     public const ACTIONS=[self::PREPARE,self::SENT,self::RESPONSE,...self::REVIEW,ExpiryNoticeDelivery::RETRY];
     public const REVIEW_STAGES=['legal'=>'На проверке у юриста','accounting'=>'На проверке у бухгалтера',
         'approved'=>'Согласовано','returned'=>'Возвращено менеджеру'];
@@ -65,7 +67,7 @@ final class ExpiryNotice
         PagePolicy::requireCommand($action);
         Service::roles(match($action) {
             self::SUBMIT=>['manager'],
-            self::LEGAL=>['lawyer'],
+            self::LEGAL,self::SAVE_CLAUSE=>['lawyer'],
             self::FINANCE=>['accountant'],
             self::BACK=>['lawyer','accountant'],
         });
@@ -225,6 +227,9 @@ final class ExpiryNotice
                 || ($notice && ($notice['state']!=='draft' || !in_array(self::reviewStage($notice),['','returned'],true))))
                 throw new RuntimeException('Подготовка доступна по действующему сроку до фиксации отправки.',409);
             $offer=self::offer($db,$contract,$input);
+            if (isset($notice['offer']['notice_clause']) && $notice['offer']['party_id']===$offer['party_id']) {
+                $offer['notice_clause']=$notice['offer']['notice_clause'];
+            }
             if ($notice && Importer::canonicalJson($notice['offer'])===Importer::canonicalJson($offer))
                 return ['id'=>$id,'message'=>'Этот проект уже сохранён.'];
             $notice=['contract_id'=>$id,'old_end'=>$end,'state'=>'draft','version'=>(int)($notice['version'] ?? 0)+1,
@@ -237,6 +242,20 @@ final class ExpiryNotice
                 throw new RuntimeException('Откройте актуальный проект уведомления.',409);
             }
             $stage=self::reviewStage($notice);
+            if ($action===self::SAVE_CLAUSE) {
+                if ($stage!=='legal') throw new RuntimeException('Номер пункта меняется на проверке у юриста.',409);
+                $clause=DirectoryDetails::text($input,'notice_clause',35);
+                if (!preg_match('/^\d{1,4}(?:\.\d{1,4}){0,6}$/D',$clause)) {
+                    throw new RuntimeException('Укажите номер пункта договора в виде 6.2.20.',422);
+                }
+                if ($clause===($notice['offer']['notice_clause']??self::DEFAULT_CLAUSE)) {
+                    return ['id'=>$id,'message'=>'Этот номер пункта уже указан.'];
+                }
+                $notice['offer']['notice_clause']=$clause;
+                $notice['offer_revision']++;
+                $notice['version']++;
+                return self::store($db,$notice,$action,'Номер пункта договора сохранён.');
+            }
             $allowed=match($action) {
                 self::SUBMIT=>in_array($stage,['','returned'],true),
                 self::LEGAL=>$stage==='legal',
@@ -303,16 +322,23 @@ final class ExpiryNotice
             $notice['response']=['when'=>$time,'text'=>$answer,'decision'=>$decision,'actor_id'=>(int)$actor['id']];
             $message='Ответ и выбранный маршрут сохранены.';
         }
-        $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
-            ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json)')
-            ->execute([self::NS,self::key($id,$end),Importer::json($notice)]);
-        Audit::record($action,'contract',$id,null,['end'=>$end,'version'=>$notice['version'],'state'=>$notice['state']]);
-        $result=['id'=>$id,'message'=>$message];
+        $result=self::store($db,$notice,$action,$message);
         if ($action===self::FINANCE && !$personal && ($notice['offer']['channel'] ?? '')==='edo'
             && ExpiryNoticeDelivery::canPrepare($actor)) {
             $result['expiry_edo_intent']=ExpiryNoticeDelivery::reserve($db,$contract,$notice,$actor);
         }
         return $result;
+    }
+
+    private static function store(PDO $db,array $notice,string $action,string $message): array
+    {
+        $id=$notice['contract_id'];
+        $end=$notice['old_end'];
+        $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+            ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json)')
+            ->execute([self::NS,self::key($id,$end),Importer::json($notice)]);
+        Audit::record($action,'contract',$id,null,['end'=>$end,'version'=>$notice['version'],'state'=>$notice['state']]);
+        return ['id'=>$id,'message'=>$message];
     }
 
     private static function actualTime(array $input,string $key): string

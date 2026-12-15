@@ -98,6 +98,7 @@ final class ExpiryNoticeCard
             ['Прежняя ставка',Controller::money($offer['old_amount'])],['Предложенная ставка',Controller::money($offer['new_amount'])],
             ['Канал',$channel===ExpiryNotice::PERSONAL_CHANNEL?ExpiryNotice::PERSONAL_LABEL:ExpiryNotice::CHANNELS[$channel]],['Адресат',$offer['recipient']],
         ];
+        if (isset($offer['notice_clause'])) $fields[]=['Пункт договора об уведомлении',$offer['notice_clause']];
         if (isset($offer['recipient_name_manual'])) $fields[]=['ФИО адресата в шапке',$offer['recipient_name_manual']];
         if (isset($offer['percent'])) $fields[]=['Согласованный процент',$offer['percent'].' %'];
         if (isset($notice['sent'])) $fields=[
@@ -145,6 +146,12 @@ final class ExpiryNoticeCard
         } elseif ($state==='draft' && $current && $canReview && in_array($stage,['legal','accounting'],true)
             && in_array($reviewRole,[ExpiryNotice::reviewOwner($stage),'admin'],true)) {
             $action=$stage==='legal'?ExpiryNotice::LEGAL:ExpiryNotice::FINANCE;
+            if ($stage==='legal') {
+                $clause=self::form('expiry-notice-clause',ExpiryNotice::SAVE_CLAUSE,$contract,$end,$notice)
+                    .Controller::input('notice_clause','Номер пункта',$offer['notice_clause']??ExpiryNotice::DEFAULT_CLAUSE)
+                    .'<div class="demo-row"><button type="submit" class="btn btn-secondary">Сохранить номер пункта</button></div></form>';
+                $body.=RentalUI::reviewSection('Пункт договора об уведомлении',$clause);
+            }
             $body.=self::form('expiry-review',$action,$contract,$end,$notice).'</form>'
                 .self::form('expiry-review-back',ExpiryNotice::BACK,$contract,$end,$notice)
                 .'<label class="field"><span class="field-label">Причина возврата</span>'

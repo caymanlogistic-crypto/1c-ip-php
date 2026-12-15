@@ -127,8 +127,24 @@ function assertManualExpiryRecipient(PDO $db,string $out): void
     }
     $version=$notice['version'];
     command(ExpiryNotice::SUBMIT,$context+['notice_version'=>$version]);
+    $correction=$context+['notice_version'=>$version+1,'notice_clause'=>'6.2.20','command_key'=>bin2hex(random_bytes(16))];
+    reject(fn()=>Service::command(ExpiryNotice::SAVE_CLAUSE,$correction),'Действие недоступно');
     actor('lawyer');
-    command(ExpiryNotice::LEGAL,$context+['notice_version'=>$version+1]);
+    reject(fn()=>Service::command(ExpiryNotice::SAVE_CLAUSE,array_replace($correction,['notice_clause'=>'не номер'])),
+        'Укажите номер пункта договора');
+    $saved=Service::command(ExpiryNotice::SAVE_CLAUSE,$correction);
+    ok(Service::command(ExpiryNotice::SAVE_CLAUSE,$correction)===$saved,'Replaying the clause correction uses its original receipt');
+    $corrected=ExpiryNotice::read($db,$id,$end);
+    ok($corrected['version']===$version+2 && ExpiryNotice::reviewStage($corrected)==='legal'
+        && $corrected['offer']['recipient']===$edo,'A clause edit does not approve the notice or change its recipient');
+    $path=$out.'/notice-correct-clause.docx';
+    ExpiryNoticeWord::build($db,$corrected['offer'],$path);
+    $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+    ok(str_contains($text,'Пунктом 6.2.20.') && !str_contains($text,'Пунктом 5.2.20.')
+        && str_contains($text,'Проверяемому Адресату Отчеству'),'The correct clause and manual name print together');
+    command(ExpiryNotice::LEGAL,$context+['notice_version'=>$version+2]);
+    reject(fn()=>command(ExpiryNotice::SAVE_CLAUSE,$context+['notice_version'=>$version+3,'notice_clause'=>'2.3']),
+        'Номер пункта меняется на проверке у юриста');
     $approved=ExpiryNotice::read($db,$id,$end);
     ok($approved['offer']['recipient_name']==='Проверяемому Адресату Отчеству'
         && $approved['offer']['recipient']===$edo,'Legal approval freezes the exact manual name for the final document');
