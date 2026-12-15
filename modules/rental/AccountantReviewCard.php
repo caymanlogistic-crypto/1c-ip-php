@@ -123,7 +123,8 @@ final class AccountantReviewCard
         }
         LegalHandoff::assertCounterparty($db,$contract);
         $view=$preview['view'];
-        $body=self::confirmationSummary($formId,$view['accountant_confirmation_summary'])
+        $personal=PersonalDocumentHandoff::forParty($db,(int)$contract['party_id']);
+        $body=self::confirmationSummary($formId,$view['accountant_confirmation_summary'],$personal)
             .$form.PacketForm::confirmation($preview)['fields'];
         foreach (['counterparty_confirmed','financial_confirmed','document_confirmed'] as $check) {
             $body.=PremisesActsCard::hidden($check,'1');
@@ -133,7 +134,7 @@ final class AccountantReviewCard
         return RentalUI::modal('Подтвердить пакет',$body,$submit,'approvals',closeLabel:'Вернуться');
     }
 
-    private static function confirmationSummary(string $formId,array $summary): string
+    private static function confirmationSummary(string $formId,array $summary,bool $personal): string
     {
         $issued=$summary['issued'];
         $bills='';
@@ -142,9 +143,10 @@ final class AccountantReviewCard
             $bills.='<li>'.View::e($label).' · '.Controller::money($line['amount']).'</li>';
         }
         $body='<p class="registry-ui-modal-text">Договор перейдёт в действующие. Счета по графику выпускаются отдельно.</p>'
+            .($personal?'<p class="registry-ui-modal-text">Менеджер получит задачу распечатать и вручить договор.</p>':'')
             .'<section class="registry-ui-modal-grid" aria-label="Продолжить после подтверждения">'
             .'<h3 class="registry-ui-modal-summary">Продолжить после подтверждения</h3>';
-        foreach (ContractPacketNext::OPTIONS as $key=>$label) {
+        foreach (ContractPacketNext::options($personal) as $key=>$label) {
             $body.='<label class="registry-ui-checkbox"><input type="checkbox" name="packet_next[]" value="'.$key
                 .'" form="'.$formId.'"><span>'.View::e($label).'</span></label>';
             if ($key==='invoices') {

@@ -94,6 +94,8 @@ final class PacketEdoDelivery
             throw new RuntimeException('Пакет ещё не подтверждён бухгалтером.',409);
         }
         $party=self::party($db,$kind,$record);
+        if (PersonalDocumentHandoff::forParty($db,(int)$party['id']))
+            throw new RuntimeException('Документы физлицу передаёт менеджер лично.',409);
         $channel=PartyDeliveryChannel::read($db,(int)$party['id']);
         if ($channel['mode']==='email') throw new RuntimeException('Выберите ЭДО в карточке контрагента.',409);
         $approved=NativePacket::current($db,$kind,$id,$actor,'prepare');

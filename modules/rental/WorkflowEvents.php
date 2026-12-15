@@ -31,7 +31,7 @@ final class WorkflowEvents
             'accountant_activation'=>$accountantActivation];
     }
 
-    private static function activatedByAccountant(PDO $db,array $contract): bool
+    public static function activatedByAccountant(PDO $db,array $contract): bool
     {
         $q=$db->prepare("SELECT id,source_json,created_at FROM rental_events WHERE contract_id=? AND action='contract.packet'
             AND JSON_UNQUOTE(JSON_EXTRACT(source_json,'$.epoch'))=(SELECT epoch FROM rental_runtime_context WHERE id=1)

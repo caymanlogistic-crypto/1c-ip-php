@@ -23,6 +23,8 @@ final class ExpiryNotice
         'approved'=>'Согласовано','returned'=>'Возвращено менеджеру'];
     public const FILE='expiry-send-proof';
     public const CHANNELS=['edo'=>'ЭДО','email'=>'Почта'];
+    public const PERSONAL_CHANNEL='personal';
+    public const PERSONAL_LABEL=PersonalDocumentHandoff::STAGE;
     public const MODES=['same'=>'Прежняя цена','amount'=>'Новая сумма','percent'=>'Согласованный процент'];
     public const DECISIONS=['addendum'=>'Допсоглашение','contract'=>'Связанный новый договор','exit'=>'Выезд'];
     public const NS='rental_expiry_notice';
@@ -101,14 +103,26 @@ final class ExpiryNotice
             ? trim($details['signer'] ?? '') : '';
     }
 
-    public static function reviewOwner(string $stage): string
+    public static function reviewOwner(string $stage,bool $personal=false): string
     {
         return match($stage) {
             'legal'=>'lawyer',
             'accounting'=>'accountant',
             'returned'=>'manager',
+            'approved'=>$personal?'manager':'',
             default=>'',
         };
+    }
+
+    public static function approvalDrafts(): array
+    {
+        $records=Controller::query("SELECT c.id,c.number,c.party_id,p.name,c.end_date,n.fact_json FROM rental_facts n
+            JOIN contracts c ON c.status='active' AND n.source_key=CONCAT(c.id,':',c.end_date)
+            JOIN parties p ON p.id=c.party_id
+            WHERE n.namespace=? AND n.operative=1 AND JSON_UNQUOTE(JSON_EXTRACT(n.fact_json,'$.state'))='draft'
+            AND ".ContractDraft::visibleSql()." ORDER BY c.id",[self::NS]);
+        $readable=Access::readableContractIds(array_column($records,'id'));
+        return array_values(array_filter($records,static fn(array $record): bool=>isset($readable[(int)$record['id']])));
     }
 
     public static function all(PDO $db,int $contract): array
@@ -133,6 +147,8 @@ final class ExpiryNotice
 
     public static function availableChannels(PDO $db,array $party): array
     {
+        if (PersonalDocumentHandoff::forParty($db,(int)$party['id']))
+            return [self::PERSONAL_CHANNEL=>self::PERSONAL_LABEL];
         $invoiceRule=InvoiceDeliveryPreference::read($db,$party);
         $edo=mb_strtolower(trim((string)($party['edo'] ?? '')));
         $knownEdo=trim((string)($party['edo_id'] ?? ''))!==''
@@ -173,6 +189,7 @@ final class ExpiryNotice
     public static function draftForAttachment(PDO $db,array $contract,array $input): array
     {
         self::access((int)$contract['id'],2);
+        if (PersonalDocumentHandoff::forParty($db,(int)$contract['party_id'])) Service::roles(['manager']);
         $notice=self::read($db,(int)$contract['id'],(string)($input['notice_end'] ?? ''));
         if (!$notice || $notice['state']!=='draft' || self::reviewStage($notice)!=='approved'
             || (int)$notice['version']!==(int)($input['notice_version'] ?? 0))
@@ -193,7 +210,9 @@ final class ExpiryNotice
         $notice=self::read($db,$id,$end,true);
         if ((int)($notice['version'] ?? 0)!==(int)($input['notice_version'] ?? 0))
             throw new RuntimeException('Уведомление изменилось. Откройте актуальную карточку.',409);
+        $personal=PersonalDocumentHandoff::forParty($db,(int)$contract['party_id']);
         if ($action===ExpiryNoticeDelivery::RETRY) {
+            if ($personal) throw new RuntimeException('Уведомление физлицу передаёт менеджер лично.',409);
             $intent=ExpiryNoticeDelivery::find($db,$notice);
             if (($notice['state'] ?? '')!=='draft' || self::reviewStage($notice)!=='approved'
                 || !in_array($intent['status'] ?? '',['prepared','failed'],true)) {
@@ -242,7 +261,7 @@ final class ExpiryNotice
             $message=match($action) {
                 self::SUBMIT=>'Уведомление передано юристу.',
                 self::LEGAL=>'Уведомление передано бухгалтеру.',
-                self::FINANCE=>'Уведомление согласовано.',
+                self::FINANCE=>$personal?'Уведомление согласовано и передано менеджеру для вручения.':'Уведомление согласовано.',
                 self::BACK=>'Уведомление возвращено менеджеру.',
             };
         } elseif ($action===self::SENT) {
@@ -251,7 +270,9 @@ final class ExpiryNotice
                 || (int)$contract['party_id']!==$notice['offer']['party_id'])
                 throw new RuntimeException('Доступен только актуальный проект без подтверждённой отправки.',409);
             $party=Service::get($db,'parties',(int)$contract['party_id']);
-            if (!isset(self::availableChannels($db,$party)[$notice['offer']['channel']]))
+            if ($personal) Service::roles(['manager']);
+            $channel=$personal?self::PERSONAL_CHANNEL:$notice['offer']['channel'];
+            if (!isset(self::availableChannels($db,$party)[$channel]))
                 throw new RuntimeException('Для клиента с ЭДО почтовый дубль уведомления запрещён. Обновите канал в проекте.',422);
             $time=self::actualTime($input,'sent_at');
             if (substr($time,0,10)<$notice['offer']['notice_date']) throw new RuntimeException('Отправка датирована раньше уведомления.',422);
@@ -262,13 +283,13 @@ final class ExpiryNotice
             Evidence::integrity($file);
             $notice['state']='sent';
             $notice['version']++;
-            $notice['sent']=['when'=>$time,'channel'=>$notice['offer']['channel'],'recipient'=>$notice['offer']['recipient'],
+            $notice['sent']=['when'=>$time,'channel'=>$channel,'recipient'=>$notice['offer']['recipient'],
                 'reference'=>$reference,'file_id'=>$file['id'],'sha256'=>$file['sha256'],'actor_id'=>(int)$actor['id']];
             $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)')
                 ->execute([self::MAX,self::key($id,$end),Importer::json(['contract_id'=>$id,'contract_number'=>$contract['number'],
                     'notice_end'=>$end,'sent_at'=>$time,'channel'=>$notice['sent']['channel'],'offer_revision'=>$notice['offer_revision'],
                     'status'=>'internal_only'])]);
-            $message='Фактическая отправка подтверждена по доказательству.';
+            $message=$personal?'Личная передача подтверждена по доказательству.':'Фактическая отправка подтверждена по доказательству.';
         } else {
             if (!$notice || $notice['state']!=='sent') throw new RuntimeException('Сначала подтвердите отправку уведомления.',409);
             $decision=(string)($input['decision'] ?? '');
@@ -286,7 +307,7 @@ final class ExpiryNotice
             ->execute([self::NS,self::key($id,$end),Importer::json($notice)]);
         Audit::record($action,'contract',$id,null,['end'=>$end,'version'=>$notice['version'],'state'=>$notice['state']]);
         $result=['id'=>$id,'message'=>$message];
-        if ($action===self::FINANCE && ($notice['offer']['channel'] ?? '')==='edo'
+        if ($action===self::FINANCE && !$personal && ($notice['offer']['channel'] ?? '')==='edo'
             && ExpiryNoticeDelivery::canPrepare($actor)) {
             $result['expiry_edo_intent']=ExpiryNoticeDelivery::reserve($db,$contract,$notice,$actor);
         }
@@ -308,7 +329,7 @@ final class ExpiryNotice
         $channel=(string)($input['channel'] ?? '');
         $party=Service::get($db,'parties',(int)$contract['party_id']);
         if (!isset(self::MODES[$mode],self::availableChannels($db,$party)[$channel]))
-            throw new RuntimeException('Выберите способ расчёта цены и допустимый канал. Для клиента с ЭДО используйте ЭДО.',422);
+            throw new RuntimeException('Выберите способ расчёта цены и допустимый канал.',422);
         $recipient=DirectoryDetails::text($input,'recipient',240);
         $number=DirectoryDetails::text($input,'notice_number',80);
         $signer=DirectoryDetails::text($input,'signer',180);

@@ -87,14 +87,16 @@ final class ExpiryNoticeCard
         $actor=Auth::user();
         $reviewRole=$actor['role'] ?? '';
         $canReview=PagePolicy::level('rental.approvals',$actor)>=2;
+        $personal=PersonalDocumentHandoff::forParty(DB::pdo(),(int)$contract['party_id']);
+        $channel=$notice['sent']['channel'] ?? ($personal?ExpiryNotice::PERSONAL_CHANNEL:($offer['channel'] ?? ''));
         $fields=[['Договор',$contract['number']],['Окончание срока в уведомлении',Documents::dateText($end)],
             ['Ставка действующего договора',Controller::money($contract['amount'])],
-            ['Состояние',match($state){'sent'=>'Отправка подтверждена','replied'=>'Получен ответ',
+            ['Состояние',match($state){'sent'=>$channel===ExpiryNotice::PERSONAL_CHANNEL?'Вручение подтверждено':'Отправка подтверждена','replied'=>'Получен ответ',
                 default=>ExpiryNotice::REVIEW_STAGES[$stage] ?? 'Проект · не отправлен'}]];
         if ($offer) $fields=[
             ...$fields,['Форма',$offer['template']],['Новый срок',Documents::dateText($offer['new_start']).' — '.Documents::dateText($offer['new_end'])],
             ['Прежняя ставка',Controller::money($offer['old_amount'])],['Предложенная ставка',Controller::money($offer['new_amount'])],
-            ['Канал',ExpiryNotice::CHANNELS[$offer['channel']]],['Адресат',$offer['recipient']],
+            ['Канал',$channel===ExpiryNotice::PERSONAL_CHANNEL?ExpiryNotice::PERSONAL_LABEL:ExpiryNotice::CHANNELS[$channel]],['Адресат',$offer['recipient']],
         ];
         if (isset($offer['percent'])) $fields[]=['Согласованный процент',$offer['percent'].' %'];
         if (isset($notice['sent'])) $fields=[
@@ -108,6 +110,9 @@ final class ExpiryNoticeCard
         $body=RentalUI::notice().RentalUI::pairs($fields);
         $intent=$stage==='approved' && ($offer['channel'] ?? '')==='edo'
             ? ExpiryNoticeDelivery::find(DB::pdo(),$notice) : null;
+        if ($personal && $stage==='approved' && $state==='draft') {
+            $body.=RentalUI::alert(ExpiryNotice::PERSONAL_LABEL,PersonalDocumentHandoff::TASK.'.','info');
+        }
         if ($intent && $state==='draft') {
             $body.=RentalUI::alert('Диадок',ExpiryNoticeDelivery::message($intent),
                 $intent['status']==='draft'?'success':'warning');
@@ -145,9 +150,10 @@ final class ExpiryNoticeCard
                 .'<textarea name="review_reason" class="field-input" required maxlength="1200"></textarea></label>'
                 .'<div class="demo-row"><button type="submit" class="btn btn-secondary">Вернуть менеджеру</button></div></form>';
             $actions=self::submit('expiry-review',$stage==='legal'?'Согласовать и передать бухгалтеру':'Подтвердить согласование');
-        } elseif ($state==='draft' && $current && $write && $stage==='approved') {
-            $body.=self::uploadForm($contract,$end,$notice).self::sentForm($contract,$end,$notice,$files);
-            if ($files) $actions=self::submit('expiry-sent','Зафиксировать отправку');
+        } elseif ($state==='draft' && $current && $write && $stage==='approved'
+            && (!$personal || in_array($reviewRole,['manager','admin'],true))) {
+            $body.=self::uploadForm($contract,$end,$notice,$personal).self::sentForm($contract,$end,$notice,$files,$personal);
+            if ($files) $actions=self::submit('expiry-sent',$personal?'Зафиксировать вручение':'Зафиксировать отправку');
         } elseif ($write && $state==='sent') {
             $body.=self::form('expiry-response',ExpiryNotice::RESPONSE,$contract,$end,$notice)
                 .Controller::input('answered_at','Когда получен ответ, МСК','','datetime-local',true)
@@ -157,7 +163,7 @@ final class ExpiryNoticeCard
         } elseif ($state==='replied') {
             $body.=ExpiryContinuation::links($contract,$notice,$write);
         }
-        if ($current && $state==='draft' && $canReview && ExpiryNoticeDelivery::canPrepare($actor)
+        if (!$personal && $current && $state==='draft' && $canReview && ExpiryNoticeDelivery::canPrepare($actor)
             && in_array($intent['status'] ?? '',['prepared','failed'],true)) {
             $body.=self::form('expiry-edo-retry',ExpiryNoticeDelivery::RETRY,$contract,$end,$notice).'</form>';
             $actions.=self::submit('expiry-edo-retry','Подготовить черновик в Диадоке');
@@ -180,6 +186,7 @@ final class ExpiryNoticeCard
         $v=$notice['offer'] ?? [];
         $party=Controller::query('SELECT * FROM parties WHERE id=?',[$contract['party_id']])[0];
         $channels=ExpiryNotice::availableChannels(DB::pdo(),$party);
+        $channel=isset($channels[$v['channel'] ?? '']) ? $v['channel'] : (count($channels)===1 ? array_key_first($channels) : '');
         $body=self::form('expiry-offer',ExpiryNotice::PREPARE,$contract,$end,$notice)
             .'<div class="registry-ui-modal-grid registry-ui-modal-grid--reading">'
             .Controller::input('notice_number','Исходящий номер',$v['number'] ?? '','text',true)
@@ -192,8 +199,8 @@ final class ExpiryNoticeCard
             .Controller::input('percent','Явно согласованный процент',$v['percent'] ?? '','text',false)
             .Controller::input('price_basis','Основание выбранной новой цены',$v['price_basis'] ?? '','text',false)
             .'<label class="registry-ui-checkbox"><input type="checkbox" name="percent_confirmed" value="1"'.(isset($v['percent'])?' checked':'').'><span>Процент подтверждён документом</span></label>'
-            .DirectoryUi::select('channel','Канал',[''=>'Выберите канал']+$channels,$v['channel'] ?? (count($channels)===1?'edo':''),true)
-            .(count($channels)===1?'<p class="registry-ui-secondary">Клиент работает по ЭДО. Почтовый дубль уведомления не предусмотрен.</p>':'')
+            .DirectoryUi::select('channel','Канал',[''=>'Выберите канал']+$channels,$channel,true)
+            .(isset($channels['edo']) && count($channels)===1?'<p class="registry-ui-secondary">Клиент работает по ЭДО. Почтовый дубль уведомления не предусмотрен.</p>':'')
             .Controller::input('recipient','Адресат или идентификатор получателя',$v['recipient'] ?? '','text',true)
             .Controller::input('signer','Подписант для проекта',$v['signer'] ?? '','text',true);
         foreach ([
@@ -204,26 +211,26 @@ final class ExpiryNoticeCard
         return $body.'</form>';
     }
 
-    private static function uploadForm(array $contract,string $end,array $notice): string
+    private static function uploadForm(array $contract,string $end,array $notice,bool $personal): string
     {
         return '<form method="post" action="/rental/upload" enctype="multipart/form-data" class="registry-ui-modal-grid">'
             .PremisesActsCard::hidden('_csrf',Http::csrf()).PremisesActsCard::hidden('id',$contract['id'])
             .PremisesActsCard::hidden('version',$contract['version']).PremisesActsCard::hidden('kind',ExpiryNotice::FILE)
             .PremisesActsCard::hidden('notice_end',$end).PremisesActsCard::hidden('notice_version',$notice['version'])
-            .'<label class="field"><span class="field-label">Файл доказательства отправки</span><input type="file" name="file" class="field-input" accept=".pdf,.doc,.docx" required></label>'
+            .'<label class="field"><span class="field-label">'.($personal?'Файл с подтверждением вручения':'Файл доказательства отправки').'</span><input type="file" name="file" class="field-input" accept=".pdf,.doc,.docx" required></label>'
             .'<button type="submit" class="btn btn-secondary">Загрузить доказательство</button></form>';
     }
 
-    private static function sentForm(array $contract,string $end,array $notice,array $files): string
+    private static function sentForm(array $contract,string $end,array $notice,array $files,bool $personal): string
     {
         if (!$files) return '';
         $choices=[];
         foreach ($files as $file) $choices[$file['id']]=$file['filename'];
         return self::form('expiry-sent',ExpiryNotice::SENT,$contract,$end,$notice)
             .DirectoryUi::select('file_id','Подтверждающий файл',[''=>'Выберите файл']+$choices,'',true)
-            .Controller::input('sent_at','Когда отправлено, МСК','','datetime-local',true)
-            .Controller::input('reference','Идентификатор или реквизиты фактической отправки','','text',true)
-            .'<label class="registry-ui-checkbox"><input type="checkbox" name="confirmed" value="1" required><span>Сверил факт, канал и адресата по доказательству</span></label></form>';
+            .Controller::input('sent_at',$personal?'Когда вручено, МСК':'Когда отправлено, МСК','','datetime-local',true)
+            .Controller::input('reference',$personal?'Реквизиты подтверждения вручения':'Идентификатор или реквизиты фактической отправки','','text',true)
+            .'<label class="registry-ui-checkbox"><input type="checkbox" name="confirmed" value="1" required><span>'.($personal?'Сверил факт вручения и адресата':'Сверил факт, канал и адресата по доказательству').'</span></label></form>';
     }
 
     private static function submit(string $form,string $label): string

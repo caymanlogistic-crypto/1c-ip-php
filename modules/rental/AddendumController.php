@@ -221,14 +221,13 @@ final class AddendumController {
         $id = (int)($_GET['id'] ?? 0);
         $d = self::record($id);
         if (ManagerPacketReview::pending($d)) return ManagerPacketReviewCard::render('document',$d);
-        $c = Controller::query('SELECT id,status FROM contracts WHERE id=?', [
+        $c = Controller::query('SELECT id,status,party_id FROM contracts WHERE id=?', [
             (int)$d['contract_id']
         ])[0] ?? throw new RuntimeException('Договор не найден.', 404);
         $role = Auth::user()['role'];
         $manual = ManualAddendum::isManual($d);
-        $target = match ($d['status']) {
-            'legal' => 'lawyer', 'accounting', 'approved' => 'accountant', 'returned' => $d['return_to'] ?? 'manager', default => 'manager'
-        };
+        $target = RegistryState::owner($d,(int)$c['party_id']) ?? 'manager';
+        $personalHandoff=$d['status']==='approved' && $target==='manager';
         $body = '';
         $delivery=Delivery::presentation(\App\DB::pdo(),'document',$id);
         if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
@@ -243,6 +242,7 @@ final class AddendumController {
             $body.=RentalUI::alert($edo['label'],$next,'info');
         }
         $body.=RentalUI::notice();
+        if ($personalHandoff) $body.=RentalUI::alert(PersonalDocumentHandoff::STAGE,PersonalDocumentHandoff::TASK.'.','info');
         if ($correction !== null) $body.=AddendumCorrectionCard::banner($d,$correction);
         if (!$correcting) {
             $body.=($manual && $d['status']!=='cancelled')
@@ -358,8 +358,9 @@ final class AddendumController {
                 }
                 $add('Передать менеджеру', 'document.forward', primary:$role !== 'lawyer', danger:$role === 'lawyer');
             }
-            if ($d['status'] === 'approved')$add('Отправить ДС и счета', 'document.send', true);
-            if ($delivery && $delivery['error'] && in_array($role,['admin','manager','accountant'],true)) $add('Документы переданы клиенту','document.handed');
+            if ($personalHandoff) $add('Документы переданы клиенту', 'document.handed', true);
+            elseif ($d['status']==='approved') $add('Отправить ДС и счета', 'document.send', true);
+            if (!$personalHandoff && $delivery && $delivery['error'] && in_array($role,['admin','manager','accountant'],true)) $add('Документы переданы клиенту','document.handed');
             if ($d['status'] === 'sent')$add('Загрузить подписанное соглашение', 'document.sign', true);
         }
         foreach ([
