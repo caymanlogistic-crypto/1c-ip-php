@@ -30,6 +30,7 @@ final class MonthlyRentInvoiceReport
         return [
             'from'=>['default'=>$first->modify('-3 months')->format('Y-m'),'format'=>'YYYY-MM'],
             'to'=>['default'=>$first->modify('+1 month')->format('Y-m'),'format'=>'YYYY-MM'],
+            'amount_basis'=>['default'=>'gross','values'=>['gross','net'],'optional'=>true],
         ];
     }
 
@@ -37,10 +38,10 @@ final class MonthlyRentInvoiceReport
     {
         $months = MonthlyRentReconciliation::range($parameters['from'],$parameters['to']);
         $report = (new MonthlyRentReconciliation(DB::pdo(),Config::store()))->capture($months);
-        return self::summarize($report,$today);
+        return self::summarize($report,$today,($parameters['amount_basis'] ?? 'gross') === 'net');
     }
 
-    public static function summarize(array $report, string $today): array
+    public static function summarize(array $report, string $today, bool $withoutVat = false): array
     {
         $rows = $months = $issues = $invoiceIds = $included = [];
         $totals = array_fill_keys(self::MONEY,self::ZERO);
@@ -53,15 +54,11 @@ final class MonthlyRentInvoiceReport
                 foreach ($client['billed'] as $bill) {
                     $facts = $report['invoice_facts'][$bill['invoice_id']][$month] ?? [];
                     $row = self::row($month,$client['name'],$bill,$facts,$today);
-                    $rows[] = $row;
                     $invoiceIds[$row['invoice_id']] = true;
                     $included[$month][$row['invoice_number']][$row['tenant']] = true;
                     $summary['issued_count']++;
                     $summary['issued_before_month_count'] += (int)$row['issued_before_month'];
                     $summary[$row['status'].'_count']++;
-                    foreach (self::MONEY as $key) {
-                        $summary[$key] = bcadd($summary[$key],$row[$key] ?? self::ZERO,2);
-                    }
                     if ($row['erp_without_bank_amount'] !== self::ZERO) {
                         $issues[] = self::issue([$month],$row['tenant'],$row['invoice_number'],
                             'Сумма учтена в ERP. Связь с поступлением из выписки 1С не подтверждена.',true);
@@ -79,11 +76,26 @@ final class MonthlyRentInvoiceReport
                         };
                         $issues[] = self::issue([$month],$row['tenant'],$row['invoice_number'],$reason,true);
                     }
+                    if ($withoutVat) {
+                        $withVat = array_intersect_key($row,array_fill_keys([...self::MONEY,'balance'],true));
+                        $row = self::withoutVat($row,$bill['net_amount'] ?? null);
+                        $row['amounts_with_vat'] = $withVat;
+                        if ($row['issued_amount'] === null) {
+                            $issues[] = self::issue([$month],$row['tenant'],$row['invoice_number'],
+                                'Сверить НДС по строкам оригинала счёта 1С.',true);
+                        }
+                    }
+                    $rows[] = $row;
+                    foreach (self::MONEY as $key) {
+                        $summary[$key] = $summary[$key] === null || $row['issued_amount'] === null ? null
+                            : bcadd($summary[$key],$row[$key] ?? self::ZERO,2);
+                    }
                 }
             }
             $months[] = $summary + ['difference'=>self::difference($summary)];
             foreach (self::MONEY as $key) {
-                $totals[$key] = bcadd($totals[$key],$summary[$key],2);
+                $totals[$key] = $totals[$key] === null || $summary[$key] === null ? null
+                    : bcadd($totals[$key],$summary[$key],2);
             }
         }
         foreach ($report['issues'] as [$periods,$tenant,$number,$reason]) {
@@ -104,7 +116,7 @@ final class MonthlyRentInvoiceReport
             'currency'=>'RUB', 'as_of'=>$today, 'months'=>$months, 'rows'=>$rows, 'issues'=>$issues,
             'totals'=>$totals + ['difference'=>self::difference($totals),'distinct_invoice_count'=>count($invoiceIds)],
             'coverage'=>$report['coverage'],
-        ];
+        ] + ($withoutVat ? ['amount_basis'=>'net'] : []);
     }
 
     private static function row(string $month, string $tenant, array $bill, array $facts, string $today): array
@@ -150,15 +162,44 @@ final class MonthlyRentInvoiceReport
         ];
     }
 
+    private static function withoutVat(array $row, ?string $net): array
+    {
+        $gross = $row['issued_amount'];
+        if ($net === null) return array_replace($row,array_fill_keys([...self::MONEY,'balance'],null));
+        if ($gross === $net) return $row;
+
+        // Round cumulative amounts, so the net parts add up exactly to the net invoice amount.
+        $halfKopeck = bcmul($gross,'0.005',5);
+        $convert = static function(string $amount) use ($net,$gross,$halfKopeck): string {
+            $scaled = bcmul($amount,$net,4);
+            $adjusted = bccomp($amount,self::ZERO,2)<0 ? bcsub($scaled,$halfKopeck,5) : bcadd($scaled,$halfKopeck,5);
+            return bcdiv($adjusted,$gross,2);
+        };
+        $row['issued_amount'] = $net;
+        $cumulative = $converted = self::ZERO;
+        foreach (array_slice(self::MONEY,1) as $key) {
+            if ($row[$key] === null) continue;
+            $cumulative = bcadd($cumulative,$row[$key],2);
+            $next = $convert($cumulative);
+            $row[$key] = bcsub($next,$converted,2);
+            $converted = $next;
+        }
+        if ($row['balance'] !== null) {
+            $row['balance'] = bcsub($net,$convert(bcsub($gross,$row['balance'],2)),2);
+        }
+        return $row;
+    }
+
     private static function upTo(string $amount, string $limit): string
     {
         if (bccomp($amount,self::ZERO,2)<0) return self::ZERO;
         return bccomp($amount,$limit,2)>0 ? $limit : $amount;
     }
 
-    private static function difference(array $summary): string
+    private static function difference(array $summary): ?string
     {
         $difference = $summary['issued_amount'];
+        if ($difference === null) return null;
         foreach (array_slice(self::MONEY,1) as $key) {
             $difference = bcsub($difference,$summary[$key],2);
         }

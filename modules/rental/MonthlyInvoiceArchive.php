@@ -52,7 +52,7 @@ final class MonthlyInvoiceArchive
         $source = Support::decode($this->store->read($row['raw_path'], $row['raw_sha256']))['fields']['record'];
         $rentLines = PhysicalRentScope::lines($source);
         $wholeInvoice = count($rentLines) === count($source['Товары'] ?? []) + count($source['Услуги'] ?? []);
-        $periods = [];
+        $periods = $netPeriods = [];
         $rentAmount = null;
         if ($rentLines) {
             if ($wholeInvoice) $rentAmount = $row['amount'];
@@ -61,6 +61,13 @@ final class MonthlyInvoiceArchive
                 $rentAmount = array_reduce($periods, static fn(string $sum, string $amount): string=>bcadd($sum,$amount,2), '0.00');
             } catch (DomainException) {
                 $periods = null;
+            }
+            if ($periods) {
+                try {
+                    $netPeriods = MonthlyRentReconciliation::sourceMonths($source,$row['amount'],$row['document_date'],$rentLines,true);
+                } catch (DomainException) {
+                    // The gross evidence remains usable while the VAT breakdown needs confirmation.
+                }
             }
         }
         $partyRef = $source['Контрагент_Key'] ?? $source['Контрагент'] ?? null;
@@ -72,6 +79,7 @@ final class MonthlyInvoiceArchive
             'name'=>self::nameFromLines($rentLines, 'Содержание'),
             'rent_amount'=>$rentAmount,
             'periods'=>$periods,
+            'net_periods'=>$netPeriods,
             'explicit_rental'=>PhysicalRentScope::explicitlyPhysical($rentLines),
         ];
     }
