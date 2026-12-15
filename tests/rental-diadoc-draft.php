@@ -63,6 +63,11 @@ try {
     check(YakovlevRentalDraft::message($outgoingWithService,$seller,$buyer,$files,false)===$out
         && YakovlevRentalDraft::signatureEntity($outgoingWithService,$files)===$main,
         'Service attachments from Diadoc do not hide the unchanged signed document package.');
+    $resolutionRequest=$technical+['AttachmentType'=>'ResolutionRequest','Content'=>['Size'=>64]];
+    $outgoingWithApproval=array_replace($outgoing,['Entities'=>[$resolutionRequest,$confirmation,...$entities]]);
+    check(YakovlevRentalDraft::message($outgoingWithApproval,$seller,$buyer,$files,false)===$out
+        && YakovlevRentalDraft::signatureEntity($outgoingWithApproval,$files)===$main,
+        'An internal approval request on the approved PDF does not count as a second document.');
     $wrongParent=array_replace($confirmation,['ParentEntityId'=>$other]);
     $extraFile=$technical+['AttachmentType'=>'Nonformalized','FileName'=>'extra.pdf','Content'=>['Data'=>base64_encode('%PDF-1.4 extra')]];
     $changedSignature=array_replace($entities[0],['NeedRecipientSignature'=>false]);
