@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{Auth, DB, Http, PagePolicy, RoleService, View};
-use Modules\Integrations\{Support,YakovlevSandbox,YakovlevTestProgress};
+use Modules\Integrations\{PageView as ConnectionPage,Support,YakovlevSandbox,YakovlevTestProgress};
 use RuntimeException;
 
 final class VariableExpensesPage
@@ -121,7 +121,9 @@ final class VariableExpensesPage
                 $updBatch,$updBusy,$busy,$updEnabled);
             $showProgress=count($updBatch['targets'] ?? [])===1 && ($updBusy || ($_GET['progress'] ?? '')==='1');
             return RentalUI::reviewModal('Выпуск УПД по переменным расходам за ноябрь',
-                '<p class="registry-ui-modal-help">УПД оформляются по выставленным счетам. Для Р‑СТРОЙ PDF из 1С передаётся вручную.</p>'
+                '<p class="registry-ui-modal-help">'.($this->scope===VariableExpenseScope::Second
+                    ? 'Сначала выпустите счёт в 1С. После этого по нему можно оформить УПД.'
+                    : 'УПД оформляются по выставленным счетам. Для Р‑СТРОЙ PDF из 1С передаётся вручную.').'</p>'
                 .'<div data-expense-upd data-expense-queue="'.View::e(self::route($month,$flag,$this->scope).'&issue_status=1').'" data-version="'.$queue['version'].'"'
                 .($showProgress ? ' data-expense-open-progress="'.View::e($updBatch['key']).'"' : '').'>'.$queue['body'].'</div>'
                 .YakovlevTestProgress::dialog('variable-expense-upd-progress'),
@@ -614,9 +616,10 @@ final class VariableExpensesPage
                 continue;
             }
             if (str_starts_with($reason,'Мосэнергосбыт') && str_contains($reason,'Нужен подтверждённый первичный документ')) {
-                $body.=RentalUI::alert($reason,!empty($receiptAccess['mosenergo'])
-                    ? 'Загрузите документ за ноябрь в архив Мосэнергосбыта и передайте его администратору для подтверждения.'
-                    : 'Попросите администратора загрузить и подтвердить документ за ноябрь.','warning');
+                $canLoad=RoleService::canAdmin(Auth::user()) && ConnectionPage::canEdit('mosenergo','integrations.write');
+                $body.=RentalUI::alert($reason,$canLoad
+                    ? 'Получите документ за ноябрь в архиве и подтвердите его в настройках расчёта.'
+                    : 'Передайте администратору номер лицевого счёта и период для загрузки документа.','warning');
                 if (!empty($receiptAccess['mosenergo'])) {
                     $body.='<p><a class="btn btn-secondary" href="/connections/mosenergo">Архив Мосэнергосбыта</a></p>';
                 }
