@@ -44,21 +44,37 @@ try {
     expectMesNovember($error->getCode()===422,'The original total still needs to match to kopecks.');
 }
 
-try {
-    VariableExpensePartTwo::pricing(['206'=>[['provider'=>'mosenergo','amount'=>'381.01','correction'=>'0.00',
-        'rate'=>'8.042970','gross'=>'400.06','service'=>'electricity']]],[],[],'2.00');
-    throw new RuntimeException('A price incompatible with the current 1C format was allowed.');
-} catch (RuntimeException $error) {
-    expectMesNovember($error->getCode()===409 && str_contains($error->getMessage(),'8,04297'),
-        'Invoice preparation explains the price precision while preserving the original source.');
+$templates=['electricity'=>['item'=>'fixture']];
+$electricity=['provider'=>'mosenergo','amount'=>'381.01','correction'=>'0.00','quantity'=>'47.372',
+    'rate'=>'8.042970','gross'=>'400.06','service'=>'electricity'];
+$november=['206'=>[$electricity]];
+$invoice=VariableExpensePartTwo::pricing($november,$templates,[],'0.00','2026-11');
+expectMesNovember($invoice['lines'][0]['tariff']==='8.05' && $invoice['lines'][0]['quantity']==='47.330'
+    && $invoice['total']==='400.06' && $invoice['rounding']['allowed']
+    && VariableExpensePartTwo::invoiceTariffProblem($november,'2026-11')===null,
+    'The approved invoice price uses allocated net and leaves the supplier tariff and physical quantity intact.');
+$withDifference=['206'=>[array_replace($electricity,['gross'=>'400.07'])]];
+expectMesNovember(!VariableExpensePartTwo::pricing($withDifference,$templates,[],'0.00','2026-11')['rounding']['allowed']
+    && VariableExpensePartTwo::pricing($withDifference,$templates,[],'2.00','2026-11')['rounding']['allowed'],
+    'The same difference keeps the exact-match contract blocked and passes the general tolerance.');
+foreach (['2026-12'=>$electricity,'2026-11'=>array_replace($electricity,['rate'=>'8.042960'])] as $month=>$row) {
+    $unsupported=['206'=>[$row]];
+    expectMesNovember(VariableExpensePartTwo::invoiceTariffProblem($unsupported,$month)!==null,
+        'The precision guard still applies outside the approved source tariff and month.');
+    try {
+        VariableExpensePartTwo::pricing($unsupported,$templates,[],'2.00',$month);
+        throw new RuntimeException('An unapproved tariff was allowed.');
+    } catch (RuntimeException $error) {
+        expectMesNovember($error->getCode()===409,'Invoice preparation keeps the precision guard.');
+    }
 }
 $pik=['provider'=>'pik','amount'=>'100.00','correction'=>'0.00','rate'=>'10.00','gross'=>'105.00','service'=>'maintenance'];
 $mes=['provider'=>'mosenergo','amount'=>'5.00','rate'=>'8.042970','gross'=>'0.00','service'=>'electricity'];
 foreach (['-5.00','-6.00'] as $correction) {
     $rows=['206'=>[$pik,$mes+['correction'=>$correction]]];
-    expectMesNovember(VariableExpensePartTwo::invoiceTariffProblem($rows)===null,
+    expectMesNovember(VariableExpensePartTwo::invoiceTariffProblem($rows,'2026-11')===null,
         'Zero and negative electricity charges do not block other invoice lines.');
-    $invoice=VariableExpensePartTwo::pricing($rows,['maintenance'=>['item'=>'fixture']],[],'2.00');
+    $invoice=VariableExpensePartTwo::pricing($rows,['maintenance'=>['item'=>'fixture']],[],'2.00','2026-11');
     expectMesNovember(count($invoice['lines'])===1 && $invoice['total']==='105.00',
         'Invoice pricing retains the other supplier line without a nonpositive MES charge.');
 }
