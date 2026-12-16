@@ -29,7 +29,7 @@ final class YakovlevDiadocApi
     private ?YakovlevTestProgress $progress = null;
     private ?array $closingSeller = null;
 
-    private function __construct(private array $profile, private readonly string $journal, private readonly Closure $exchange, private readonly bool $draftOnly=false) {}
+    private function __construct(private array $profile, private readonly string $journal, private readonly Closure $exchange, private readonly bool $draftOnly=false, private readonly string $profileReference=self::PROFILE) {}
 
     public static function local(?Closure $exchange=null, ?string $journal=null, ?array $profile=null): ?self
     {
@@ -163,18 +163,69 @@ final class YakovlevDiadocApi
 
     private static function draftSession(string $journal,Closure $work,?YakovlevTestProgress $progress): mixed
     {
-        $lock=fopen(APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json.lock','c');
-        if (!$lock) throw new RuntimeException('DIADOC_LOCAL_STATE');
-        try {
-            if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
+        return self::withApiLock(static function() use ($journal,$work,$progress): mixed {
             $api=self::configured(journal:APP_ROOT.$journal,draftOnly:true);
             if (!$api) throw new RuntimeException('DIADOC_LOCAL_AUTH');
             $api->reportProgress($progress);
             $api->measure('Авторизация в API Диадока',fn()=> $api->authorize());
             return $work($api);
+        });
+    }
+
+    /** Read endpoints available to an explicitly admitted archive account. */
+    public static function archiveSession(string $reference, string $box, Closure $work): mixed
+    {
+        if (getenv('APP_STAND')!=='ui' || self::boxId($box)!==$box
+            || ($reference===self::PROFILE ? $box!==self::SELLER_BOX : !preg_match('/\Aarchive-[a-z0-9-]{1,48}\z/D',$reference))) {
+            throw new RuntimeException('DIADOC_API_ARCHIVE_NOT_ADMITTED');
+        }
+        return self::withApiLock(static function() use ($reference,$box,$work): mixed {
+            $profile=Config::profile('diadoc',$reference);
+            foreach (['client_id','client_secret','refresh_token'] as $field) {
+                if (!self::credential($profile[$field]??null)) throw new RuntimeException('DIADOC_LOCAL_AUTH');
+            }
+            if ($reference===self::PROFILE && !self::acceptsProfile($profile)) throw new RuntimeException('DIADOC_LOCAL_AUTH');
+            $api=new self($profile,'',self::http(...),true,$reference);
+            $api->authorize();
+            return $work(static function(string $operation,array $query=[]) use ($api,$box): array {
+                if ($operation==='organizations') return $api->request('GET','/GetMyOrganizations',['autoRegister'=>'false']);
+                $query=['boxId'=>$box]+$query;
+                return match($operation) {
+                    'documents'=>$api->request('GET','/V3/GetDocuments',$query),
+                    'original'=>$api->archiveFile('/V4/GetEntityContent',$query),
+                    'pdf'=>$api->archiveFile('/GeneratePrintForm',$query),
+                    default=>throw new RuntimeException('DIADOC_API_ARCHIVE_NOT_ADMITTED'),
+                };
+            });
+        });
+    }
+
+    private static function withApiLock(Closure $work): mixed
+    {
+        $lock=fopen(APP_ROOT.'/private/integrations/yakovlev-diadoc-api.json.lock','c');
+        if (!$lock) throw new RuntimeException('DIADOC_LOCAL_STATE');
+        try {
+            if (!flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('DIADOC_LOCAL_BUSY');
+            return $work();
         } finally {
             fclose($lock);
         }
+    }
+
+    private function archiveFile(string $path,array $query): array
+    {
+        $url=self::API.$path.'?'.http_build_query($query,'','&',PHP_QUERY_RFC3986);
+        [$code,,$providerCode,,$bytes,$type,$retry]=($this->exchange)('GET',$url,
+            ['Authorization: Bearer '.$this->accessToken],null,16*1024*1024);
+        if ($code===429) throw new RuntimeException('DIADOC_API_ARCHIVE_RATE_LIMITED');
+        if ($code!==200) throw new YakovlevDiadocHttpError($code,$providerCode);
+        if ($path==='/GeneratePrintForm' && $bytes==='' && $retry!==null) {
+            throw new RuntimeException('DIADOC_API_PDF_PENDING');
+        }
+        if ($path==='/GeneratePrintForm' && !str_starts_with($bytes,'%PDF-')) {
+            throw new RuntimeException('DIADOC_API_PDF_UNAVAILABLE');
+        }
+        return ['bytes'=>$bytes,'content_type'=>$type];
     }
 
     public function expenseExchange(string $inn,string $kpp,string $month): array
@@ -530,7 +581,7 @@ final class YakovlevDiadocApi
         }
         if (self::credential($reply['refresh_token']??null) && $reply['refresh_token']!==$this->profile['refresh_token']) {
             $this->profile['refresh_token'] = $reply['refresh_token'];
-            Config::saveProfile('diadoc',self::PROFILE,$this->profile);
+            Config::saveProfile('diadoc',$this->profileReference,$this->profile);
         }
         $this->accessToken = $reply['access_token'];
     }
@@ -868,13 +919,15 @@ final class YakovlevDiadocApi
         $handle = curl_init($url);
         $bytes = '';
         $providerCode = null;
+        $retryAfter = null;
         $options = [CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPHEADER=>$headers,CURLOPT_CONNECTTIMEOUT=>8,
             CURLOPT_TIMEOUT=>30,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_PROXY=>'',
             CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
-            CURLOPT_HEADERFUNCTION=>static function($handle,string $line) use (&$providerCode): int {
+            CURLOPT_HEADERFUNCTION=>static function($handle,string $line) use (&$providerCode,&$retryAfter): int {
                 $prefix = 'X-Diadoc-ErrorCode:';
-                if (str_starts_with($line,'HTTP/')) $providerCode = null;
+                if (str_starts_with($line,'HTTP/')) [$providerCode,$retryAfter]=[null,null];
                 elseif (strncasecmp($line,$prefix,strlen($prefix))===0) $providerCode = trim(substr($line,strlen($prefix)));
+                elseif (strncasecmp($line,'Retry-After:',12)===0) $retryAfter=trim(substr($line,12));
                 return strlen($line);
             },
             CURLOPT_WRITEFUNCTION=>static function($handle,string $data) use (&$bytes,$responseLimit): int {
@@ -901,6 +954,6 @@ final class YakovlevDiadocApi
             $type = curl_getinfo($handle,CURLINFO_CONTENT_TYPE);
             $detail = is_string($message) ? $message : (str_starts_with(strtolower((string)$type),'text/plain') ? $bytes : null);
         }
-        return [$status,$reply,$providerCode,$detail];
+        return [$status,$reply,$providerCode,$detail,$bytes,(string)curl_getinfo($handle,CURLINFO_CONTENT_TYPE),$retryAfter];
     }
 }

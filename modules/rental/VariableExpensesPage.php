@@ -326,6 +326,11 @@ final class VariableExpensesPage
     private static function receipt(array $source,bool $canRead): string
     {
         $pdf = $source['pdf'];
+        if (!$pdf && !empty($source['original'])) {
+            $label='УПД № '.$source['number'].' · '.Controller::money($source['payable']);
+            $url='/connections/diadoc?'.http_build_query(['document'=>$source['document']]);
+            return $canRead ? '<a href="'.View::e($url).'" target="_blank" rel="noopener">'.View::e($label).'</a>' : View::e($label);
+        }
         if (!$pdf) return '<span class="registry-ui-error">'.View::e($source['note']).'</span>';
         $payable = $source['payable'] ?? null;
         $label = $payable===null ? 'К оплате · см. квитанцию' : 'К оплате '.Controller::money($payable);

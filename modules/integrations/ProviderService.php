@@ -277,12 +277,38 @@ final class ProviderService {
         $coverage = ['command_context' => $safeParams]+($bankIdentity === null?[]:['bank_auth_identity' => $bankIdentity]);
         if(in_array($provider,['onec','bank'],true)&&OnecDevSshTransport::settings()!==null)$coverage['transport']=OnecDevSshTransport::identity();
         try{
-            $secret = Config::profile($credentialProvider,$reference);
             if ($scheduled && !CabinetSyncAdmission::allows($this->db,$provider,$operation,$reference)) {
                 throw new \RuntimeException('EXTERNAL_ACCESS_NOT_AUTHORIZED');
             }
-            if (!$scheduled && !is_callable($this->native) && !Config::liveAllowed() && !OnecReadAdmission::allows($this->db,$provider,$operation))throw new \RuntimeException('EXTERNAL_ACCESS_NOT_AUTHORIZED');
-            if ($provider === 'mosenergo'){
+            $officialDiadoc=$provider==='diadoc' && !is_callable($this->native);
+            if (!$scheduled && !$officialDiadoc && !is_callable($this->native) && !Config::liveAllowed()
+                && !OnecReadAdmission::allows($this->db,$provider,$operation)) {
+                throw new \RuntimeException('EXTERNAL_ACCESS_NOT_AUTHORIZED');
+            }
+            $secret=$officialDiadoc?[]:Config::profile($credentialProvider,$reference);
+            if ($officialDiadoc) {
+                if (!in_array($operation,['check','sync'],true)) throw new \RuntimeException('DIADOC_API_ARCHIVE_NOT_ADMITTED');
+                $accounts=DiadocApiArchive::accounts($this->db);
+                $from=Support::day($params['from']??CabinetSyncAdmission::FROM);
+                $to=Support::day($params['to']??date('Y-m-d'));
+                $rows=DiadocApiArchive::collect($accounts,$from,$to,$operation==='check');
+                if (DiadocApiArchive::accounts($this->db)!==$accounts) throw new \RuntimeException('REVISION_CONFLICT');
+                if ($scheduled) $this->checkCabinetRevision($provider,$reference);
+                $scope=['kind'=>'period_all_records','transport'=>'diadoc_api','from'=>$from,'to'=>$to,'mailboxes'=>count($accounts)];
+                $evidence=['scope'=>'period_all_records','complete'=>false,'scope_limited'=>true,
+                    'pagination_exhausted'=>$operation==='sync','period_from'=>$from,'period_to'=>$to,'records_read'=>count($rows)];
+                $status='success';
+                $code='BOUNDED_METADATA_CHECKED';
+                $coverage=$evidence+['archive_scope'=>$scope,'scope_limited'=>true];
+                if ($operation==='sync') {
+                    $import=(new Registry($this->db,$this->store))->import($provider,
+                        Support::json(['provider'=>$provider,'records'=>$rows,'scope'=>$scope,'coverage'=>$evidence]),
+                        $actor,$requestKey.'-import');
+                    $coverage=$import['coverage'];
+                    $code='IMPORTED';
+                }
+            }
+            elseif ($provider === 'mosenergo'){
                 $client = new MesClient($secret['session']??[],
                     is_callable($this->native)?$this->native:($scheduled?CabinetNetwork::mesTransport():null));
                 try{
@@ -473,7 +499,7 @@ final class ProviderService {
                 'CONFLICTING_SOURCE_ID'];
             $code = in_array($e->getMessage(),
                 $allowed,
-                true)?$e->getMessage():'PROVIDER_OPERATION_FAILED';
+                true)?$e->getMessage():($provider==='diadoc'?DiadocApiArchive::errorCode($e):null)??'PROVIDER_OPERATION_FAILED';
             if ($scheduled && $provider==='pik' && $e instanceof \PikComfort\AuthenticationError
                 && $e->getMessage()==='HTTP 401: sign in again') {
                 $code='AUTH_REQUIRED';
