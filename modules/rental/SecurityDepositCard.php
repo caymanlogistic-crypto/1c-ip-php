@@ -29,6 +29,11 @@ final class SecurityDepositCard
             ['Фактически возвращено',$money($ledger['returned'])],
             ['Доступный остаток',$money($ledger['question']?null:$ledger['free'])],
         ]);
+        if ($statement=$ledger['statement']) {
+            $body.=RentalUI::pairs([['Остаток по ведомости 1С',$money($statement['amount'])],
+                ['Дата подтверждения',Documents::dateText($statement['confirmed_on'])],
+                ['Основание остатка',$statement['reason']],['Запись внёс',self::reviewer($statement)]]);
+        }
         if ($invoice && PagePolicy::level('rental.invoice-list',Auth::user())>=1) {
             $body.='<div class="demo-row">'.RentalUI::button('Счёт обеспечения № '.$invoice['number'],'/rental/invoice?id='.$invoice['id']).'</div>';
         }
@@ -118,9 +123,9 @@ final class SecurityDepositCard
         $user=Auth::user();
         if (PagePolicy::level('rental.reconciliation',$user)<2) return '';
         $actions=in_array($user['role'],['admin','lawyer'],true) && Auth::can('rental.approve.legal')?[SecurityDeposit::BASIS]:[];
-        if (!in_array($user['role'],['admin','accountant'],true) || !Auth::can('finance.write') || $ledger['question'])
-            return $actions?'<div class="demo-row">'.self::button($id,SecurityDeposit::BASIS).'</div>':'';
-        $finance=match($ledger['basis']['mode'] ?? '') {
+        $canWrite=in_array($user['role'],['admin','accountant'],true) && Auth::can('finance.write');
+        if ($canWrite) $actions[] = SecurityDeposit::STATEMENT;
+        $finance=(!$canWrite || $ledger['question'])?[]:match($ledger['basis']['mode'] ?? '') {
             'full'=>array_filter([empty($preview['deadline']['date'])?null:SecurityDeposit::PLAN,
                 isset($preview['amount'])?SecurityDeposit::RETURNED:null]),
             'claims'=>[SecurityDeposit::HOLD,SecurityDeposit::RETAIN,SecurityDeposit::RETURNED],
@@ -145,6 +150,7 @@ final class SecurityDepositCard
         $proof=$action===SecurityDeposit::BASIS?(FinalSettlement::read($db,$id)['agreement'] ?? []):[];
         $file=($proof['state'] ?? '')==='signed' ? FinalSettlement::files($db,$id)[$proof['id'] ?? ''] ?? null : null;
         $successors=$action===SecurityDeposit::BASIS?self::successors($contract):[];
+        $statement=$action===SecurityDeposit::STATEMENT?SecurityDeposit::statement($db,$id):[];
         $body=match($action) {
             SecurityDeposit::BASIS=>($file?'<div class="demo-row">'.self::file(['id'=>$file['id'],'name'=>$file['filename']]).'</div>'
                 :RentalUI::alert('Итоговое соглашение не подтверждено','Загрузите и подтвердите подписанное соглашение в юридическом основании завершения.','warning'))
@@ -155,6 +161,9 @@ final class SecurityDepositCard
                 .DirectoryUi::select('target','Связанный новый договор для D20',$successors,(string)($basis['target'] ?? '0'))
                 .Controller::input('source_number','Номер прежнего договора в подписанном D20',$basis['reference']['source_number'] ?? '','text',false)
                 .Controller::input('target_number','Номер нового договора в подписанном D20',$basis['reference']['target_number'] ?? '','text',false),
+            SecurityDeposit::STATEMENT=>'<p class="registry-ui-modal-help">Сумма сохраняется в карточке договора как остаток по ведомости 1С.</p>'
+                .Controller::input('amount','Остаток обеспечения, ₽',$statement['amount'] ?? '')
+                .Controller::input('confirmed_on','Дата подтверждения остатка',$statement['confirmed_on'] ?? '','date'),
             SecurityDeposit::HOLD=>Controller::input('amount','Всего временно оставить до сверки, ₽'),
             SecurityDeposit::RETAIN=>Controller::input('amount','Сумма удержания, ₽')
                 .'<label class="registry-ui-checkbox"><input type="checkbox" name="from_hold" value="1"><span>Взять из суммы, оставленной до сверки</span></label>',
@@ -165,7 +174,8 @@ final class SecurityDepositCard
         };
         $confirm=$action===SecurityDeposit::BASIS?'Подтверждаю условие по подписанному соглашению. Для D20 сверил оба договора и сумму.':
             'Подтверждаю по документам';
-        $reason=Controller::input('reason','Пункт документа или пояснение к операции')
+        $reason=Controller::input('reason',$action===SecurityDeposit::STATEMENT?'Ведомость или другое основание подтверждения':'Пункт документа или пояснение к операции',
+                $statement['reason'] ?? '')
             .'<label class="registry-ui-checkbox"><input type="checkbox" name="confirmed" value="1" required><span>'.View::e($confirm).'</span></label>';
         return RentalUI::modal(SecurityDeposit::TITLES[$action],
             RentalUI::notice().Controller::form($action,$id,(int)$contract['version'],$body.$reason,'Сохранить'),

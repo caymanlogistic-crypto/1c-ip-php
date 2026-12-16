@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{Importer, SecurityDeposit, SecurityDepositEvidence};
+use Modules\Rental\{Importer, SecurityDeposit, SecurityDepositEvidence, Service};
 
 function check(bool $result,string $message): void {
     if (!$result) throw new RuntimeException($message);
@@ -53,6 +53,33 @@ try {
     $add->execute([$target,'D20-TO-'.$target,$party,'2020-02-04','2020-12-31','active']);
     $old=['id'=>$source,'number'=>'D20-FROM-'.$source,'party_id'=>$party,'start_date'=>'2020-01-01','signed'=>1];
     $new=['id'=>$target,'number'=>'D20-TO-'.$target,'party_id'=>$party,'start_date'=>'2020-02-04','signed'=>1,'status'=>'active'];
+    $staff=$db->prepare('INSERT INTO users(username,name,password_hash,role) VALUES(?,?,?,?)');
+    $signIn=static function(string $role) use($db,$staff): void {
+        $staff->execute(['deposit-test-'.bin2hex(random_bytes(6)),'Deposit test operator','unused',$role]);
+        $_SESSION=['user_id'=>(int)$db->lastInsertId(),'auth_version'=>1];
+    };
+    $statement=['id'=>$source,'version'=>1,'command_key'=>bin2hex(random_bytes(16)),
+        'amount'=>'279067.95','confirmed_on'=>'2026-12-15','confirmed'=>'1','reason'=>'Verified statement'];
+    $signIn('manager');
+    try {
+        Service::command(SecurityDeposit::STATEMENT,$statement);
+        throw new LogicException('A rental manager was allowed to record the balance.');
+    } catch (RuntimeException $error) {
+        check($error->getCode()===403,'Only a finance operator can record a statement balance.');
+    }
+    $signIn('accountant');
+    $eventId=null;
+    $saved=Service::command(SecurityDeposit::STATEMENT,$statement,$eventId);
+    check($eventId===null && Service::command(SecurityDeposit::STATEMENT,$statement)===$saved,
+        'Retry of a statement command must yield the existing result.');
+    $reopened=array_replace($statement,['version'=>2,'command_key'=>bin2hex(random_bytes(16))]);
+    Service::command(SecurityDeposit::STATEMENT,$reopened);
+    $row=Service::get($db,'contracts',$source);
+    $beforeBank=SecurityDeposit::read($db,$row);
+    check((int)$row['version']===2 && $beforeBank['statement']['amount']==='279067.95'
+        && $beforeBank['statement']['reason']==='Verified statement' && !$beforeBank['invoice']
+        && $beforeBank['received']==='0.00' && $beforeBank['free']==='0.00' && !$beforeBank['moves'],
+        'One statement record must retain its provenance without creating an invoice, a payment or a transferable balance.');
     $makeFile=static function(string $entity,int $id,string $kind) use($db,&$paths): void {
         $file=bin2hex(random_bytes(16));
         $name=$file.'.pdf';
@@ -84,7 +111,8 @@ try {
     $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('rental_bank_payment_identity',?,?,1)")
         ->execute([$key,Importer::json(['payment_id'=>$payment,'sha256'=>hash('sha256','test bank receipt')])]);
     $proof=SecurityDeposit::read($db,$old);
-    check($proof['received']==='100000.00' && !$proof['unverified'] && $proof['free']==='100000.00',
+    check($proof['received']==='100000.00' && !$proof['unverified'] && $proof['free']==='100000.00'
+        && $proof['statement']['amount']==='279067.95',
         'An identified, allocated bank receipt is real coverage.');
     echo "PASS deposit evidence, exact refund purpose and D20 linkage across a gap.\n";
 } finally {
