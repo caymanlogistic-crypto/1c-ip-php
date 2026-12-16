@@ -1,0 +1,107 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__).'/app/bootstrap.php';
+
+use App\{Auth,DB};
+use Modules\Integrations\{Config,Support,YakovlevImport};
+use Modules\Rental\{InvoiceBatch,InvoiceBatchCard};
+
+function expectBatch(bool $condition, string $message): void
+{
+    if (!$condition) throw new RuntimeException($message);
+}
+
+$db = DB::pdo();
+expectBatch(PHP_SAPI === 'cli' && !getenv('APP_STAND')
+    && $db->query('SELECT DATABASE()')->fetchColumn() === 'ip_ya_php_scratch_rent_batch',
+    'Use the isolated rent batch fixture database.');
+
+$db->beginTransaction();
+try {
+    $actor = $db->prepare('INSERT INTO users(username,name,role,password_hash,active) VALUES(?,?,?,?,1)');
+    $accounts = [];
+    foreach (['admin'=>'Администратор','manager'=>'Менеджер'] as $role=>$label) {
+        $username = 'rent-batch-'.$role;
+        $password = bin2hex(random_bytes(16));
+        $actor->execute([$username,$label,$role,password_hash($password,PASSWORD_DEFAULT)]);
+        $accounts[$role] = compact('username','password');
+        if ($role === 'admin') $adminId = (int)$db->lastInsertId();
+        else $managerId = (int)$db->lastInsertId();
+    }
+
+    $partyRef = Support::uuid();
+    $contractRef = Support::uuid();
+    $party = $db->prepare('INSERT INTO parties(id,name,source_json) VALUES(901001,?,?)');
+    $party->execute(['Учебный арендатор',Support::json(['source_party_guid'=>$partyRef])]);
+    $contract = $db->prepare("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
+        VALUES(901002,'УЧ-52',901001,'2026-01-01','2027-12-31','active','parking','{}')");
+    $contract->execute();
+    $mapping = $db->prepare("INSERT INTO rental_source_bindings
+        (namespace,collection,source_id,entity_type,entity_id,relation_kind,evidence_json,mapping_hash)
+        VALUES('batch-fixture','Catalog_ДоговорыКонтрагентов',?,'contract',901002,'rental_contract','{}',?)");
+    $mapping->execute([$contractRef,str_repeat('a',64)]);
+
+    $archive = $db->prepare("INSERT INTO external_documents
+        (id,provider,source_id,account_id,document_date,number,title,amount,status,raw_sha256,raw_path,batch_id)
+        VALUES(?,?,?,'invoices','2026-12-04',?,'Учебный счёт','126000.00',?,?,?,?)");
+    $original = static function(string $number,string $status,string $party,string $month) use($archive,$contractRef): string {
+        $ref = Support::uuid();
+        $raw = Support::json(['fields'=>['record'=>[
+            'Ref_Key'=>$ref,'Контрагент_Key'=>$party,'ДоговорКонтрагента_Key'=>$contractRef,
+            'СуммаВключаетНДС'=>true,'Услуги'=>[[
+                'Содержание'=>'Арендная плата за парковочное машино-место 1.7 за '.$month.' 2027 г.',
+                'Сумма'=>'126000.00','СуммаНДС'=>'6000.00',
+            ]],
+        ]]]);
+        $path = Config::store()->put('invoice-fixture',$raw);
+        $archive->execute([Support::uuid(),YakovlevImport::PROVIDER,'invoices:'.$ref,$number,$status,
+            hash('sha256',$raw),$path,Support::uuid()]);
+        return $ref;
+    };
+    $ref = $original('УЧ-СЧ-52','Проведён',$partyRef,'январь');
+    $original('УЧ-ОТМЕНЁН','Не проведён',$partyRef,'январь');
+    $original('УЧ-ЧУЖОЙ','Проведён',Support::uuid(),'январь');
+    $original('УЧ-ФЕВРАЛЬ','Проведён',$partyRef,'февраль');
+
+    $_SESSION=['user_id'=>$adminId,'auth_version'=>(int)Auth::activeUser($adminId)['auth_version']];
+    $_GET=['period'=>'2027-01'];
+    $contracts = InvoiceBatch::contracts($db);
+    $known = InvoiceBatch::archivedInvoices($db,$contracts,'2027-01');
+    $row = InvoiceBatch::row($db,$contracts[0],'2027-01',$known[901002]);
+    expectBatch(count($row['existing'])===1 && $row['existing'][0]['amount']==='126000.00'
+        && !isset($row['token']),'An archive-only January bill must block duplicate preparation.');
+    $html = InvoiceBatchCard::page();
+    expectBatch(str_contains($html,'УЧ-СЧ-52') && !str_contains($html,'УЧ-ОТМЕНЁН')
+        && !str_contains($html,'УЧ-ЧУЖОЙ') && !str_contains($html,'УЧ-ФЕВРАЛЬ'),'Preview must show only the matching January bill.');
+    try {
+        InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901002=>str_repeat('a',64)]]);
+        throw new LogicException('Expected stale preview rejection.');
+    } catch (RuntimeException $error) {
+        expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'уже покрыт'),'Saving must recheck the archived bill.');
+    }
+    expectBatch((int)$db->query('SELECT COUNT(*) FROM invoices')->fetchColumn()===0,'A rejected package must leave no invoice.');
+
+    $local = $db->prepare("INSERT INTO invoices (id,number,contract_id,kind,period,amount,issued,due,status,source_json)
+        VALUES(901003,'УЧ-СЧ-52',901002,'Аренда','2027-01','126000.00','2026-12-04','2026-12-25','active',?)");
+    $local->execute([Support::json(['Ref_Key'=>$ref])]);
+    $known = InvoiceBatch::archivedInvoices($db,$contracts,'2027-01');
+    $row = InvoiceBatch::row($db,$contracts[0],'2027-01',$known[901002]);
+    expectBatch(count($row['existing'])===1 && $row['existing'][0]['id']===901003,
+        'An archived original and its ERP card must be shown as one bill.');
+
+    $_SESSION=['user_id'=>$managerId,'auth_version'=>(int)Auth::activeUser($managerId)['auth_version']];
+    try {
+        InvoiceBatchCard::page();
+        throw new LogicException('Expected forbidden preview.');
+    } catch (RuntimeException $error) {
+        expectBatch($error->getCode()===403,'Manager must not be able to open the finance preview.');
+    }
+    if (($argv[1] ?? '') === '--browser-fixture') {
+        $db->commit();
+        file_put_contents(APP_ROOT.'/.local/rent-batch-test-login.json',Support::json($accounts));
+    }
+    echo "Invoice batch archive, linked copy, filters, permissions and duplicate prevention: PASS\n";
+} finally {
+    if ($db->inTransaction()) $db->rollBack();
+}

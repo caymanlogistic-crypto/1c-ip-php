@@ -79,8 +79,10 @@ final class InvoiceBatchCard
             .'<th scope="col">Сумма</th><th scope="col">Дата выпуска</th><th scope="col">Срок оплаты</th>'
             .'<th scope="col">Счёт</th><th scope="col">Причина исключения</th></tr></thead><tbody>';
         $eligible = false;
-        foreach (InvoiceBatch::contracts($db) as $contract) {
-            $row = InvoiceBatch::row($db,$contract,$period);
+        $contracts = InvoiceBatch::contracts($db);
+        $archived = InvoiceBatch::archivedInvoices($db,$contracts,$period);
+        foreach ($contracts as $contract) {
+            $row = InvoiceBatch::row($db,$contract,$period,$archived[(int)$contract['id']] ?? []);
             $eligible = $eligible || isset($row['token']);
             $body .= self::rows($row,$period);
         }
@@ -111,7 +113,11 @@ final class InvoiceBatchCard
             .'<div>'.RentalUI::button('График',self::route($period,$id)).'</div>';
         $invoices = '';
         foreach ($row['existing'] as $invoice) {
-            $invoices .= '<div>'.RentalUI::button($invoice['number'],'/rental/invoice?id='.$invoice['id']).'</div>';
+            $numberLink = $invoice['id'] === null ? View::e($invoice['number'])
+                : RentalUI::button($invoice['number'],'/rental/invoice?id='.$invoice['id']);
+            $detail = empty($invoice['archived']) ? '' : '<div class="registry-ui-secondary">'
+                .View::e('1С · '.implode(' / ',$invoice['periods']).' · '.Documents::amountText($invoice['amount']).' ₽').'</div>';
+            $invoices .= '<div>'.$numberLink.$detail.'</div>';
         }
         $documents = $row['documents'] ?: [['periods'=>$row['months'],'quote'=>$row['estimate'] ?? ($row['existing'][0] ?? [])]];
         $output = '';

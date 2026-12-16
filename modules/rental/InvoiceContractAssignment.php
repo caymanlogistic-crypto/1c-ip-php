@@ -28,6 +28,20 @@ final class InvoiceContractAssignment
         return array_map(Support::decode(...), $query->fetchAll(PDO::FETCH_KEY_PAIR));
     }
 
+    public static function contractBindings(PDO $db): array
+    {
+        return $db->query("SELECT DISTINCT source_id,entity_id FROM rental_source_bindings
+            WHERE entity_type='contract' AND collection='Catalog_ДоговорыКонтрагентов' AND relation_kind='rental_contract'")
+            ->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN);
+    }
+
+    public static function resolveContractId(array $archive, array $bindings, array $assignments): ?int
+    {
+        $assigned = self::contractId($archive, $assignments[$archive['id']] ?? null);
+        $ids = $bindings[$archive['contract_ref'] ?? ''] ?? [];
+        return $assigned ?? (count($ids) === 1 ? (int)$ids[0] : null);
+    }
+
     public static function contractId(array $archive, ?array $assignment): ?int
     {
         return $assignment && ($assignment['sha256'] ?? null) === $archive['raw_sha256']
