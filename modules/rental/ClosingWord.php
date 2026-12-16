@@ -15,7 +15,7 @@ final class ClosingWord
         'apartment-termination'=>'d798366e073183d2cf336857d3258349db264f4efd16ce0885958e1adc02a599',
         'apartment-termination-penalty'=>'4310b4cf6029107d45add32b17bae75863253f7a632b5d1fba9b8e461769a2cf',
         'office-return'=>'c8a85ee02979b8b387bb0f3bad7c6c8ee8534006224f7f5d9319634eda285754',
-        'office-termination-recontract'=>'32c655b4c52c8701197155993c23ded1702ef71114269062c4d1e5607b5dd1de',
+        'office-termination-recontract'=>'88528cb24db230d13d1cb99a364d53aac845f48b0bd6604b113e1e5603a24cef',
         'office-termination-penalty'=>'ba6d66d7779bd9b16a181d2ef84dab2424d2b25c78a411e8fd599b1ba8021e26',
         'office-termination'=>'f6c306938f2f0f5e4153fab1432ea0ef7a5630edde9e58b51e6c144d4fe5c267',
     ];
