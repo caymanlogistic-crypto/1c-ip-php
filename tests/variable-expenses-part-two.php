@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,OnecMapping,Support};
-use Modules\Rental\{Documents,Importer,Service,VariableExpensePrint,VariableExpenseInvoice,VariableExpenseIssue,VariableExpensePartTwo,VariableExpensePrimary,VariableExpenseReport,VariableExpenseRules,
+use Modules\Rental\{Documents,Importer,Service,VariableExpensePrint,VariableExpenseInvoice,VariableExpenseIssue,VariableExpensePartTwo,VariableExpensePrimary,VariableExpenseReport,VariableExpenseRules,VariableExpenseWasteDocument,
     VariableExpenseInvoiceLines,VariableExpenseRulesPage,VariableExpenseScope,VariableExpenses,VariableExpensesPage,VariableExpenseUpd};
 
 function expectPartTwo(bool $condition,string $message): void
@@ -26,11 +26,13 @@ function expectSettingsForbidden(callable $request,string $message): void
 
 $db=DB::pdo();
 expectPartTwo(PHP_SAPI==='cli' && !getenv('APP_STAND') && !getenv('IPPHP_ALLOW_EXTERNAL')
-    && $db->query('SELECT DATABASE()')->fetchColumn()==='ip_ya_php_scratch_variable_expenses_test',
+    && in_array($db->query('SELECT DATABASE()')->fetchColumn(),
+        ['ip_ya_php_scratch_variable_expenses_test','ip_ya_php_scratch_waste_diadoc'],true),
     'Use a separate variable expenses fixture database without provider profiles.');
 $scope=VariableExpenseScope::Second;
 $month=VariableExpenses::MONTH;
 $browser=($argv[1] ?? '')==='--browser-fixture';
+$wasteBrowser=($argv[1] ?? '')==='--waste-archive-browser-fixture';
 $settingsPath=APP_ROOT.'/.local/onec-yakovlev-variable-expenses-2026-11-part-2.json';
 expectPartTwo(!is_file($settingsPath),'Remove the local provider profile before running the fixtures.');
 $db->beginTransaction();
@@ -446,6 +448,65 @@ try {
     $fromArchive=VariableExpenses::registry($db,$month,$scope)['supplierSources']['mosenergo:77660001012119'];
     expectPartTwo(count($fromArchive['rows'])===2 && $fromArchive['amount']==='300.00'
         && $fromArchive['pdf']===$primary['pdf'],'Primary confirmation stores the exact archived original and preserves source rows.');
+
+    $current=\Modules\Rental\UpdEvidence::fact($db,VariableExpensePrimary::FACT,$month);
+    unset($current['documents'][VariableExpenseWasteDocument::SOURCE]);
+    $fact->execute([VariableExpensePrimary::FACT,$month,Importer::json($current)]);
+    $wasteXml=<<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<Файл ВерсФорм="5.03">
+  <Документ Функция="ДОП">
+    <СвСчФакт НомерДок="ЗАО-0069328" ДатаДок="30.11.2026">
+      <СвПрод><ИдСв><СвЮЛУч ИННЮЛ="9706038813"/></ИдСв></СвПрод>
+      <СвПокуп><ИдСв><СвИП ИННФЛ="390613939405"/></ИдСв></СвПокуп>
+    </СвСчФакт>
+    <ТаблСчФакт>
+      <СведТов НаимТов="Услуги по обращению с ТКО за ноябрь 2026 г." КолТов="20.86670" ЦенаТов="976.49"
+          СтТовБезНДС="20376.12" НалСт="без НДС" СтТовУчНал="20376.12"/>
+      <ВсегоОпл СтТовБезНДСВсего="20376.12" СтТовУчНалВсего="20376.12"/>
+    </ТаблСчФакт>
+  </Документ>
+</Файл>
+XML;
+    $xmlFile=$db->prepare("INSERT INTO external_files
+        (id,document_id,source_id,filename,mime,sha256,byte_size,private_path,provenance)
+        VALUES(?,?,?,'original.xml','application/xml',?,?,?,'original')");
+    $archiveOriginal=static function(string $source,string $number,string $xml) use($doc,$xmlFile,$store): array {
+        $id=Support::uuid();
+        $name=Support::uuid();
+        $raw=Importer::json(['amount'=>'20376.12']);
+        $doc->execute([$id,'diadoc',$source,'2026-12-01',$number,'20376.12',hash('sha256',$raw),$store->put('raw',$raw),$id]);
+        $xmlFile->execute([$name,$id,$name,hash('sha256',$xml),strlen($xml),$store->put('native',$xml)]);
+        return [$id,$name];
+    };
+    $archiveOriginal(Support::uuid().'/'.Support::uuid(),'Счёт к УПД',$wasteXml);
+    expectPartTwo(VariableExpenseWasteDocument::read($db)===null,'The invoice with the same amount cannot become the waste source.');
+    [$wasteDocument,$original]=$archiveOriginal('27996b1d-d58a-42e4-a081-fdcf0aba99e5/b2ef0621-6af9-4033-a128-37eefba88faa',
+        'ЗАО-0069328',str_replace('390613939405','390613939406',$wasteXml));
+    expectPartTwo(VariableExpenseWasteDocument::read($db)===null,'A primary document with a different buyer does not enter the calculation.');
+    $db->prepare('UPDATE external_files SET sha256=?,private_path=?,byte_size=? WHERE id=?')
+        ->execute([hash('sha256',$wasteXml),$store->put('native',$wasteXml),strlen($wasteXml),$original]);
+    $waste=VariableExpenses::registry($db,$month,$scope);
+    $source=$waste['supplierSources'][VariableExpenseWasteDocument::SOURCE];
+    $lines=array_values(array_filter($waste['groups'][1032]['rooms'][414]['line_allocations'],
+        static fn(array $line): bool=>$line['service']==='waste'));
+    expectPartTwo($source['received'] && $source['amount']==='20376.12' && $source['payable']==='20376.12'
+        && $source['rows'][0]['quantity']==='20.866700' && $source['rows'][0]['rate']==='976.49'
+        && $source['document']===$wasteDocument && $source['original']===$original
+        && count($lines)===1 && $lines[0]['gross']==='399.51','The selected source contributes the exact rate, volume and one allocated line: '
+        .Importer::json(['amount'=>$source['amount'],'rows'=>$source['rows'],'gross'=>array_column($lines,'gross')]));
+    $_GET=[];
+    $html=VariableExpensesPage::page($month,$scope);
+    expectPartTwo(str_contains($html,'УПД № ЗАО-0069328 · 20 376,12 ₽')
+        && str_contains($html,'/connections/diadoc?document='.$wasteDocument),
+        'The registry links to the original archive record next to the waste amount.');
+    if ($wasteBrowser) {
+        $db->commit();
+        echo "Local browser fixture ready with the archived waste document.\n";
+        exit;
+    }
+    $db->prepare("UPDATE external_documents SET status='Аннулирован' WHERE id=?")->execute([$wasteDocument]);
+    expectPartTwo(VariableExpenseWasteDocument::read($db)===null,'An annulled primary document cannot supply the waste amount.');
     echo "Part two: sources, formulas, dates, roles, settings, PDF and 1C/UPD totals, queue and rollback, supplier report OK\n";
 } catch (Throwable $error) {
     fwrite(STDERR,$error->getMessage().':'.$error->getLine().PHP_EOL);

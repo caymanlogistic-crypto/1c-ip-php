@@ -149,7 +149,8 @@ final class VariableExpensePartTwo
                     }
                 }
             } else {
-                $source=self::reviewedReceipt($db,$rule,$confirmed['documents'][$id] ?? []);
+                $archived=$id===VariableExpenseWasteDocument::SOURCE ? VariableExpenseWasteDocument::read($db) : null;
+                $source=$archived ?? self::reviewedReceipt($db,$rule,$confirmed['documents'][$id] ?? []);
             }
             $account=$provider==='mosvodokanal'?(self::WATER[$key] ?? $key):$key;
             $sources[$id]=$source+['account'=>$account,'source_id'=>$id,'rows'=>null];
