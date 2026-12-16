@@ -461,10 +461,10 @@ final class VariableExpensesPage
         if (($rounding['allowed'] ?? true)===false) {
             return '<span class="registry-ui-error">'.View::e(self::roundingProblem($rounding)).'</span>';
         }
-        if (!empty($group['rule_review'])) return '<span class="registry-ui-error">Проверьте новую редакцию расчёта.</span>';
         if (!empty($group['invoice_format_problem'])) {
-            return '<span class="registry-ui-error">'.View::e($group['invoice_format_problem']).'</span>';
+            return VariableExpensePartTwo::TARIFF_HOLD;
         }
+        if (!empty($group['rule_review'])) return 'Нужно подтвердить расчёт';
         if (VariableExpenses::pricingUnavailable($group)) {
             return '<span class="registry-ui-error">'.(isset($group['preview_total']) ? 'Предпросмотр готов. ' : '')
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
@@ -788,7 +788,8 @@ final class VariableExpensesPage
                     ? View::e(implode(' ',array_map(self::reviewLabel(...),$group['needs'] ?? [])) ?: 'Уточните договор и даты аренды.')
                     : 'Нужно сверить данные',
                 ($rounding['allowed'] ?? true)===false && $amount!=='0.00'=>View::e(self::roundingProblem($rounding)),
-                !empty($group['invoice_format_problem']) && $amount!=='0.00'=>View::e($group['invoice_format_problem']),
+                !empty($group['invoice_format_problem']) && $amount!=='0.00'=>VariableExpensePartTwo::TARIFF_HOLD,
+                !empty($group['rule_review'])=>'Нужно подтвердить расчёт',
                 VariableExpenses::pricingUnavailable($group) && $amount!=='0.00'=>'Нужно сверить строки квитанций и услуги в 1С',
                 $amount===null=>'Сумма счёта пока недоступна',
                 $amount==='0.00'=>'Счёт не требуется',

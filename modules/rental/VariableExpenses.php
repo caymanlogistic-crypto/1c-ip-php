@@ -214,6 +214,7 @@ final class VariableExpenses
     {
         $scope=VariableExpenseScope::Second;
         $positions=VariableExpensePartTwo::offices($ruleState['rules']);
+        $affectedRevisions=VariableExpenseRules::affectedRevisions($db,$month,$ruleState,$positions);
         $objects=$db->query("SELECT o.id,o.name,o.area,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id
             WHERE c.number IN (".implode(',',array_map($db->quote(...),array_unique(array_column($positions,'cadastre')))).') ORDER BY o.id')->fetchAll();
         $byCadastre=[];
@@ -334,11 +335,10 @@ final class VariableExpenses
             $group['basis']=hash('sha256',Importer::canonicalJson([$scope->value,$month,$basis,$group['conflicts']]));
             $key=$month.':'.$id;
             $group['saved']=Importer::decodeExact($facts[$key] ?? '{}');
-            foreach ($ruleState['changed'] as $changed) {
-                if (array_intersect(array_keys($group['rooms']),$changed)) {
-                    $group['rule_review']=($group['saved']['review_basis'] ?? '')!==$group['basis'];
-                    break;
-                }
+            if (array_intersect_key($affectedRevisions,$group['rooms'])) {
+                $group['effective_review_basis']=self::effectiveReviewBasis($scope,$month,$basis,$group['conflicts']);
+                $group['rule_review']=($group['saved']['review_basis'] ?? '')!==$group['basis']
+                    && ($group['saved']['effective_review_basis'] ?? '')!==$group['effective_review_basis'];
             }
             unset($facts[$key]);
             if ($group['ready']) {
@@ -415,6 +415,30 @@ final class VariableExpenses
             if ($error instanceof \PDOException) throw $error;
             $group[$kind.'_calculation_failed']=true;
         }
+    }
+
+    private static function effectiveReviewBasis(VariableExpenseScope $scope,string $month,array $rooms,array $conflicts): string
+    {
+        foreach ($rooms as &$room) {
+            $room['line_allocations']=array_map(self::effectiveRuleTerms(...),$room['line_allocations']);
+            foreach ($room['explanation'] as &$item) {
+                $item['rule']=self::effectiveRuleTerms($item['rule']);
+                $item['lines']=array_map(self::effectiveRuleTerms(...),$item['lines']);
+            }
+            unset($item);
+        }
+        unset($room);
+        return hash('sha256',Importer::canonicalJson([$scope->value,$month,$rooms,$conflicts]));
+    }
+
+    private static function effectiveRuleTerms(array $row): array
+    {
+        unset($row['revision'],$row['reference'],$row['area'],$row['area_override'],$row['manual_percentage']);
+        if (($row['mode'] ?? null)==='area') {
+            $row['share']=bcdiv($row['numerator'],$row['denominator'],30);
+            unset($row['numerator'],$row['denominator']);
+        }
+        return $row;
     }
 
     public static function rounding(array $group): ?array
@@ -710,6 +734,7 @@ final class VariableExpenses
                 throw new RuntimeException('Подтверждение редакции расчёта недоступно.',409);
             }
             $saved['basis']=$saved['review_basis']=$group['basis'];
+            $saved['effective_review_basis']=$group['effective_review_basis'];
             $message='Новая редакция расчёта подтверждена.';
         } else {
             if (!isset($saved['invoice_number'])) {
