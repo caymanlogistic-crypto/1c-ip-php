@@ -106,9 +106,9 @@ final class VariableExpensesPage
             $queue=$this->issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract,$updBusy);
             Http::json(['busy'=>$busy || $updBusy,'statuses'=>$statuses,'customerCharges'=>$customerCharges,'rowActions'=>$rowActions,
                 'toolbar'=>$this->issueToolbar($month,$flag,$issueEnabled,$busy,$batch,$updEnabled,$updBatch,$updBusy),'queue'=>$queue,
-                'progress'=>self::singleProgress($batch,$busy),'updQueue'=>$this->updQueue($month,$flag,$registry['groups'],
+                'progress'=>self::operationProgress($batch,$busy),'updQueue'=>$this->updQueue($month,$flag,$registry['groups'],
                     array_intersect_key($jobs,$settings['billing'] ?? []),$updBatch,$updBusy,$busy,$updEnabled),
-                'updProgress'=>self::singleProgress($updBatch,$updBusy,true)]);
+                'updProgress'=>self::operationProgress($updBatch,$updBusy,true)]);
         }
         if (($_GET['upd_rollback_review'] ?? null)==='1') {
             if (!$canManage || !$updEnabled) throw new RuntimeException('Откат УПД недоступен.',403);
@@ -119,7 +119,7 @@ final class VariableExpensesPage
             if (!$canManage || !$updEnabled) throw new RuntimeException('Выпуск УПД недоступен.',403);
             $queue=$this->updQueue($month,$flag,$registry['groups'],array_intersect_key($jobs,$settings['billing']),
                 $updBatch,$updBusy,$busy,$updEnabled);
-            $showProgress=count($updBatch['targets'] ?? [])===1 && ($updBusy || ($_GET['progress'] ?? '')==='1');
+            $showProgress=!empty($updBatch['targets']) && ($updBusy || ($_GET['progress'] ?? '')==='1');
             return RentalUI::reviewModal('Выпуск УПД по переменным расходам за ноябрь',
                 '<p class="registry-ui-modal-help">'.($this->scope===VariableExpenseScope::Second
                     ? 'Сначала выпустите счёт в 1С. После этого по нему можно оформить УПД.'
@@ -134,7 +134,7 @@ final class VariableExpensesPage
         if (($_GET['issue'] ?? null)==='1') {
             if (!$canManage) throw new RuntimeException('Действие недоступно для этой роли.',403);
             $queue=$this->issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract,$updBusy);
-            $showProgress=count($batch['targets'] ?? [])===1 && ($busy || ($_GET['progress'] ?? '')==='1');
+            $showProgress=!empty($batch['targets']) && ($busy || ($_GET['progress'] ?? '')==='1');
             return RentalUI::reviewModal('Выпуск счетов за ноябрь',
                 ($this->scope===VariableExpenseScope::First
                     ? '<p class="registry-ui-modal-help">ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.</p>'
@@ -733,10 +733,12 @@ final class VariableExpensesPage
         return RentalUI::alert($status,'Окно и страницу можно закрыть. ERP продолжит работу.',filled:true);
     }
 
-    private static function singleProgress(array $batch,bool $busy,bool $upd=false): ?array
+    private static function operationProgress(array $batch,bool $busy,bool $upd=false): ?array
     {
         $targets=$batch['targets'] ?? [];
-        if (count($targets)!==1 || !isset($batch['jobs'][$targets[0]])) return null;
+        if (!$targets) return null;
+        if (count($targets)>1) return self::queueProgress($batch,$busy,$upd);
+        if (!isset($batch['jobs'][$targets[0]])) return null;
         $job=$batch['jobs'][$targets[0]];
         $progress=($job['progress']['batch'] ?? null)===$batch['key'] ? $job['progress'] : [];
         $events=$progress['events'] ?? [];
@@ -758,6 +760,42 @@ final class VariableExpensesPage
                 .' · договор № '.$job[$upd ? 'contract_number' : 'number'],
             'events'=>$events,'elapsedMs'=>$elapsed,'running'=>$busy,'message'=>$message,
             'failed'=>!$busy && in_array($job['state'],['failed','queued','running'],true)];
+    }
+
+    private static function queueProgress(array $batch,bool $busy,bool $upd): array
+    {
+        $rollback=!empty($batch['rollback']);
+        $title=$upd ? ($rollback?'Откат УПД':'Выпуск УПД') : ($rollback?'Откат счетов':'Выпуск счетов');
+        $numberKey=$upd?'contract_number':'number';
+        $started=1000*$batch['requested'];
+        $events=[];
+        $done=$failed=$elapsed=0;
+        $running=null;
+        foreach ($batch['targets'] as $target) {
+            $job=$batch['jobs'][$target] ?? [];
+            $progress=$job['progress'] ?? [];
+            if (($progress['batch'] ?? null)!==$batch['key']) continue;
+            $offset=max(0,($progress['started_at'] ?? $started)-$started);
+            $events[]=['type'=>'step','label'=>'Договор № '.$job[$numberKey],'elapsedMs'=>$offset];
+            $recorded=$progress['events'] ?? [];
+            $duration=end($recorded)['elapsedMs'] ?? 0;
+            $elapsed=max($elapsed,$offset+$duration);
+            if ($job['state']==='running') {
+                $running=$job[$numberKey];
+                continue;
+            }
+            $error=$job['state']==='failed';
+            $events[]=['type'=>'step-end','failed'=>$error,'durationMs'=>$duration,'elapsedMs'=>$offset+$duration];
+            $done++;
+            $failed+=(int)$error;
+        }
+        $count=count($batch['targets']);
+        $message='Обработано '.$done.' из '.$count;
+        if ($busy && $running!==null) $message.=' · в работе договор № '.$running;
+        if ($failed) $message.=' · ошибок '.$failed;
+        return ['batch'=>$batch['key'],'title'=>$title,'events'=>$events,'summary'=>true,
+            'elapsedMs'=>$busy ? max(0,(int)(microtime(true)*1000)-$started) : $elapsed,
+            'running'=>$busy,'message'=>$message,'failed'=>!$busy && ($failed>0 || $done!==$count)];
     }
 
     private function issueQueue(string $month,string $flag,array $groups,array $batch,array $jobs,array $ready,
