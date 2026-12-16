@@ -307,7 +307,20 @@ final class VariableExpensesPage
     private function previewLink(string $month,string $flag,int $id): string
     {
         $url=View::e(self::route($month,$flag,$this->scope).'&contract='.$id.'&invoice_preview=1');
-        return '<a class="btn btn-secondary" href="'.$url.'" target="_blank" rel="noopener">Предпросмотр счёта</a>';
+        $short=$this->scope===VariableExpenseScope::Second;
+        $label=$short?'Предпросмотр':'Предпросмотр счёта';
+        return '<a class="btn btn-secondary" href="'.$url.'" target="_blank" rel="noopener"'
+            .($short?' aria-label="Предпросмотр счёта"':'').'>'.$label.'</a>';
+    }
+
+    private static function areaReview(string $reason): bool
+    {
+        return str_starts_with($reason,'Уточните площадь офиса 404');
+    }
+
+    private static function reviewLabel(string $reason): string
+    {
+        return self::areaReview($reason)?'Подтвердите 76,3 м² для расчёта за ноябрь.':$reason;
     }
 
     private static function receiptCount(array $summary): string
@@ -421,7 +434,7 @@ final class VariableExpensesPage
     private static function status(array $room,?array $group,array $job,bool $rollback=false,bool $busy=false): string
     {
         if (!$group) return '<span class="'.($room['occupancy']==='check' ? 'registry-ui-error' : 'registry-ui-reason').'">'
-            .View::e($room['reason']).'</span>';
+            .View::e(self::reviewLabel($room['reason'])).'</span>';
         if ($job && $job['state']!=='rolled_back') return self::issueStatus($job,$rollback,$busy);
         $saved = $group['saved'];
         if (!empty($saved['invoice_number'])) {
@@ -438,7 +451,7 @@ final class VariableExpensesPage
         }
         if (VariableExpenses::confirmedAmount($group)==='0.00') return 'Счёт по договору не требуется.';
         if (!$group['ready'] && !empty($group['needs'])) {
-            return '<span class="registry-ui-error">'.View::e(implode(' ', $group['needs'])).'</span>';
+            return '<span class="registry-ui-error">'.View::e(implode(' ',array_map(self::reviewLabel(...),$group['needs']))).'</span>';
         }
         if (!$group['ready']) return '<span class="registry-ui-error">'
             .($group['conflicts'] ? 'Уточните, к какому договору относится помещение.' : 'Проверьте квитанции по договору.').'</span>';
@@ -589,11 +602,13 @@ final class VariableExpensesPage
                 'Сверьте карточку договора и периоды в таблице расчёта.','warning');
         }
         foreach ($group['needs'] as $reason) {
-            if (str_starts_with($reason,'Уточните площадь офиса 404')) {
+            if (self::areaReview($reason)) {
                 $admin=RoleService::canAdmin(Auth::user());
-                $body.=RentalUI::alert($reason,$admin
-                    ? 'Сверьте площадь с первичным основанием за ноябрь и подтвердите её в правилах офиса.'
-                    : 'Площадь подтверждает администратор.','warning');
+                $basis='В «СогласованиеFINAL.xlsx», строка 78, площадь для сдачи и ТКО составляет 76,3 м² (C78 и U78). '
+                    .'Кадастровая площадь в карточке и квитанции ПИК составляет 77,6 м² (D78).';
+                $body.=RentalUI::alert(self::reviewLabel($reason),$basis.' '.($admin
+                    ? 'В параметрах правила откройте «Исключение по площади», выберите офис 404, укажите 76,3 и нажмите «Проверить изменения».'
+                    : 'Площадь подтверждает администратор.'),'warning');
                 if ($admin) {
                     $url=VariableExpenseRulesPage::route($month,$flag,['office'=>'404']);
                     $body.='<p><a class="btn btn-secondary" href="'.View::e($url).'">Настройки расчёта · офис 404</a></p>';
@@ -769,7 +784,7 @@ final class VariableExpensesPage
                     .(!empty($group['manual_pdf']) ? '<div class="registry-ui-reason">'.self::MANUAL_PDF.'</div>' : ''),
                 $recorded!==null=>'<span class="registry-ui-success">Счёт в 1С № '.View::e($recorded).'</span>',
                 !$group['ready']=>$this->scope===VariableExpenseScope::Second
-                    ? View::e(implode(' ', $group['needs'] ?? []) ?: 'Уточните договор и даты аренды.')
+                    ? View::e(implode(' ',array_map(self::reviewLabel(...),$group['needs'] ?? [])) ?: 'Уточните договор и даты аренды.')
                     : 'Нужно сверить данные',
                 ($rounding['allowed'] ?? true)===false && $amount!=='0.00'=>View::e(self::roundingProblem($rounding)),
                 !empty($group['invoice_format_problem']) && $amount!=='0.00'=>View::e($group['invoice_format_problem']),
