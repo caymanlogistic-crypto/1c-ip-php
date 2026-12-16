@@ -11,6 +11,7 @@ final class LeaseRegistry
     {
         if (in_array($contract['status'],['closed','ended'],true)) return 'contracts-completed';
         if ($contract['status']==='cancelled') return 'approvals';
+        if (RusSteelLeaseLink::corrected($contract)) return 'contracts-active';
         if ($contract['finish_date']!==null && $contract['status']==='reconciling') return 'contracts-active';
         $raw=json_decode($contract['source_json'],true) ?: [];
         if (!RegistryState::managed($contract) && !empty($raw['imported'])) {

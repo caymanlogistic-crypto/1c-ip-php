@@ -13,6 +13,8 @@ final class RegistryState
     {
         if (ManagerPacketReview::pending($contract)) return ManagerPacketReview::STAGE;
         if (FinalSettlement::scheduled($contract)) return 'Подготовка расторжения';
+        if (RusSteelLeaseLink::corrected($contract)) return 'Действует';
+        if (RusSteelLeaseLink::cancelledDuplicate($contract)) return 'Аннулирован · дубль №163';
         $raw=json_decode($contract['source_json'],true) ?: [];
         if (!self::managed($contract) && empty($contract['finish_date'])) return $raw['sourceStatus'] ?? '—';
         return match($contract['status']) {

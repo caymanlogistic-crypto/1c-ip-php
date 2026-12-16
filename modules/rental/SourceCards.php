@@ -40,6 +40,7 @@ final class SourceCards {
         if (ContractApprovalPreview::available($c,$role)) return ContractApprovalPreview::render($c);
         if ($c['status']==='active') return ActiveLeaseCard::render($c);
         $managed = empty(json_decode($c['source_json'], true)['imported']);
+        $cancelledDuplicate=RusSteelLeaseLink::cancelledDuplicate($c);
         $rows = Controller::query("SELECT o.*,p.id plan_id FROM rental_objects o JOIN contract_objects co ON co.object_id=o.id "
             ."LEFT JOIN rental_facts p ON p.namespace='directory_object_plan' AND p.source_key=CAST(o.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AND p.operative=1 "
             ."WHERE co.contract_id=? ORDER BY o.id", [
@@ -58,7 +59,7 @@ final class SourceCards {
         $pairs = [
             [
                 'Стадия',
-                FinalSettlement::scheduled($c)?'Подготовка расторжения':Controller::status($c['status'])
+                ($cancelledDuplicate || FinalSettlement::scheduled($c))?RegistryState::stage($c):Controller::status($c['status'])
             ],
             [
                 'Ответственный',
@@ -98,7 +99,12 @@ final class SourceCards {
                 .'" target="_blank" rel="noopener">План помещения '.View::e($object['name']).'</a></p>';
         }
         $delivery=Delivery::presentation(\App\DB::pdo(),'contract',$id);
-        if ($delivery && $delivery['message']!=='') $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
+        if ($cancelledDuplicate) {
+            $body.=RentalUI::alert('Документы и доставка','Исходящий договор №184 аннулирован в Диадоке.')
+                .'<div class="demo-row">'.RentalUI::button('Открыть договор №163','/rental/contract?id='.RusSteelLeaseLink::ID).'</div>';
+        } elseif ($delivery && $delivery['message']!=='') {
+            $body.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
+        }
         $body.=PacketEdoDelivery::afterEmail(\App\DB::pdo(),'contract',$c);
         $actions = '';
         $body.=RentalUI::notice();
