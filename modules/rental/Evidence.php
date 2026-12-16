@@ -105,6 +105,7 @@ final class Evidence {
             $objects,
             $invoices,
             ...self::exceptionEvidence($p,$id),
+            ...(($continuation=FinalSettlement::read($p,$id)['continuation'] ?? [])?['archive_continuation'=>$continuation]:[]),
             ...( ($parts = PartTerms::signatureTerms($p, 'contract', $id))?['part_terms' => $parts]:[]),
             ...( ($state = \App\BillingPartTerms::state($p, 'contract', $id))!==null?['part_state' => $state]:[]),
         ]));
