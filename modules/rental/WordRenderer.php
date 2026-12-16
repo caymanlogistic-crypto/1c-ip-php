@@ -129,7 +129,6 @@ final class WordRenderer
         $sourcePath=realpath($source);
         if (!$sourcePath || is_link($source) || !preg_match('/^[a-f0-9]{64}$/D',$expectedSha)
             || !hash_equals($expectedSha,hash_file('sha256',$sourcePath))) throw new RuntimeException('Исходный Word изменился.');
-        DocxTemplate::validate($sourcePath,20*1024*1024);
         $job=self::child($root,'rental-word-'.bin2hex(random_bytes(12)));
         $input=self::child($job,'input');
         $profile=self::child($job,'profile');
@@ -137,6 +136,8 @@ final class WordRenderer
         $output=self::child($job,'output');
         $copy=$input.'/document.docx';
         if (!copy($sourcePath,$copy) || !hash_equals($expectedSha,hash_file('sha256',$copy))) throw new RuntimeException('Не удалось сохранить точный Word для обработки.');
+        DocxTemplate::preparePdfInput($copy,20*1024*1024);
+        $inputSha=hash_file('sha256',$copy);
         $arguments=[
             $executable,'-env:UserInstallation='.self::fileUrl($profile),
             '--headless','--nologo','--nodefault','--norestore',
@@ -162,13 +163,13 @@ final class WordRenderer
         if (is_link($pdf) || filesize($pdf)>20*1024*1024) {
             throw new RuntimeException('Обработчик Word создал недопустимый PDF.',5205);
         }
-        if (!hash_equals($expectedSha,hash_file('sha256',$sourcePath)) || !hash_equals($expectedSha,hash_file('sha256',$copy))) {
+        if (!hash_equals($expectedSha,hash_file('sha256',$sourcePath)) || !hash_equals($inputSha,hash_file('sha256',$copy))) {
             throw new RuntimeException('Исходный Word изменился при обработке.');
         }
         Documents::validateFile($pdf,'pdf');
         $receipt=[
             'schema'=>1,'project_id'=>self::PROJECT,'engine'=>'LibreOffice writer_pdf_Export',
-            'executable_sha256'=>$pin,'executable_binary_sha256'=>$enginePin,'source_sha256'=>$expectedSha,'output_sha256'=>hash_file('sha256',$pdf),
+            'executable_sha256'=>$pin,'executable_binary_sha256'=>$enginePin,'source_sha256'=>$expectedSha,'render_input_sha256'=>$inputSha,'output_sha256'=>hash_file('sha256',$pdf),
             'source_bytes'=>filesize($sourcePath),'output_bytes'=>filesize($pdf),'profile'=>$profile,
             'process'=>$process,'global_environment_changed'=>false,'original_unchanged'=>true,
         ];

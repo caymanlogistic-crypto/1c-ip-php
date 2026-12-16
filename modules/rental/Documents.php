@@ -268,7 +268,7 @@ final class Documents {
                 $baseline = $type === 'contract' && !$serviceDoc && !$guarantee && !$expiry?Evidence::signature($p, $id):null;
                 $filename = mb_substr(basename($f['name']), 0, 250);
                 $sha=hash_file('sha256',$f['tmp_name']);
-                if ($kind==='lawyer-file' && $type==='document') {
+                if ($type==='document' && in_array($kind,['lawyer-file','signed-addendum'],true)) {
                     $previous=Evidence::findLatest($p,$type,$id,$kind,$version);
                     if ($previous && $previous['filename']===$filename && hash_equals($previous['sha256'],$sha)) {
                         Evidence::integrity($previous);
@@ -370,6 +370,7 @@ final class Documents {
         }
         $state['stage']='redirect';
         if ($kind==='lawyer-file' && $type==='document') Http::redirect('/rental/addendum-action?id='.$id.'&action=document.legal');
+        if ($kind==='signed-addendum' && $type==='document') Http::redirect('/rental/addendum-action?id='.$id.'&action=document.sign');
         if ($serviceDoc) Http::redirect('/rental/service?id='.$serviceKey);
         if ($guarantee) Http::redirect(DebtFollowUpCard::route($invoiceId));
         if ($expiry) Http::redirect(ExpiryNoticeCard::route($id,(string)$_POST['notice_end']));
