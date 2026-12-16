@@ -203,7 +203,11 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         'signer_genitive'=>'Мокрецова Юрия Васильевича',
         'signer_position'=>'Генеральный Директор',
         'signer_basis'=>'Устав',
+        'ogrn'=>'1027700123456',
     ]));
+    $db->prepare("UPDATE parties SET legal_address='Москва, учебный юридический адрес',kpp='770101001' WHERE id=?")->execute([$officeParty]);
+    $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
+        VALUES(?,'Учебный банк','40702810000000000001','044525001','30101810000000000001',1,'{}')")->execute([$officeParty]);
     foreach ([$id=>['apartment',['return','termination','termination-penalty']],$officeId=>['office',['return','termination',
         'termination-penalty','termination-recontract']]] as $contractId=>[$type,$variants]) {
         $db->prepare("UPDATE contracts SET status='reconciling',finish_date='2027-10-31' WHERE id=?")->execute([$contractId]);
@@ -214,6 +218,7 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         actor('accountant');
         ok(ClosingWord::links($closing,true)==='' && ClosingWord::links($closing,false)==='',
             'Accountant stays outside the editable closing forms');
+        actor('manager');
         foreach ($variants as $variant) {
             $path=$out.'/'.$type.'-'.$variant.'.docx';
             ClosingWord::build($db,$closing,$variant,$path);
@@ -226,6 +231,31 @@ function assertNailForms(PDO $db,array &$created,string $out): void
                 ok(str_contains($text,'именуемое далее «Арендатор», в лице генерального директора Мокрецова Юрия Васильевича, действующего на основании Устава')
                     && !str_contains($text,'от имени которого действует') && str_contains($text,'Мокрецов Ю.В.'),
                     'Office termination uses the recorded genitive name in the heading and initials in the signature');
+                ok(str_contains($text,'ОГРН: 1027700123456') && str_contains($text,'КПП: 770101001')
+                    && str_contains($text,'Москва, учебный юридический адрес')
+                    && str_contains($text,'40702810000000000001 в Учебный банк'),
+                    'Every office termination form fills the tenant requisites');
+                if ($variant==='termination-recontract') {
+                    ok(str_contains($text,'№ __________ от __________'),'Unlinked replacement stays editable');
+                    $successor=(int)$db->query('SELECT MAX(id)+1 FROM contracts')->fetchColumn();
+                    $db->prepare("INSERT INTO contracts(id,number,party_id,document_date,start_date,end_date,amount,status,signed,source_json)
+                        VALUES(?,'QA-86-NEXT',?,'2027-10-25','2027-11-01','2028-10-31',10000,'active',1,'{}')")
+                        ->execute([$successor,$officeParty]);
+                    $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)")
+                        ->execute([\Modules\Rental\ExpiryContinuation::NS,\Modules\Rental\ExpiryNotice::key($contractId,$closing['end_date']),
+                            Importer::json(['kind'=>'contract','id'=>$successor])]);
+                    $linked=$out.'/office-termination-recontract-linked.docx';
+                    ClosingWord::build($db,$closing,$variant,$linked);
+                    $linkedText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($linked),'text'));
+                    ok(str_contains($linkedText,'№ QA-86-NEXT от 25.10.2027'),'A linked replacement fills its own number and date');
+                    $db->prepare('UPDATE contracts SET party_id=? WHERE id=?')
+                        ->execute([Service::get($db,'contracts',$id)['party_id'],$successor]);
+                    $unrelated=$out.'/office-termination-recontract-unrelated.docx';
+                    ClosingWord::build($db,$closing,$variant,$unrelated);
+                    $unrelatedText=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($unrelated),'text'));
+                    ok(!str_contains($unrelatedText,'QA-86-NEXT') && str_contains($unrelatedText,'№ __________ от __________'),
+                        'A replacement with another tenant must never be printed');
+                }
             }
         }
         ok(Service::get($db,'contracts',$contractId)===$closing,'Closing drafts leave contract and dates untouched');
