@@ -443,7 +443,9 @@ final class YakovlevSandbox
             $headers[] = 'If-Match: '.$version;
         }
         $label = self::stepLabel($method,$group,$id,$posting);
-        $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting);
+        $creatingInvoice=$group==='invoice' && $method==='POST' && $id===null;
+        $timeout=$method==='GET' || (isset($this->closing['invoice']) && ($posting!==null || $creatingInvoice)) ? 90 : 24;
+        $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting,$timeout);
         return $trace && $this->progress ? $this->progress->measure($label,$send) : $send();
     }
 
@@ -467,7 +469,7 @@ final class YakovlevSandbox
         };
     }
 
-    private function send(string $method,string $url,array $headers,?array $body,?bool $posting): array
+    private function send(string $method,string $url,array $headers,?array $body,?bool $posting,int $timeout): array
     {
         if ($this->exchange!==null) return ($this->exchange)($method,$url,$headers,$body);
         // Reset request options. The handle can still reuse the demo connection opened by the access check.
@@ -480,7 +482,7 @@ final class YakovlevSandbox
             CURLOPT_HTTPHEADER=>$headers,CURLOPT_RESOLVE=>['1c.dltkmsk.ru:443:89.208.213.32'],
             CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_FOLLOWLOCATION=>false,
             CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,
-            CURLOPT_TIMEOUT=>$method==='GET' || ($posting!==null && isset($this->closing['invoice'])) ? 90 : 24,
+            CURLOPT_TIMEOUT=>$timeout,
             CURLOPT_WRITEFUNCTION=>static function($ch,string $data)use(&$bytes):int {
                 if (strlen($bytes)+strlen($data)>1048576) return 0;
                 $bytes .= $data;

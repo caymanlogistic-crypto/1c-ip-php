@@ -136,9 +136,9 @@ final class VariableExpensesPage
             $queue=$this->issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract,$updBusy);
             $showProgress=count($batch['targets'] ?? [])===1 && ($busy || ($_GET['progress'] ?? '')==='1');
             return RentalUI::reviewModal('Выпуск счетов за ноябрь',
-                '<p class="registry-ui-modal-help">'.($this->scope===VariableExpenseScope::Second
-                    ? 'В рабочей базе пробный выпуск создаёт реальные счета в 1С по готовым договорам выбранного контрагента. PDF сохраняются в черновиках Диадока.'
-                    : 'ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.').'</p>'
+                ($this->scope===VariableExpenseScope::First
+                    ? '<p class="registry-ui-modal-help">ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.</p>'
+                    : '')
                 .'<div data-expense-queue="'.View::e(self::route($month,$flag,$this->scope).'&issue_status=1').'" data-version="'.$queue['version'].'"'
                 .($showProgress ? ' data-expense-open-progress="'.View::e($batch['key']).'"' : '').'>'.$queue['body'].'</div>'
                 .YakovlevTestProgress::dialog('variable-expense-progress'),
