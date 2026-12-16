@@ -126,7 +126,8 @@ final class VariableExpenseIssue
         self::write($db,$next);
         $message=$rollback ? 'Откат счетов запущен.' : 'Выпуск счетов запущен.';
         Service::event($db,$actor,$action,$message,metadata:['batch'=>$key,'contracts'=>$targets,'type'=>$scope->value,'month'=>VariableExpenses::MONTH]);
-        return ['batch'=>$key,'message'=>$message];
+        return ['batch'=>$key,'message'=>$message,
+            'suppress_notice'=>$scope===VariableExpenseScope::Second && !$rollback];
     }
 
     public static function launch(string $key,bool $upd=false,VariableExpenseScope $scope=VariableExpenseScope::First): void
