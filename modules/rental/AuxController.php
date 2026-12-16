@@ -29,7 +29,8 @@ final class AuxController
         }else throw new RuntimeException('Страница не найдена.',404);
         return RentalUI::modal($title,$h,'',in_array($page,['documents','document'],true)?'contracts':$page,in_array($page,['documents','reservations'],true));
     }
-    public static function uploadForm(array $r,string $kind,string $label,string $type='contract'):string
+    public static function uploadForm(array $r,string $kind,string $label,string $type='contract',
+        ?int $archivePredecessor=null,bool $archiveLegalBasis=false):string
     {
         $signedContract=$kind==='signed-contract';
         $legalAddendum=$type==='document' && $kind==='lawyer-file';
@@ -42,7 +43,8 @@ final class AuxController
         $fileField='<label>'.self::e($label).$input.'</label>';
         if ($signedContract || $autoUpload) {
             $fileField='<label class="file-dropzone registry-ui-review-upload" data-file-dropzone>'
-                .'<span class="dz-title">'.($closingAgreement || $signedAddendum?self::e($label):($legalAddendum?'Исправленная редакция ДС':'Перетащите сюда подписанный договор')).'</span>'
+                .'<span class="dz-title">'.($closingAgreement || $signedAddendum || $archivePredecessor || $archiveLegalBasis
+                    ?self::e($label):($legalAddendum?'Исправленная редакция ДС':'Перетащите сюда подписанный договор')).'</span>'
                 .'<span class="btn btn-secondary">Выбрать файл</span>'
                 .'<span class="dz-note">Word или PDF, до 20 МБ.'.($autoUpload?' Файл сохранится после выбора.':'').'</span>'
                 .'<span class="registry-ui-modal-text" data-file-dropzone-selection aria-live="polite"></span>'
@@ -54,6 +56,8 @@ final class AuxController
             .'<input type="hidden" name="id" value="'.$r['id'].'">'
             .'<input type="hidden" name="version" value="'.$r['version'].'">'
             .'<input type="hidden" name="entity_type" value="'.$type.'">'
+            .($archivePredecessor?'<input type="hidden" name="archive_predecessor" value="'.$archivePredecessor.'">':'')
+            .($archiveLegalBasis?'<input type="hidden" name="archive_legal_basis" value="1">':'')
             .'<input type="hidden" name="kind" value="'.$kind.'">'.$fileField
             .($closingAgreement
                 ? '<noscript><input class="btn btn-secondary" type="submit" value="Загрузить файл"></noscript>'

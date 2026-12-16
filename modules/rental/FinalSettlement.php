@@ -10,6 +10,7 @@ use RuntimeException;
 final class FinalSettlement
 {
     public const TERMS='closing.terms';
+    public const CONTINUATION='closing.archive-continuation';
     public const FINANCE='closing.financial-basis';
     public const APPROVE_FINANCE='reconcile.finance';
     public const OFFSET='recorded-offset';
@@ -21,7 +22,7 @@ final class FinalSettlement
     public const REVIEW_AGREEMENT='closing.review-agreement';
     public const RETURN_AGREEMENT='closing.return-agreement';
     public const AGREEMENT_ACTIONS=[self::SUBMIT_AGREEMENT,self::REVIEW_AGREEMENT,self::RETURN_AGREEMENT];
-    public const ACTIONS=[self::TERMS,self::FINANCE,self::AGREEMENT,...self::AGREEMENT_ACTIONS];
+    public const ACTIONS=[self::TERMS,self::CONTINUATION,self::FINANCE,self::AGREEMENT,...self::AGREEMENT_ACTIONS];
     public const VARIABLES=['open'=>'Открытый расчёт','counted'=>'Сумма подтверждена','exempt'=>'Не применяется по подтверждённому основанию'];
     public const AGREEMENT_STATES=['signed'=>'Отдельное соглашение подписано','not_required'=>'Отдельное соглашение не требуется','unresolved'=>'Применимость требует решения'];
     private const NS='rental_closing_basis';
@@ -284,29 +285,46 @@ final class FinalSettlement
             Service::version($contract,$input);
             return self::reviewAgreement($db,$actor,$action,$contract,$input);
         }
-        $kind=match($action){self::TERMS=>'timeline',self::FINANCE=>'finance',default=>'agreement'};
-        Service::roles([match($kind){'timeline'=>'manager','finance'=>'accountant',default=>'lawyer'}]);
+        $kind=match($action){self::TERMS=>'timeline',self::CONTINUATION=>'continuation',self::FINANCE=>'finance',default=>'agreement'};
+        Service::roles([match($kind){'timeline','continuation'=>'manager','finance'=>'accountant',default=>'lawyer'}]);
         $id=(int)($input['id'] ?? 0);
         Access::contract($id,2);
         $contract=Service::get($db,'contracts',$id);
         Service::version($contract,$input);
         self::stage($contract);
         $before=self::read($db,$id);
+        $finish=$contract['finish_date'];
         if ($kind==='timeline') {
             $reason=DirectoryDetails::text($input,'reason',1500);
             if ($reason==='') throw new RuntimeException('Укажите основание завершения.',422);
             $value=self::timeline($input);
-            $db->prepare('UPDATE contracts SET finish_reason=? WHERE id=?')->execute([$reason,$id]);
+            if ($contract['status']==='ended') {
+                $finish=Service::date((string)($input['finish_date'] ?? $finish ?? ''));
+                if ($finish>date('Y-m-d') || ($contract['start_date'] && $finish<$contract['start_date'])) {
+                    throw new RuntimeException('Дата прекращения должна быть не раньше начала аренды и не позднее сегодняшнего дня.',422);
+                }
+                $value['finish_date']=$finish;
+            }
+        } elseif ($kind==='continuation') {
+            $value=ContinuousLease::archiveDecision($db,$contract,$input);
         } elseif ($kind==='agreement') {
             $value=self::legalInput($db,$id,$input);
         } else {
             $value=self::financialInput($db,$id,$input);
         }
-        if (Importer::canonicalJson($before[$kind] ?? null)===Importer::canonicalJson($value)
-            && ($kind!=='timeline' || $reason===$contract['finish_reason']))
+        $previous=$before[$kind] ?? ($kind==='continuation'?[]:null);
+        if (Importer::canonicalJson($previous)===Importer::canonicalJson($value)
+            && ($kind!=='timeline' || ($reason===$contract['finish_reason'] && $finish===$contract['finish_date'])))
             return ['id'=>$id,'message'=>'Это основание уже сохранено.'];
-        $keys=match($kind){'timeline'=>['finance','legal'],'finance'=>['finance'],default=>['legal']};
+        $keys=match($kind){'timeline','continuation'=>['finance','legal'],'finance'=>['finance'],default=>['legal']};
         foreach ($keys as $key) FinalReview::clear($db,$id,$key);
+        if ($kind==='timeline') {
+            if ($finish!==$contract['finish_date'] && isset($before['continuation'])) {
+                self::saveBasis($db,$actor,self::CONTINUATION,$id,'continuation',$before,[]);
+                $before=self::read($db,$id);
+            }
+            $db->prepare('UPDATE contracts SET finish_reason=?,finish_date=? WHERE id=?')->execute([$reason,$finish,$id]);
+        }
         self::saveBasis($db,$actor,$action,$id,$kind,$before,$value);
         if ($kind==='timeline' && in_array($before['agreement_review']['state'] ?? '',['legal','signing'],true)) {
             $saved=self::read($db,$id);

@@ -11,6 +11,7 @@ final class FinalSettlementCard
     public const TITLES=[
         FinalReview::RETURN_FINANCE=>'Вернуть на доработку',FinalReview::RETURN_LEGAL=>'Вернуть на доработку',
         FinalReview::RESUBMIT=>'Передать на повторную проверку',FinalSettlement::TERMS=>'Причина и сроки завершения',
+        FinalSettlement::CONTINUATION=>'Продолжение аренды',
         FinalSettlement::FINANCE=>'Итоговые расчёты',FinalSettlement::AGREEMENT=>'Юридическое основание завершения',
         FinalSettlement::APPROVE_FINANCE=>'Взаиморасчёты согласованы',
         FinalSettlement::SUBMIT_AGREEMENT=>'Передать проект юристу',
@@ -58,9 +59,14 @@ final class FinalSettlementCard
             }
         }
         $rows[]=['Менеджер',View::e(!empty($act['not_applicable'])?$act['message']:
-            ($act['confirmed']?'Фактический возврат подтверждён':'Ожидается двусторонний акт')),'—'];
+            ($act['confirmed']?'Фактический возврат подтверждён':
+                ($contract['status']==='ended'?'Ожидается подтверждение возврата или продолжения аренды':'Ожидается двусторонний акт'))),'—'];
+        $continuation=$data['continuation'] ?? [];
         $body.=Controller::table(['Участник','Состояние','Сотрудник'],$rows)
-            .ReturnAct::summary($act).ReturnAct::history($db,$id);
+            .(empty($act['not_applicable']) && !empty($continuation['number'])
+                ? RentalUI::pairs([['Продолжение аренды','Ожидает подтверждения по подписанному договору № '.$continuation['number']]])
+                : ReturnAct::summary($act))
+            .ReturnAct::history($db,$id);
         $agreement=$data['agreement'] ?? null;
         $mode=$agreement['state'] ?? 'unresolved';
         $files=$mode==='signed'?FinalSettlement::files($db,$id):FinalSettlement::legalBasisFiles($db,$id);
@@ -201,6 +207,9 @@ final class FinalSettlementCard
         $accounting=in_array($user['role'],['accountant','admin'],true) && Auth::can('finance.write');
         if ($manager) {
             $buttons[]=self::link($id,FinalSettlement::TERMS);
+            if ($contract['status']==='ended' && $contract['finish_date'] && !$contract['return_confirmed']) {
+                $buttons[]=self::link($id,FinalSettlement::CONTINUATION);
+            }
             if ($contract['status']==='reconciling' && !ReturnAct::alternative(DB::pdo(),$contract)) {
                 $buttons[]=self::link($id,ReturnAct::RECORD_ONE);
             }
@@ -282,8 +291,13 @@ final class FinalSettlementCard
                     .PremisesActsCard::hidden('review_kind',$kind).$fields.self::confirm('Исправления внесены');
             }
         } elseif ($action===FinalSettlement::TERMS) {
-            $fields=Controller::input('reason','Причина завершения',$contract['finish_reason'] ?? '')
+            $fields=($contract['status']==='ended'
+                    ? Controller::input('finish_date','Дата прекращения договора',$contract['finish_date'] ?? $contract['end_date'] ?? '','date',true)
+                    : '')
+                .Controller::input('reason','Причина завершения',$contract['finish_reason'] ?? '')
                 .self::timelineFields($data['timeline'] ?? []);
+        } elseif ($action===FinalSettlement::CONTINUATION) {
+            return self::archiveContinuation($contract,$data['continuation'] ?? []);
         } elseif ($action===FinalSettlement::APPROVE_FINANCE) {
             if (($_GET['finance_method'] ?? '')===FinalSettlement::OFFSET) {
                 return self::offsetForm($contract);
@@ -313,6 +327,9 @@ final class FinalSettlementCard
             $extra=RentalUI::alert('Выберите один вариант завершения',
                 'Если соглашение подписано, выберите его файл и укажите дату подписания. Договор или ДС нужен при завершении без отдельного соглашения.')
                 .AuxController::uploadForm($contract,FinalSettlement::AGREEMENT_FILE,'Файл подписанного итогового соглашения');
+            if ($contract['status']==='ended' && !$bases) {
+                $extra.=AuxController::uploadForm($contract,'signed-contract','Подписанный договор для юридической сверки',archiveLegalBasis:true);
+            }
             $selected=$uploaded!==''?$uploaded:($mode==='signed'?($decision['id'] ?? ''):'');
             $fields=DirectoryUi::select('agreement_state','Применимость отдельного соглашения',FinalSettlement::AGREEMENT_STATES,$mode,true)
                 .DirectoryUi::select('file_id','Подписанное итоговое соглашение',[''=>$agreements?'Выберите загруженный файл':'Сначала загрузите соглашение']+$agreements,$selected)
@@ -335,6 +352,40 @@ final class FinalSettlementCard
         $body=RentalUI::notice().$extra.($fields!==''?Controller::form($action,$id,(int)$contract['version'],$fields,$label):'');
         $page=in_array($action,FinalSettlement::AGREEMENT_ACTIONS,true)?'approvals':'reconciliation';
         return RentalUI::modal(self::TITLES[$action],$body,'',$page);
+    }
+
+    private static function archiveContinuation(array $contract,array $saved): string
+    {
+        if ($contract['status']!=='ended' || !$contract['finish_date']) {
+            throw new RuntimeException('Сохраните дату прекращения архивного договора.',409);
+        }
+        $db=DB::pdo();
+        $id=(int)$contract['id'];
+        $options=ContinuousLease::archiveOptions($db,$contract);
+        $options=array_intersect_key($options,Access::readableContractIds(array_keys($options)));
+        $labels=[''=>'Выберите договор'];
+        foreach ($options as $key=>$option) {
+            $labels[$key]='№ '.$option['number'].' · с '.Documents::dateText($option['start_date']);
+        }
+        if ($saved) $labels['none']='Снять связь';
+        $body=RentalUI::notice();
+        if (!$options && !$saved) {
+            $body.=RentalUI::alert('Подходящего договора нет',
+                'Следующий договор должен быть на того же арендатора, те же помещения и начинаться на следующий день.');
+        } else {
+            $next=$options[$saved['contract_id'] ?? 0] ?? null;
+            $file=$next?Evidence::findLatest($db,'contract',(int)$next['id'],'signed-contract'):null;
+            if ($next && !$file) {
+                $body.=AuxController::uploadForm($next,'signed-contract','Подписанный договор № '.$next['number'],archivePredecessor:$id);
+            }
+            $fields=DirectoryUi::select('successor_id','Следующий договор',$labels,(string)($next['id'] ?? ''),true);
+            if ($file) {
+                $fields.=Controller::link('/rental/download?id='.$file['id'],'Открыть подписанный договор № '.$next['number']);
+            }
+            $fields.=self::confirm('Арендатор остался в тех же помещениях',false);
+            $body.=Controller::form(FinalSettlement::CONTINUATION,$id,(int)$contract['version'],$fields,'Сохранить связь');
+        }
+        return RentalUI::modal(self::TITLES[FinalSettlement::CONTINUATION],$body,'','reconciliation');
     }
 
     private static function financeFields(int $id,array $data,bool $approval=false): string

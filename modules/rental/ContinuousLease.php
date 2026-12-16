@@ -168,6 +168,10 @@ final class ContinuousLease
 
     public static function physicalProof(PDO $db,array $prior): ?array
     {
+        if (in_array($prior['status'],['ended','closed'],true)
+            && ($record=FinalSettlement::read($db,(int)$prior['id'])['continuation'] ?? [])) {
+            return self::archiveProof($db,$prior,$record);
+        }
         $end=$prior['finish_date'] ?? null;
         if (!$end || $end!==$prior['end_date'] || $prior['return_confirmed']!==null
             || !in_array($prior['status'],['reconciling','closed'],true)
@@ -197,6 +201,70 @@ final class ContinuousLease
         }
         return ['contract_id'=>(int)$next['id'],'number'=>$next['number'],'start_date'=>$start,
             'file_id'=>$file['id'],'sha256'=>$file['sha256']];
+    }
+
+    public static function archiveOptions(PDO $db,array $prior): array
+    {
+        $end=$prior['finish_date'] ?? null;
+        if (!$end || $end>=date('Y-m-d') || $prior['return_confirmed']!==null
+            || !in_array($prior['status'],['ended','closed'],true) || self::hold($db,(int)$prior['id'])) return [];
+        $rooms=CustomerBookings::periods($db,(int)$prior['id']);
+        if (!$rooms || array_unique(array_column($rooms,'end_date'))!==[$end]) return [];
+        $start=ExpiryNotice::nextDay($end);
+        $q=$db->prepare("SELECT * FROM contracts WHERE id<>? AND party_id=? AND start_date=?
+            AND status IN ('active','reconciling','ended','closed') ORDER BY id");
+        $q->execute([$prior['id'],$prior['party_id'],$start]);
+        $options=[];
+        foreach ($q->fetchAll() as $next) {
+            if (ContractDraft::deleted($next)) continue;
+            $nextRooms=CustomerBookings::periods($db,(int)$next['id']);
+            if (array_keys($nextRooms)!==array_keys($rooms) || array_unique(array_column($nextRooms,'start_date'))!==[$start]) {
+                continue;
+            }
+            $origin=ExpiryContinuation::origin($next);
+            if ($origin && (int)($origin['contract_id'] ?? 0)!==(int)$prior['id']) continue;
+            $options[(int)$next['id']]=$next;
+        }
+        return $options;
+    }
+
+    public static function archiveDecision(PDO $db,array $prior,array $input): array
+    {
+        if ($prior['status']!=='ended') throw new RuntimeException('Выберите архивный договор на финальной сверке.',409);
+        if (($input['successor_id'] ?? '')==='none') return [];
+        $nextId=(int)($input['successor_id'] ?? 0);
+        if (!$nextId || ($input['confirmed'] ?? null)!=='1')
+            throw new RuntimeException('Выберите следующий договор и подтвердите, что арендатор остался в помещениях.',422);
+        Access::contract($nextId);
+        $next=self::archiveOptions($db,$prior)[$nextId] ?? null;
+        if (!$next) throw new RuntimeException('Выберите договор того же арендатора на те же помещения со следующего дня.',409);
+        $record=['contract_id'=>$nextId,'number'=>$next['number'],'start_date'=>$next['start_date']];
+        $priorRecord=FinalSettlement::read($db,(int)$prior['id'])['continuation'] ?? [];
+        if ((int)($priorRecord['contract_id'] ?? 0)===$nextId && self::archiveProof($db,$prior,$priorRecord)) return $priorRecord;
+        $file=Evidence::findLatest($db,'contract',$nextId,'signed-contract');
+        if (!$file) return $record;
+        Evidence::integrity($file);
+        return $record+['file_id'=>$file['id'],'sha256'=>$file['sha256']];
+    }
+
+    private static function archiveProof(PDO $db,array $prior,array $record): ?array
+    {
+        $nextId=(int)($record['contract_id'] ?? 0);
+        $next=self::archiveOptions($db,$prior)[$nextId] ?? null;
+        if (!$next || empty($record['file_id']) || ($record['number'] ?? null)!==$next['number']
+            || ($record['start_date'] ?? null)!==$next['start_date']) return null;
+        $q=$db->prepare("SELECT * FROM rental_files WHERE id=? AND entity_type='contract'
+            AND entity_id=? AND kind='signed-contract'");
+        $q->execute([$record['file_id'],$nextId]);
+        $file=$q->fetch();
+        if (!$file || !hash_equals((string)($record['sha256'] ?? ''),$file['sha256'])) return null;
+        try {
+            Evidence::integrity($file);
+        } catch (RuntimeException $error) {
+            if ($error instanceof \PDOException) throw $error;
+            return null;
+        }
+        return $record;
     }
 
     public static function release(PDO $db,array $draft): void

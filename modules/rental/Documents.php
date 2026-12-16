@@ -151,6 +151,12 @@ final class Documents {
         $guarantee=$kind===DebtFollowUp::FILE;
         $expiry=$kind===ExpiryNotice::FILE;
         $closingAgreement=$kind===FinalSettlement::AGREEMENT_FILE;
+        $archivePredecessor=(int)($_POST['archive_predecessor'] ?? 0);
+        $archiveLegalBasis=($_POST['archive_legal_basis'] ?? '')==='1';
+        $archiveSigned=$archivePredecessor!==0 || $archiveLegalBasis;
+        if ($archiveSigned && ($kind!=='signed-contract' || $type!=='contract' || ($archivePredecessor!==0 && $archiveLegalBasis))) {
+            throw new RuntimeException('Выберите подписанный договор для архивной сверки.',422);
+        }
         $agreementDraft=$kind===FinalSettlement::DRAFT_FILE;
         $oneReturn=$kind===ReturnAct::ONE_FILE;
         $invoiceId=$guarantee?(int)($_POST['invoice_id']??0):0;
@@ -186,8 +192,8 @@ final class Documents {
         ], true))throw new RuntimeException('Неизвестный вид документа.');
         if ($expiry) ExpiryNotice::access($id,2);
         else {
-            Auth::requirePermission($kind === 'lawyer-file' || $closingAgreement?'rental.approve.legal':'rental.write');
-            Service::roles($kind === 'lawyer-file' || $closingAgreement?[
+            Auth::requirePermission($kind === 'lawyer-file' || $closingAgreement || $archiveLegalBasis?'rental.approve.legal':'rental.write');
+            Service::roles($kind === 'lawyer-file' || $closingAgreement || $archiveLegalBasis?[
             'lawyer'
         ]:[
             'manager'
@@ -196,6 +202,7 @@ final class Documents {
         if ($kind === ReturnAct::KIND) \App\PagePolicy::requireCommand('contract.return-act');
         if ($agreementDraft) \App\PagePolicy::requireCommand(FinalSettlement::SUBMIT_AGREEMENT);
         if ($closingAgreement || $oneReturn) \App\PagePolicy::requireCommand($closingAgreement?FinalSettlement::AGREEMENT:ReturnAct::RECORD_ONE);
+        if ($archiveSigned) \App\PagePolicy::requireCommand($archiveLegalBasis?FinalSettlement::AGREEMENT:FinalSettlement::CONTINUATION);
         $state['stage']='upload_payload';
         $f = $_FILES['file'] ?? null;
         $state['upload_error']=is_array($f)&&is_int($f['error']??null)?$f['error']:null;
@@ -235,9 +242,9 @@ final class Documents {
         . '.'
         . $ext;
         try {
-            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $agreementDraft, $oneReturn, &$state) {
+            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $agreementDraft, $oneReturn, $archiveSigned, $archivePredecessor, $archiveLegalBasis, &$state) {
                 $state['stage']='row_lock';
-                if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
+                if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn || $archiveSigned) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
                 FileOrder::lock($p);
                 $table=match($type){'contract'=>'contracts','party'=>'parties','object'=>'rental_objects',default=>'rental_documents'};
                 $r = Service::get($p,$table,$id);
@@ -252,7 +259,19 @@ final class Documents {
                 if ($type==='party') PartyLegalReview::checkUpload($r);
                 if ($guarantee) DebtFollowUp::requireWritable($p,$invoiceId,$id);
                 if (isset(ContractRevision::KINDS[$kind])) ContractRevision::requireOpen($p,$r);
-                if (($kind === 'signed-contract' && ($type !== 'contract' || !in_array($r['status'], [
+                if ($archiveLegalBasis && $r['status']!=='ended') {
+                    throw new RuntimeException('Выберите архивный договор на финальной сверке.',409);
+                }
+                if ($archivePredecessor) {
+                    Access::contract($archivePredecessor,2);
+                    $prior=Service::get($p,'contracts',$archivePredecessor);
+                    $link=FinalSettlement::read($p,$archivePredecessor)['continuation'] ?? [];
+                    if ($prior['status']!=='ended' || (int)($link['contract_id'] ?? 0)!==$id
+                        || !isset(ContinuousLease::archiveOptions($p,$prior)[$id])) {
+                        throw new RuntimeException('Сначала сохраните связь со следующим договором.',409);
+                    }
+                }
+                if (($kind === 'signed-contract' && !$archiveSigned && ($type !== 'contract' || !in_array($r['status'], [
                     'sent',
                     'active'
                 ], true))) || ($kind === 'signed-addendum' && ($type !== 'document' || $r['status'] !== 'sent')) || ($kind === ReturnAct::KIND && $type !== 'contract') || ($kind === 'removed-return-act' && ($type !== 'document' || !in_array($r['status'],['signed','applied'],true) || !$r['applied'])))throw new RuntimeException('Вид файла не соответствует документу или этапу.', $kind === ReturnAct::KIND?409:0);
@@ -268,6 +287,13 @@ final class Documents {
                 $baseline = $type === 'contract' && !$serviceDoc && !$guarantee && !$expiry?Evidence::signature($p, $id):null;
                 $filename = mb_substr(basename($f['name']), 0, 250);
                 $sha=hash_file('sha256',$f['tmp_name']);
+                if ($archiveSigned) {
+                    $previous=Evidence::findLatest($p,'contract',$id,'signed-contract');
+                    if ($previous && hash_equals($previous['sha256'],$sha)) {
+                        Evidence::integrity($previous);
+                        return;
+                    }
+                }
                 if ($type==='document' && in_array($kind,['lawyer-file','signed-addendum'],true)) {
                     $previous=Evidence::findLatest($p,$type,$id,$kind,$version);
                     if ($previous && $previous['filename']===$filename && hash_equals($previous['sha256'],$sha)) {
@@ -376,6 +402,8 @@ final class Documents {
         if ($expiry) Http::redirect(ExpiryNoticeCard::route($id,(string)$_POST['notice_end']));
         if ($closingAgreement)
             Http::redirect('/rental/action-form?id='.$id.'&action='.FinalSettlement::AGREEMENT.'&uploaded='.$state['closing_agreement_file']);
+        if ($archiveSigned) Http::redirect('/rental/action-form?id='.($archivePredecessor ?: $id)
+            .'&action='.($archivePredecessor?FinalSettlement::CONTINUATION:FinalSettlement::AGREEMENT));
         if ($oneReturn) Http::redirect('/rental/action-form?id='.$id.'&action='.ReturnAct::RECORD_ONE);
         if ($actKind!==false) Http::redirect('/rental/acts?id='.$id.'&object_id='.(int)($_POST['object_id']??0).'&kind='.$actKind);
         if ($kind===PartyLegalReview::FILE) Http::redirect('/rental/party-review?id='.$id.'&action='.PartyLegalReview::SUBMIT);
