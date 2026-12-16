@@ -48,7 +48,31 @@ final class MesClient
         }
         return $accounts;
     }
-    public function documents(string $account,string $from,string $to): array {if(!preg_match('/^\d{1,25}$/D',$account))throw new \InvalidArgumentException('INVALID_ACCOUNT');$owned=array_map(static fn($a)=>(string)$a['id'],$this->accounts());if(!in_array($account,$owned,true))throw new \RuntimeException('ACCOUNT_NOT_AVAILABLE');$first=new \DateTimeImmutable(Support::day($from));$last=new \DateTimeImmutable(Support::day($to));if($last<$first||$first->diff($last)->days>3660)throw new \InvalidArgumentException('INVALID_PERIOD');$all=[];while($first<=$last){$end=min($last,$first->modify('+62 days'));$rows=$this->call('GET','/api/v7/accounts/'.$account.'/documents',null,['period'=>$first->format('d.m.Y').'|'.$end->format('d.m.Y')])['data'];if(!is_array($rows)||!array_is_list($rows)||count($all)+count($rows)>100000)throw new \RuntimeException('MES_SCHEMA_CHANGED');foreach($rows as $r)$all[]=['fields'=>['record'=>$r,'account'=>['id'=>$account]],'account_id'=>$account];$first=$end->modify('+1 day');}return $all;}
+    public function documents(string $account,string $from,string $to): array
+    {
+        if (!preg_match('/^\d{1,25}$/D',$account)) throw new \InvalidArgumentException('INVALID_ACCOUNT');
+        $owned=array_column($this->accounts(),null,'id');
+        if (!isset($owned[$account])) throw new \RuntimeException('ACCOUNT_NOT_AVAILABLE');
+        $register=$owned[$account]['tenancy']['register']??null;
+        $first=new \DateTimeImmutable(Support::day($from));
+        $last=new \DateTimeImmutable(Support::day($to));
+        if ($last<$first || $first->diff($last)->days>3660) throw new \InvalidArgumentException('INVALID_PERIOD');
+        $label=(is_string($register) || is_int($register)) && preg_match('/^\d{1,25}$/D',(string)$register) ? ['account'=>(string)$register]:[];
+        $all=[];
+        while ($first<=$last) {
+            $end=min($last,$first->modify('+62 days'));
+            $rows=$this->call('GET','/api/v7/accounts/'.$account.'/documents',null,
+                ['period'=>$first->format('d.m.Y').'|'.$end->format('d.m.Y')])['data'];
+            if (!is_array($rows) || !array_is_list($rows) || count($all)+count($rows)>100000) {
+                throw new \RuntimeException('MES_SCHEMA_CHANGED');
+            }
+            foreach ($rows as $record) {
+                $all[]=['fields'=>['record'=>$record,'account'=>['id'=>$account]],'account_id'=>$account]+$label;
+            }
+            $first=$end->modify('+1 day');
+        }
+        return $all;
+    }
     public function pdf(string $account,array $record): string {
         if (!preg_match('/^\d{1,25}$/D',$account)||($record['canDownload']??false)!==true) {
             throw new \RuntimeException('FILE_UNAVAILABLE');
