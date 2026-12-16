@@ -27,6 +27,26 @@ final class VariableExpenseReport
             VariableExpenseIssue::current($db,$scope),$paymentAsOf ?? $today,$coverage) + ['payment_as_of'=>$paymentAsOf];
     }
 
+    public static function closingQuestion(PDO $db,int $id): ?string
+    {
+        foreach (VariableExpenseScope::cases() as $scope) {
+            $saved=VariableExpenses::billingFact($db,$id,$scope);
+            $batch=VariableExpenseIssue::current($db,$scope);
+            $job=$batch['jobs'][$id] ?? [];
+            $openAmount=bccomp(UpdEvidence::money($saved['amount'] ?? null) ?? self::ZERO,self::ZERO,2)>0;
+            if (!$openAmount && empty($saved['invoice_number']) && (!$job || ($job['state'] ?? '')==='rolled_back')) continue;
+            $report=self::forMonth($db,VariableExpenses::MONTH,date('Y-m-d'),scope:$scope);
+            $entry=$report['rows'][$id] ?? [];
+            $invoice=$entry['invoice'] ?? [];
+            if (($entry['balance'] ?? null)===self::ZERO && ($invoice['state'] ?? '')==='posted') continue;
+            $number=$invoice['number'] ?? $saved['invoice_number'] ?? '';
+            return $number===''
+                ? 'По договору открыт расчёт переменных расходов. Проверьте его в реестре.'
+                : 'Сверьте остаток по счёту за переменные расходы № '.$number.'.';
+        }
+        return null;
+    }
+
     public static function generate(string $today,array $parameters,array $actor): array
     {
         $report = self::forMonth(DB::pdo(),$parameters['month'],$today);

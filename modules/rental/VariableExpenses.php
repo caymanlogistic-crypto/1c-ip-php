@@ -47,6 +47,11 @@ final class VariableExpenses
         ['344Н/27', '77:07:0013001:4901', '140505603445', '90272214', 'f2b7a780-f1d3-452d-89eb-ed6fdee70700'],
     ];
 
+    public static function billingFact(PDO $db,int $id,VariableExpenseScope $scope): array
+    {
+        return UpdEvidence::fact($db,$scope->namespace(self::NS),self::MONTH.':'.$id);
+    }
+
     public static function registry(PDO $db,string $month,VariableExpenseScope $scope=VariableExpenseScope::First,?array $ruleState=null): array
     {
         $summary = ['received'=>0,'expected'=>0,'rented'=>0,'vacant'=>0,'check'=>0,'approved'=>0,'needs_sources'=>0,'needs_pricing'=>0,'not_billed'=>0,
