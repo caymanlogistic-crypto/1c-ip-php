@@ -23,6 +23,19 @@ final class RusSteelLeaseLink
     private const END='2027-11-24';
     private const TITLE='Исправить привязку помещения по договору №163';
     private const CANCELLED_EDO='1861463f-04ab-49e0-9f2e-b2f59de655d5';
+    private const DUPLICATE_REASON='Дубль договора №163. Исходящий №184 аннулирован в Диадоке.';
+
+    public static function corrected(array $contract): bool
+    {
+        return (int)$contract['id']===self::ID && $contract['status']==='active' && !empty($contract['signed'])
+            && (Importer::decodeExact($contract['source_json'])[self::FACT]['signed_sha256'] ?? null)===self::SIGNED_SHA;
+    }
+
+    public static function cancelledDuplicate(array $contract): bool
+    {
+        return (int)$contract['id']===self::DUPLICATE && $contract['status']==='cancelled'
+            && ($contract['reason'] ?? '')===self::DUPLICATE_REASON;
+    }
 
     public static function canCorrect(array $contract): bool
     {
@@ -100,7 +113,7 @@ final class RusSteelLeaseLink
             'duplicate_edo_document'=>self::CANCELLED_EDO,'invoice_id'=>self::INVOICE];
         foreach ([$target,$duplicate] as $lease) ContractHistory::remember($db,$lease,$actor,$input['command_key'],$basis);
         $q=$db->prepare("UPDATE contracts SET status='cancelled',reason=?,version=version+1 WHERE id=?");
-        $q->execute(['Дубль договора №163. Исходящий №184 аннулирован в Диадоке.',self::DUPLICATE]);
+        $q->execute([self::DUPLICATE_REASON,self::DUPLICATE]);
         Service::available($db,[self::OBJECT],self::FROM,self::END,self::ID,(int)$party['id']);
         $db->prepare('UPDATE contract_objects SET object_id=? WHERE contract_id=? AND object_id=?')
             ->execute([self::OBJECT,self::ID,self::PREVIOUS_OBJECT]);
