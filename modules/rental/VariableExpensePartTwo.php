@@ -142,7 +142,7 @@ final class VariableExpensePartTwo
                 $source=VariableExpenses::receipt($provider,$rows,$pdfs);
                 if ($source['amount']!==null) {
                     try {
-                        $source['rows']=$parser->receipt($source);
+                        $source['rows']=$parser->receipt($source,partTwo:true);
                     } catch (RuntimeException $error) {
                         if ($error instanceof \PDOException) throw $error;
                         $source['note']=$error->getMessage();

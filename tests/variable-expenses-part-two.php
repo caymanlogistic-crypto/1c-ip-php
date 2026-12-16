@@ -173,6 +173,23 @@ try {
     } catch (RuntimeException $error) {
         expectPartTwo($error->getCode()===409,'Supplier reconciliation remains strict.');
     }
+    $wrapped="Виды услуг\nЭЭ_ОДН расчет по КПУ 2248,990\n  кВт-ч 7,48 16822,45 0,00 0,00 0,00\n"
+        ."1314,200\nCодержание помещения м2 63,49 83438,56 0,00 0,00 0,00\n0\n"
+        ."1314,200\nМытье окон м2 4,95 6505,29 0,00 0,00 0,00\n0\n"
+        ."1314,200\nОбеспечение безопасности м2 30,00 39426,00 0,00 0,00 0,00\n0\n"
+        ."Содержание придомовой 1314,200\nм2 12,64 16611,49 0,00 0,00 -5,40\nтерритории 0\nВсего к оплате за Услуги\n";
+    $parsed=VariableExpenseInvoiceLines::fromLayout('pik',$wrapped,'162803.79','-5.40',partTwo:true);
+    expectPartTwo(array_column($parsed,'service')===['common_electricity','maintenance','windows','security','territory']
+        && $parsed[0]['quantity']==='2248.990' && $parsed[4]['correction']==='-5.40',
+        'Part two restores wrapped electricity and area rows with their quantities and corrections.');
+    foreach ([[false,'162803.79'],[true,'162803.81']] as [$partTwo,$total]) {
+        try {
+            VariableExpenseInvoiceLines::fromLayout('pik',$wrapped,$total,'-5.40',partTwo:$partTwo);
+            throw new LogicException('A wrapped table was accepted without a matching part-two total.');
+        } catch (RuntimeException $error) {
+            expectPartTwo($error->getCode()===409,'Part one and the supplier total check keep their existing behavior.');
+        }
+    }
 
     $rules404=array_filter($second['ruleState']['rules'],static fn(array $rule): bool=>
         $rule['mode']==='area' && in_array('404',$rule['offices'],true));
@@ -224,6 +241,11 @@ try {
         $ready=VariableExpenseIssue::selection($groups,[],'mass');
         expectPartTwo(count($ready)>5 && isset($ready[$byContract['127']]) && !isset($ready[$byContract['143']]),
             'Canonical pricing enables invoice selection only for contracts with complete evidence and reconciled lines.');
+        $_GET=['upd'=>'1'];
+        $updDialog=VariableExpensesPage::page($month,$scope);
+        expectPartTwo(str_contains($updDialog,'Сначала выпустите счёт в 1С.') && !str_contains($updDialog,'Р‑СТРОЙ'),
+            'The part-two UPD dialog explains its invoice prerequisite without mentioning a part-one contract.');
+        $_GET=[];
         $firstId=$byContract['127'];
         $priced=$ready[$firstId];
         $items=[];
@@ -433,6 +455,14 @@ try {
     $blocked=VariableExpensesPage::page($month,$scope);
     expectPartTwo(str_contains($blocked,'Площадь подтверждает администратор') && !str_contains($blocked,'exclude=confirm'),
         'A blocked calculation identifies the next step without offering an exclusion.');
+    $_GET=['contract'=>(string)$byContract['143']];
+    $withoutMes=VariableExpensesPage::page($month,$scope);
+    expectPartTwo(str_contains($withoutMes,'Передайте администратору номер лицевого счёта')
+        && str_contains($withoutMes,'/connections/mosenergo'),'An accountant can find the archive while the administrator loads the document.');
+    $_SESSION=['user_id'=>$admin,'auth_version'=>1];
+    expectPartTwo(str_contains(VariableExpensesPage::page($month,$scope),'Получите документ за ноябрь в архиве'),
+        'The administrator can load the document and confirm it in the calculation settings.');
+    $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
     $_GET=[];
     $choice=['month'=>$month,'type'=>$scope->value,'id'=>$byContract['130'],'basis'=>$group['basis'],'version'=>'0','command_key'=>Support::uuid()];
     Service::command(VariableExpenses::EXCLUDE,$choice);

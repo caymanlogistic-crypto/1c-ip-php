@@ -131,10 +131,11 @@ final class VariableExpenseInvoiceLines
         return ['lines'=>$lines,'total'=>$total,'rounding'=>self::assessRounding($expected,$total,$limit)];
     }
 
-    public function receipt(array $source): array
+    public function receipt(array $source,bool $partTwo=false): array
     {
         $id=$source['pdf'];
-        if (!isset($this->parsed[$id])) {
+        $key=$id.($partTwo?':part-two':'');
+        if (!isset($this->parsed[$key])) {
             $q=$this->db->prepare('SELECT sha256 pdf_sha,private_path pdf_path,byte_size pdf_size FROM external_files WHERE id=?');
             $q->execute([$id]);
             $file=$q->fetch();
@@ -142,14 +143,14 @@ final class VariableExpenseInvoiceLines
                 || ($text=$this->pdfs->text($file))===null) {
                 throw new RuntimeException('Не удалось прочитать строки квитанции.',409);
             }
-            $this->parsed[$id]=self::fromLayout($source['provider'],$text,$source['amount'],$source['adjustment'] ?? '0.00');
+            $this->parsed[$key]=self::fromLayout($source['provider'],$text,$source['amount'],$source['adjustment'] ?? '0.00',$partTwo);
         }
-        return $this->parsed[$id];
+        return $this->parsed[$key];
     }
 
-    public static function fromLayout(string $provider,string $text,string $amount,string $adjustment): array
+    public static function fromLayout(string $provider,string $text,string $amount,string $adjustment,bool $partTwo=false): array
     {
-        $rows=$provider==='pik' ? self::pik($text) : self::water($text);
+        $rows=$provider==='pik' ? self::pik($text,$partTwo) : self::water($text);
         $sum='0.00';
         $correction='0.00';
         foreach ($rows as $row) {
@@ -165,14 +166,16 @@ final class VariableExpenseInvoiceLines
         return $rows;
     }
 
-    private static function pik(string $text): array
+    private static function pik(string $text,bool $partTwo): array
     {
         $start=mb_strpos($text,'Виды услуг');
         $end=mb_strpos($text,'Всего к оплате за Услуги');
         if ($start===false || $end===false || $end<=$start) return [];
+        $table=mb_substr($text,$start,$end-$start);
+        if ($partTwo) $table=self::joinWrappedPikRows($table);
         $service=null;
         $rows=[];
-        foreach (explode("\n",mb_substr($text,$start,$end-$start)) as $line) {
+        foreach (explode("\n",$table) as $line) {
             $line=trim($line);
             $lower=mb_strtolower($line);
             foreach (self::PIK_NAMES as $label=>$key) {
@@ -190,6 +193,16 @@ final class VariableExpenseInvoiceLines
             $service=null;
         }
         return $rows;
+    }
+
+    private static function joinWrappedPikRows(string $table): string
+    {
+        // В этих макетах PDF объём вынесен перед строкой услуги или отделён от единицы измерения.
+        return preg_replace([
+            '/^\h*(ЭЭ_ОДН расчет по КПУ)\h+(\d+,\d+)\h*\R\h*(?=кВт-ч\h+\d+,\d+\h+\d+,\d+)/imu',
+            '/^\h*(Содержание придомовой)\h+(\d+,\d+)\h*\R\h*(?=м2\h+\d+,\d+\h+\d+,\d+)/imu',
+            '/^\h*(\d+,\d+)\h*\R\h*([СC]одержание помещения|Мытье окон|Обеспечение безопасности)\h+(?=м2\h+\d+,\d+\h+\d+,\d+)/imu',
+        ],['$1 $2 ','$1 $2 ','$2 $1 '],$table) ?? $table;
     }
 
     private static function water(string $text): array
