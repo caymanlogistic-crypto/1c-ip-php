@@ -10,6 +10,7 @@ final class SecurityDeposit
 {
     public const KIND='Обеспечительный платёж';
     public const BASIS='closing.security-basis';
+    public const STATEMENT='closing.security-statement';
     public const PLAN='closing.security-plan';
     public const HOLD='closing.security-hold';
     public const RETAIN='closing.security-retain';
@@ -17,12 +18,14 @@ final class SecurityDeposit
     public const TRANSFER='closing.security-transfer';
     public const TITLES=[
         self::BASIS=>'Подтвердить основание по обеспечению',self::PLAN=>'Сохранить расчёт возврата',
+        self::STATEMENT=>'Внести остаток по ведомости 1С',
         self::HOLD=>'Указать остаток до сверки',self::RETAIN=>'Учесть согласованное удержание',
         self::RETURNED=>'Учесть подтверждённый возврат',self::TRANSFER=>'Перенести обеспечение по D20',
     ];
     public const MODES=['full'=>'Полный возврат без претензий','claims'=>'Претензии или открытая сверка','transfer'=>'Перенос по подписанному D20'];
     private const BASIS_NS='rental_security_basis';
     private const PLAN_NS='rental_security_plan';
+    private const STATEMENT_NS='rental_security_statement';
     private const LEDGER='rental_security_movements';
 
     public static function role(string $action): string
@@ -88,11 +91,12 @@ final class SecurityDeposit
         $free=bcsub(bcsub($limit,$spent,2),$held,2);
         $basis=self::basis($db,$id);
         $plan=self::savedPlan($db,$id);
+        $statement=self::statement($db,$id);
         $question=!$invoice?'Сверьте единственное действующее обязательство по обеспечению и исходный счёт.':
             ($incoming['unverified']?'Сверьте источник поступления и распределение по счёту обеспечения.':
             (bccomp($free,'0',2)<0?'Сверьте исходный приход с уже учтёнными операциями.':null));
         $due=$invoice && !$incoming['unverified'] ? self::payable($db,$invoice,$invoice['paid'],$credited) : null;
-        return $incoming+compact('invoice','moves','held','retained','returned','credited','out','spent','free','due','basis','plan','question');
+        return $incoming+compact('invoice','moves','held','retained','returned','credited','out','spent','free','due','basis','plan','statement','question');
     }
 
     public static function payable(PDO $db,array $invoice,string $paid,?string $credited=null): string
@@ -122,6 +126,11 @@ final class SecurityDeposit
     public static function basis(PDO $db,int $id): array
     {
         return FinalSettlement::fact($db,self::BASIS_NS,(string)$id);
+    }
+
+    public static function statement(PDO $db,int $id): array
+    {
+        return FinalSettlement::fact($db,self::STATEMENT_NS,(string)$id);
     }
 
     public static function savedPlan(PDO $db,int $id): array
@@ -173,6 +182,7 @@ final class SecurityDeposit
         if ($reason==='' || ($input['confirmed'] ?? '')!=='1')
             throw new RuntimeException('Укажите основание и подтвердите действие.',422);
         $by=['actor_id'=>(int)$actor['id'],'actor'=>$actor['name'],'role'=>$actor['role'],'recorded_at'=>date(DATE_ATOM),'reason'=>$reason];
+        if ($action===self::STATEMENT) return self::recordStatement($db,$id,$input,$by);
         if ($action===self::BASIS) {
             $mode=(string)($input['mode'] ?? '');
             if (!isset(self::MODES[$mode])) throw new RuntimeException('Выберите применимый порядок по обеспечению.',422);
@@ -263,6 +273,21 @@ final class SecurityDeposit
             Audit::record($action,'contract',$target,null,$event);
         }
         return self::record($db,$id,$action,null,$event);
+    }
+
+    private static function recordStatement(PDO $db,int $id,array $input,array $by): array
+    {
+        $amount=Service::money($input['amount'] ?? '');
+        $confirmedOn=Service::date((string)($input['confirmed_on'] ?? ''));
+        if ($confirmedOn>date('Y-m-d'))
+            throw new RuntimeException('Дата подтверждения остатка не может быть в будущем.',422);
+        $before=self::statement($db,$id);
+        $details=['amount'=>$amount,'confirmed_on'=>$confirmedOn,'reason'=>$by['reason']];
+        if (self::same(array_intersect_key($before,$details),$details)) return self::already($id);
+        $value=$details+$by;
+        self::save($db,self::STATEMENT_NS,(string)$id,$value);
+        self::record($db,$id,self::STATEMENT,$before,$value);
+        return ['id'=>$id,'message'=>'Остаток обеспечения по ведомости 1С сохранён.'];
     }
 
     private static function record(PDO $db,int $id,string $action,?array $before,array $value): array
