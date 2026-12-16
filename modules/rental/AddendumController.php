@@ -437,7 +437,13 @@ final class AddendumController {
         ]);
         $extra = '';
         $legalReview=$action==='document.legal';
+        $signing=$action==='document.sign';
+        if ($signing) {
+            Service::roles(['manager']);
+            if ($d['status']!=='sent') throw new RuntimeException('Допсоглашение уже не ожидает подтверждения подписей.',409);
+        }
         $reviewFile=$legalReview || $action==='document.packet'?self::reviewFile($d):null;
+        $signedFile=$signing?Evidence::findLatest(DB::pdo(),'document',$id,'signed-addendum',(int)$d['version']):null;
         if ($action==='document.cancel')$fields.=Controller::input('reason','Причина','','text',true);
         if ($action === 'document.handed')$fields.='<label class="registry-ui-checkbox">'
         . '<input type="checkbox" name="confirmed" value="1" required>'
@@ -448,7 +454,13 @@ final class AddendumController {
             'document.return-removed'
         ], true)) {
             $fields.='<label class="registry-ui-checkbox"><input type="checkbox" name="both_signed" value="1" required><span>Подписано обеими сторонами</span></label>';
-            $extra = AuxController::uploadForm($d, $action === 'document.sign'?'signed-addendum':'removed-return-act', 'Подписанный файл', 'document');
+            $extra = AuxController::uploadForm($d,$signing?'signed-addendum':'removed-return-act',
+                $signing?'Подписанное допсоглашение':'Подписанный файл','document');
+            if ($signedFile!==null) {
+                Evidence::integrity($signedFile);
+                $extra.='<div class="registry-ui-modal-text" role="status"><strong>Подписанный файл загружен</strong> · '
+                    .'<a href="/rental/download?id='.View::e($signedFile['id']).'" download>'.View::e($signedFile['filename']).'</a></div>';
+            }
             if ($action === 'document.return-removed')$fields.=Controller::input('return_date', 'Дата возврата', date('Y-m-d'), 'date', true);
         }
         if ($action === 'document.packet')foreach ([
@@ -491,7 +503,7 @@ final class AddendumController {
         return RentalUI::modal('Проверка допсоглашения №'
         . $d['number'], $body, '<button class="btn btn-primary" type="submit" form="'
         . $fid
-        . '"'.($legalReview && $reviewFile===null?' disabled':'').'>Подтвердить</button>', 'approvals');
+        . '"'.(($legalReview && $reviewFile===null) || ($signing && $signedFile===null)?' disabled':'').'>Подтвердить</button>', 'approvals');
     }
 
     private static function isLawyerReview(array $document): bool

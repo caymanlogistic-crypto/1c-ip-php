@@ -146,6 +146,7 @@ final class Evidence {
         $file = self::findLatest($db,$type,$id,$kind,$version);
         if ($file === null) {
             if ($kind === ReturnAct::KIND) throw new RuntimeException('Сначала загрузите подписанный акт возврата.', 404);
+            if ($kind === 'signed-addendum') throw new RuntimeException('Сначала загрузите подписанное допсоглашение в Word или PDF.', 422);
             throw new RuntimeException('Нужен проверенный актуальный файл: '.$kind);
         }
         self::integrity($file);

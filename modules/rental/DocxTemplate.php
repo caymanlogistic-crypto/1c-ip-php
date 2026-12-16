@@ -14,6 +14,8 @@ final class DocxTemplate
     public const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     private const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
     private const XML='http://www.w3.org/XML/1998/namespace';
+    private const REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    private const PACKAGE_REL='http://schemas.openxmlformats.org/package/2006/relationships';
 
     private static function xml(string $bytes): DOMDocument
     {
@@ -32,9 +34,15 @@ final class DocxTemplate
 
     public static function validate(string $path,int $maxBytes=5*1024*1024): void
     {
+        self::validatePackage($path,$maxBytes,false);
+    }
+
+    private static function validatePackage(string $path,int $maxBytes,bool $collectEmailLinks): array
+    {
         if (!is_file($path) || filesize($path)>$maxBytes) throw new RuntimeException('Размер Word превышает '.(int)($maxBytes/1024/1024).' МБ.');
         $zip=new ZipArchive();
         if ($zip->open($path)!==true) throw new RuntimeException('Некорректный Word-шаблон.');
+        $emailLinks=[];
         try {
             if ($zip->numFiles>2000 || $zip->locateName('word/document.xml')===false || $zip->locateName('[Content_Types].xml')===false) {
                 throw new RuntimeException('Некорректный состав Word-шаблона.');
@@ -58,7 +66,15 @@ final class DocxTemplate
                 $instructions='';
                 foreach ($document->getElementsByTagName('*') as $node) {
                     if (str_ends_with($name,'.rels') && strtolower(trim($node->getAttribute('TargetMode')))==='external') {
-                        throw new RuntimeException('Внешние связи в Word-шаблоне запрещены.');
+                        if (!$collectEmailLinks || $node->namespaceURI!==self::PACKAGE_REL || $node->localName!=='Relationship'
+                            || $node->getAttribute('Type')!==self::REL.'/hyperlink'
+                            || !preg_match('~^word/(?:[^/]+/)*_rels/[^/]+\.xml\.rels$~D',$name)
+                            || !preg_match('/^rId[0-9]+$/D',$node->getAttribute('Id'))
+                            || !preg_match('/^mailto:([^?#]+)$/iD',$node->getAttribute('Target'),$address)
+                            || filter_var($address[1],FILTER_VALIDATE_EMAIL)===false) {
+                            throw new RuntimeException('Внешние связи в Word-шаблоне запрещены.');
+                        }
+                        $emailLinks[$name][]=$node->getAttribute('Id');
                     }
                     if ($node->namespaceURI===self::W && in_array($node->localName,['instrText','fldSimple'],true)) {
                         $instructions.=$node->textContent.' '.$node->getAttributeNS(self::W,'instr').' ';
@@ -72,6 +88,43 @@ final class DocxTemplate
         } finally {
             $zip->close();
         }
+        return $emailLinks;
+    }
+
+    public static function preparePdfInput(string $copy,int $maxBytes): void
+    {
+        $emailLinks=self::validatePackage($copy,$maxBytes,true);
+        if (!$emailLinks) return;
+
+        $zip=new ZipArchive();
+        if ($zip->open($copy)!==true) throw new RuntimeException('Не удалось открыть копию Word для PDF.');
+        try {
+            foreach ($emailLinks as $relationshipPart=>$ids) {
+                $ownerPart=dirname(dirname($relationshipPart)).'/'.basename($relationshipPart,'.rels');
+                $ownerXml=$zip->getFromName($ownerPart);
+                if ($ownerXml===false) throw new RuntimeException('Не удалось найти текст ссылки в Word.');
+                $owner=self::xml($ownerXml);
+                $relationships=self::xml($zip->getFromName($relationshipPart));
+                $linkedText=iterator_to_array($owner->getElementsByTagNameNS(self::W,'hyperlink'));
+                foreach ($linkedText as $link) {
+                    if (!in_array($link->getAttributeNS(self::REL,'id'),$ids,true)) continue;
+                    while ($link->firstChild!==null) $link->parentNode->insertBefore($link->firstChild,$link);
+                    $link->parentNode->removeChild($link);
+                }
+                foreach (iterator_to_array($relationships->getElementsByTagNameNS(self::PACKAGE_REL,'Relationship')) as $relation) {
+                    if (in_array($relation->getAttribute('Id'),$ids,true) && strtolower(trim($relation->getAttribute('TargetMode')))==='external') {
+                        $relation->parentNode->removeChild($relation);
+                    }
+                }
+                if (!$zip->addFromString($ownerPart,$owner->saveXML())
+                    || !$zip->addFromString($relationshipPart,$relationships->saveXML())) {
+                    throw new RuntimeException('Не удалось сохранить копию Word для PDF.');
+                }
+            }
+        } finally {
+            if (!$zip->close()) throw new RuntimeException('Не удалось сохранить копию Word для PDF.');
+        }
+        self::validate($copy,$maxBytes);
     }
 
     private static function paragraphs(DOMDocument $document): iterable

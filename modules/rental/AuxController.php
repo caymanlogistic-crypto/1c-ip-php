@@ -33,15 +33,16 @@ final class AuxController
     {
         $signedContract=$kind==='signed-contract';
         $legalAddendum=$type==='document' && $kind==='lawyer-file';
+        $signedAddendum=$type==='document' && $kind==='signed-addendum';
         $closingAgreement=$type==='contract' && $kind===FinalSettlement::AGREEMENT_FILE;
-        $autoUpload=$legalAddendum || $closingAgreement;
+        $autoUpload=$legalAddendum || $closingAgreement || $signedAddendum;
         $input='<input type="file" name="file" accept=".doc,.docx,.pdf" required'
             .($signedContract || $autoUpload?' aria-label="'.self::e($label).'"':'')
             .($autoUpload?' data-rental-upload-on-select'.($closingAgreement?'="closing-agreement"':''):'').'>';
         $fileField='<label>'.self::e($label).$input.'</label>';
         if ($signedContract || $autoUpload) {
             $fileField='<label class="file-dropzone registry-ui-review-upload" data-file-dropzone>'
-                .'<span class="dz-title">'.($closingAgreement?$label:($legalAddendum?'Исправленная редакция ДС':'Перетащите сюда подписанный договор')).'</span>'
+                .'<span class="dz-title">'.($closingAgreement || $signedAddendum?self::e($label):($legalAddendum?'Исправленная редакция ДС':'Перетащите сюда подписанный договор')).'</span>'
                 .'<span class="btn btn-secondary">Выбрать файл</span>'
                 .'<span class="dz-note">Word или PDF, до 20 МБ.'.($autoUpload?' Файл сохранится после выбора.':'').'</span>'
                 .'<span class="registry-ui-modal-text" data-file-dropzone-selection aria-live="polite"></span>'
@@ -56,7 +57,7 @@ final class AuxController
             .'<input type="hidden" name="kind" value="'.$kind.'">'.$fileField
             .($closingAgreement
                 ? '<noscript><input class="btn btn-secondary" type="submit" value="Загрузить файл"></noscript>'
-                : ($legalAddendum
+                : ($legalAddendum || $signedAddendum
                 ? '<noscript><button class="btn btn-secondary" type="submit">Загрузить файл</button></noscript>'
                 : ($signedContract
                 ? '<div class="demo-row"><button class="btn btn-secondary" type="submit">Загрузить файл</button></div>'
