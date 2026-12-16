@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{Evidence, FinalReview, FinalSettlement, Importer, ReturnAct, Service};
+use Modules\Rental\{Evidence, FinalReview, FinalSettlement, Importer, ReturnAct, Service, VariableExpenseScope, VariableExpenses};
 
 $db=DB::pdo();
 $connection=$db->query('SELECT DATABASE() db, CURRENT_USER() account')->fetch();
@@ -191,6 +191,63 @@ try {
         throw new RuntimeException('The old contract may close after legal review with the approved offset, without reallocating its payment.');
     }
     echo "PASS: documented offset only, distinct successor, exact balance, unchanged payment, and independent legal review.\n";
+
+    $zeroId=(int)$db->query('SELECT MAX(id)+1 FROM contracts')->fetchColumn();
+    $paidId=$zeroId+1;
+    $invoiceId=(int)$db->query('SELECT MAX(id)+1 FROM invoices')->fetchColumn();
+    $newClosing=$db->prepare("INSERT INTO contracts(id,number,party_id,status,version,source_json)
+        VALUES(?,?,?,'ended',1,'{}')");
+    foreach ([$zeroId,$paidId] as $closingId) {
+        $newClosing->execute([$closingId,'TEST-NO-DEBT-'.$closingId,$party]);
+    }
+    $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,amount,paid,status,source_json)
+        VALUES(?,'TEST-VARIABLE-FINAL',?,'Переменные расходы',1500,NULL,'active','{}')")->execute([$invoiceId,$paidId]);
+    $noDebt=['id'=>$zeroId,'version'=>1,'command_key'=>bin2hex(random_bytes(16)),
+        'finance_method'=>FinalSettlement::NO_DEBT,'confirmed'=>'1'];
+    rejectFinanceCommand($noDebt,403,'Недостаточно прав');
+    $_SESSION=['user_id'=>$accountant['id'],'auth_version'=>$accountant['auth_version']];
+    rejectFinanceCommand(array_replace($noDebt,['confirmed'=>'yes']),422,'Подтвердите нулевой остаток');
+
+    $paidDebt=array_replace($noDebt,['id'=>$paidId,'command_key'=>bin2hex(random_bytes(16))]);
+    rejectFinanceCommand($paidDebt,409,'Сверьте исходные суммы');
+    $setPaid=$db->prepare('UPDATE invoices SET paid=? WHERE id=?');
+    $setPaid->execute(['1000.00',$invoiceId]);
+    rejectFinanceCommand($paidDebt,409,'Сверьте исходные суммы');
+    $setPaid->execute(['1500.00',$invoiceId]);
+
+    Service::command(FinalSettlement::FINANCE,['id'=>$paidId,'version'=>1,'command_key'=>bin2hex(random_bytes(16)),'variable'=>'open']);
+    $paidDebt['version']=2;
+    rejectFinanceCommand($paidDebt,409,'Переменные расходы ещё открыты');
+    Service::command(FinalSettlement::FINANCE,['id'=>$paidId,'version'=>2,'command_key'=>bin2hex(random_bytes(16)),
+        'variable'=>'counted','variable_amount'=>'1500','variable_source'=>'Сохранившееся основание',
+        'debt'=>'0','penalty'=>'0','finance_source'=>'Выписка','confirmed'=>'1']);
+    $paidDebt['version']=3;
+    $before=FinalSettlement::read($db,$paidId)['finance'];
+    Service::command(FinalSettlement::APPROVE_FINANCE,$paidDebt);
+    if (Importer::canonicalJson(FinalSettlement::read($db,$paidId)['finance'])!==Importer::canonicalJson($before+['no_debt'=>true])
+        || Service::get($db,'invoices',$invoiceId)['paid']!=='1500.00') {
+        throw new RuntimeException('The no-debt confirmation must preserve a paid expense and its previously recorded evidence.');
+    }
+
+    $scope=VariableExpenseScope::Second->namespace('rental_variable_expenses_part_one');
+    $expenseKey=VariableExpenses::MONTH.':'.$zeroId;
+    $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)')
+        ->execute([$scope,$expenseKey,Importer::json(['amount'=>'12.50'])]);
+    rejectFinanceCommand($noDebt,409,'По договору открыт расчёт переменных расходов');
+    $db->prepare('UPDATE rental_facts SET fact_json=? WHERE namespace=? AND source_key=?')
+        ->execute([Importer::json(['amount'=>'0.00']),$scope,$expenseKey]);
+    $result=Service::command(FinalSettlement::APPROVE_FINANCE,$noDebt);
+    $row=Service::get($db,'contracts',$zeroId);
+    $approvals=FinalReview::approvals($db,$zeroId);
+    $record=FinalSettlement::read($db,$zeroId)['finance'];
+    if ($row['status']!=='ended' || !$approvals['finance'] || isset($approvals['legal'])
+        || empty($record['no_debt']) || $record['debt']!=='0.00' || $record['penalty']!=='0.00'
+        || isset($record['variable_source']) || Service::command(FinalSettlement::APPROVE_FINANCE,$noDebt)!==$result) {
+        throw new RuntimeException('An audited zero-balance approval must keep the outstanding legal and return checks.');
+    }
+    rejectFinanceCommand(array_replace($noDebt,['version'=>2,'command_key'=>bin2hex(random_bytes(16))]),
+        409,'Финансовая сверка уже подтверждена');
+    echo "PASS: no expenses, paid expenses, open calculation, unknown and unpaid invoice, accountant only, no duplicate approval.\n";
 } finally {
     $db->rollBack();
     foreach ($filePaths as $filePath) {

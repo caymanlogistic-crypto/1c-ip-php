@@ -75,6 +75,18 @@ final class FinalSettlementCard
             $body.='<div class="demo-row">'.Controller::link('/rental/download?id='.$file['id'],$file['filename']).'</div>';
         }
         $body.=self::financeSummary($db,$id,$finance);
+        $user=Auth::user();
+        $financeMarker=FinalReview::marker($db,$id,'finance');
+        if (FinalReview::ready($contract) && PagePolicy::level('rental.reconciliation',$user)>=2
+            && in_array($user['role'],['accountant','admin'],true) && Auth::can('finance.write')
+            && !FinalReview::current($db,$contract,'finance',$reviews['finance'] ?? null,$signature)
+            && ($financeMarker['state'] ?? '')!=='returned'
+            && (($financeMarker['state'] ?? '')!=='reassigned' || $user['role']==='admin' || (int)$user['id']===$financeMarker['reviewer_id'])
+            && FinalSettlement::noDebtQuestion($db,$id,$finance)===null) {
+            $body.='<div class="demo-row">'.RentalUI::button('Долгов нет','/rental/action-form?'.http_build_query([
+                'id'=>$id,'action'=>FinalSettlement::APPROVE_FINANCE,'finance_method'=>FinalSettlement::NO_DEBT,
+            ])).'</div>';
+        }
         $history=FinalReview::history($db,$id);
         if ($history) {
             $rows=[];
@@ -137,6 +149,12 @@ final class FinalSettlementCard
 
     private static function financeSummary(\PDO $db,int $id,array $data): string
     {
+        if (!empty($data['no_debt']) && !isset($data['variable'])) {
+            return '<h3 class="registry-ui-modal-summary">Итоговые расчёты</h3>'.RentalUI::pairs([
+                ['Итоговый остаток','0,00 ₽'],
+                ['Основание','Бухгалтер подтвердил отсутствие задолженности'],
+            ]);
+        }
         if (isset($data['offset'])) {
             $offset=$data['offset'];
             return '<h3 class="registry-ui-modal-summary">Итоговые расчёты</h3>'.RentalUI::pairs([
@@ -153,6 +171,7 @@ final class FinalSettlementCard
             ['Источник переменных расходов',($data['variable_source'] ?? '') ?: 'Данные поставщика не подтверждены'],
             ['Сумма переменных расходов',Controller::money($data['variable_amount'] ?? null)],
             ['Основание итоговых сумм',($data['finance_source'] ?? '') ?: '—']];
+        if (!empty($data['no_debt'])) $items[]=['Итоговый остаток','0,00 ₽ · подтверждено бухгалтером'];
         $balance=FinalSettlement::balance($db,$id,$data);
         if (isset($balance['remaining'])) {
             $items[]=['Оплачено по окончательным счетам',Controller::money($balance['paid'])];
@@ -268,6 +287,15 @@ final class FinalSettlementCard
         } elseif ($action===FinalSettlement::APPROVE_FINANCE) {
             if (($_GET['finance_method'] ?? '')===FinalSettlement::OFFSET) {
                 return self::offsetForm($contract);
+            }
+            if (($_GET['finance_method'] ?? '')===FinalSettlement::NO_DEBT) {
+                if ($question=FinalSettlement::noDebtQuestion(DB::pdo(),$id,$data['finance'] ?? []))
+                    throw new RuntimeException($question,409);
+                $fields=RentalUI::pairs([['Договор',$contract['number']],['Контрагент',$contract['party_name']]])
+                    .PremisesActsCard::hidden('finance_method',FinalSettlement::NO_DEBT)
+                    .self::confirm('Остаток по договору сверён и равен нулю, включая переменные расходы и неустойку');
+                $body=RentalUI::notice().Controller::form($action,$id,(int)$contract['version'],$fields,'Подтвердить');
+                return RentalUI::modal('Долгов нет',$body,'','reconciliation');
             }
             $fields=RentalUI::pairs([['Договор',$contract['number']],['Контрагент',$contract['party_name']]])
                 .PremisesActsCard::hidden('with_financial_basis','1')

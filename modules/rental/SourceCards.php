@@ -326,7 +326,8 @@ final class SourceCards {
         if ($action === 'contract.return-act') return ReturnAct::form($c);
         if (isset(SecurityDeposit::TITLES[$action])) return SecurityDepositCard::action($id,$action);
         if (isset(FinalSettlementCard::TITLES[$action])
-            && ($action!==FinalSettlement::APPROVE_FINANCE || FinalSettlement::scoped(\App\DB::pdo(),$id))) {
+            && ($action!==FinalSettlement::APPROVE_FINANCE || FinalSettlement::scoped(\App\DB::pdo(),$id)
+                || ($_GET['finance_method'] ?? '')===FinalSettlement::NO_DEBT)) {
             return FinalSettlementCard::action($c,$action);
         }
         $legalFile=null;

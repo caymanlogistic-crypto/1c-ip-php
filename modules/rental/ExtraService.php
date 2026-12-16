@@ -338,6 +338,13 @@ final class ExtraService {
             if ($financeReview && ($in['finance_method'] ?? '')===FinalSettlement::OFFSET) {
                 Access::contract($id,2);
                 $finance=FinalSettlement::recordedOffsetInput($p,$id,$in);
+            } elseif ($financeReview && ($in['finance_method'] ?? '')===FinalSettlement::NO_DEBT) {
+                Access::contract($id,2);
+                if (!empty($c['finance_review'])
+                    && FinalReview::current($p,$c,'finance',FinalReview::approvals($p,$id)['finance'] ?? null)) {
+                    throw new RuntimeException('Финансовая сверка уже подтверждена.',409);
+                }
+                $finance=FinalSettlement::noDebtInput($p,$id,$in);
             } elseif ($financeReview && ($in['with_financial_basis'] ?? '')==='1') {
                 Access::contract($id,2);
                 $finance=FinalSettlement::financialInput($p,$id,$in);
