@@ -33,15 +33,27 @@ final class VariableExpenseReportPage
         $today=(new DateTimeImmutable('today',new DateTimeZone('Europe/Moscow')))->format('Y-m-d');
         $db=DB::pdo();
         $report=VariableExpenseReport::forMonth($db,$month,$today,$registry,$scope);
-        $body.=self::suppliers($report['providers']).self::totals($report).self::tenants($report['rows']);
+        $sources=$scope===VariableExpenseScope::Second?$registry['supplierSources']:[];
+        $body.=self::suppliers($report['providers'],$sources).self::totals($report,$scope).self::tenants($report['rows']);
         return View::page($scope->title(),$body,DocumentSchedulePage::MENU_KEY);
     }
 
-    private static function suppliers(array $providers): string
+    private static function suppliers(array $providers,array $sources): string
     {
         $rows=[];
         foreach ($providers as $provider=>$value) {
-            $rows[]=self::supplierRow(self::PROVIDERS[$provider],$value);
+            $notes=[];
+            foreach ($sources as $source) {
+                if ($source['provider']!==$provider) continue;
+                $account=$source['account'];
+                if (($source['rows'] ?? null)===null) {
+                    $notes[]='Сверьте начисление по ЛС '.$account;
+                }
+                if ($source['payable']===null && ($source['received']??false)) {
+                    $notes[]='Проверьте итог к оплате в PDF по ЛС '.$account;
+                }
+            }
+            $rows[]=self::supplierRow(self::PROVIDERS[$provider],$value,array_values(array_unique($notes)));
         }
         $rows[]=self::supplierRow('Всего',VariableExpenseReport::supplierSummary($providers));
         $rows[count($rows)-1][0]='<strong>Всего</strong>';
@@ -51,24 +63,33 @@ final class VariableExpenseReportPage
             inferRowLinks:false,horizontalScroll:true));
     }
 
-    private static function supplierRow(string $name,array $value): array
+    private static function supplierRow(string $name,array $value,array $notes=[]): array
     {
-        return [View::e($name),$value['received'].' из '.$value['expected'],
+        $details=implode('',array_map(static fn(string $note):string=>
+            '<div class="registry-ui-reason">'.View::e($note).'</div>',$notes));
+        return [View::e($name).$details,$value['received'].' из '.$value['expected'],
             self::money($value['charged'],$value['missing'],$value['expected']),
             self::money($value['adjustment'],$value['missing'],$value['expected']),
             self::money($value['net'],$value['missing'],$value['expected']),
             self::money($value['payable'],$value['payable_missing'],$value['expected'])];
     }
 
-    private static function totals(array $report): string
+    private static function totals(array $report,VariableExpenseScope $scope): string
     {
+        $second=$scope===VariableExpenseScope::Second;
         $labels=['reimbursable'=>'По квитанциям к возмещению','posted'=>'Сумма проведённых счетов 1С',
-            'to_bill'=>'Ещё выставить по готовому расчёту','paid'=>'Подтверждённые оплаты','balance'=>'Остаток к оплате по счетам'];
+            'to_bill'=>$second?'К выставлению по предварительному расчёту':'Ещё выставить по готовому расчёту',
+            'paid'=>'Подтверждённые оплаты','balance'=>'Остаток к оплате по счетам'];
         $rows=[];
         foreach ($labels as $key=>$label) {
             $unknown=$report['incomplete'][$key];
-            $rows[]=[$label,self::money($report['totals'][$key],$unknown,$report['known'][$key]+$unknown,markup:false)
-                .($unknown?' · требуется сверка':'')];
+            $notes=$unknown?' · требуется сверка':'';
+            if ($second && $unknown && in_array($key,['reimbursable','to_bill'],true)) {
+                $contracts=array_values(array_map(static fn(array $row):string=>(string)$row['contract']['number'],
+                    array_filter($report['rows'],static fn(array $row):bool=>$row[$key]===null)));
+                if ($contracts) $notes.=' по договорам № '.implode(', ',$contracts);
+            }
+            $rows[]=[$label,self::money($report['totals'][$key],$unknown,$report['known'][$key]+$unknown,markup:false).$notes];
         }
         array_splice($rows,1,0,[['За наш счёт по расчёту',self::money($report['noncompensated'],markup:false)
             .($report['noncompensated']===null?' · неполные квитанции или расчёт по аренде':'')]]);

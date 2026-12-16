@@ -330,6 +330,7 @@ final class VariableExpenses
                 $byRoom[$name]=$snapshot['line_allocations'];
             }
             unset($snapshot);
+            $group['invoice_format_problem']=VariableExpensePartTwo::invoiceTariffProblem($byRoom);
             $group['basis']=hash('sha256',Importer::canonicalJson([$scope->value,$month,$basis,$group['conflicts']]));
             $key=$month.':'.$id;
             $group['saved']=Importer::decodeExact($facts[$key] ?? '{}');
@@ -697,7 +698,8 @@ final class VariableExpenses
             $saved=['basis'=>$group['basis']];
             $message='Исключение из выпуска снято.';
         } elseif ($action===self::EXCLUDE) {
-            if ($scope!==VariableExpenseScope::Second || isset($saved['invoice_number']) || $group['basis']==='') {
+            if ($scope!==VariableExpenseScope::Second || !$group['ready'] || !empty($group['invoice_format_problem'])
+                || isset($saved['invoice_number']) || $group['basis']==='') {
                 throw new RuntimeException('Исключение недоступно для этого счёта.',409);
             }
             $saved=['basis'=>$group['basis'],'amount'=>'0.00','excluded_by'=>(int)$actor['id']];

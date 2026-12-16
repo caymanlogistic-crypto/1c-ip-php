@@ -134,7 +134,9 @@ final class VariableExpensesPage
             $queue=$this->issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract,$updBusy);
             $showProgress=count($batch['targets'] ?? [])===1 && ($busy || ($_GET['progress'] ?? '')==='1');
             return RentalUI::reviewModal('Выпуск счетов за ноябрь',
-                '<p class="registry-ui-modal-help">ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.</p>'
+                '<p class="registry-ui-modal-help">'.($this->scope===VariableExpenseScope::Second
+                    ? 'В рабочей базе пробный выпуск создаёт реальные счета в 1С по готовым договорам выбранного контрагента. PDF сохраняются в черновиках Диадока.'
+                    : 'ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.').'</p>'
                 .'<div data-expense-queue="'.View::e(self::route($month,$flag,$this->scope).'&issue_status=1').'" data-version="'.$queue['version'].'"'
                 .($showProgress ? ' data-expense-open-progress="'.View::e($batch['key']).'"' : '').'>'.$queue['body'].'</div>'
                 .YakovlevTestProgress::dialog('variable-expense-progress'),
@@ -194,7 +196,10 @@ final class VariableExpensesPage
             return View::page($this->scope->title(),$body,DocumentSchedulePage::MENU_KEY);
         }
         $items = [];
-        foreach (self::TABS as $key=>$name) $items[$key] = [$name,$key==='all' ? count($registry['rooms']) : $summary[$key]];
+        foreach (self::TABS as $key=>$name) {
+            if ($key==='check' && $this->scope===VariableExpenseScope::Second) $name='Сверка занятости';
+            $items[$key]=[$name,$key==='all'?count($registry['rooms']):$summary[$key]];
+        }
         $body .= Controller::tabs($items,$flag,context:['month'=>$month,'type'=>$this->scope->value]);
         if ($canManage) {
             $body .= '<div data-expense-issue-status="'.View::e(self::route($month,$flag,$this->scope).'&issue_status=1').'"'
@@ -204,10 +209,16 @@ final class VariableExpensesPage
             .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'
             .'<span>'.self::receiptCount($summary).'</span>'
             .($this->scope===VariableExpenseScope::Second?'<span>Редакция правил <strong>'.$registry['ruleState']['version'].'</strong></span>':'')
-            .'<span>Рассчитано к перевыставлению <strong>'.$summary['approved'].'</strong> счетов на <strong>'
+            .'<span>'.($this->scope===VariableExpenseScope::Second?'Предварительный расчёт':'Рассчитано к перевыставлению')
+                .' <strong>'.$summary['approved'].'</strong> счетов на <strong>'
                 .Controller::money($summary['approved_total']).'</strong></span>'
-            .($summary['needs_sources'] ? '<span>Договоров с неполными данными <strong>'.$summary['needs_sources'].'</strong></span>' : '')
-            .($summary['needs_pricing'] ? '<span>Договоров на сверке строк счёта <strong>'.$summary['needs_pricing'].'</strong></span>' : '')
+            .($this->scope===VariableExpenseScope::Second?'<span>Готовы к выпуску <strong>'.count($ready).'</strong></span>':'')
+            .($summary['needs_sources'] ? '<span>'.($this->scope===VariableExpenseScope::Second
+                ? 'Нужно сверить документы и расчёт' : 'Договоров с неполными данными')
+                .' <strong>'.$summary['needs_sources'].'</strong></span>' : '')
+            .($summary['needs_pricing'] ? '<span>'.($this->scope===VariableExpenseScope::Second
+                ? 'Есть расчёт, выпуск заблокирован' : 'Договоров на сверке строк счёта')
+                .' <strong>'.$summary['needs_pricing'].'</strong></span>' : '')
             .'<span>Расходы за дни без аренды <strong>'.Controller::money($summary['noncompensated_total']).'</strong>'
             .($this->scope===VariableExpenseScope::Second && $summary['expected']!==$summary['received']?' · по полученным документам':'').'</span>'
             .($summary['not_billed'] ? '<span>Договоров без счёта <strong>'.$summary['not_billed'].'</strong></span>' : '')
@@ -238,7 +249,8 @@ final class VariableExpensesPage
                     : ($this->scope===VariableExpenseScope::Second?$this->explainLink($month,$flag,$room['name']):''),
             ];
         }
-        $head=['Помещение','Арендатор','Дни аренды',...$this->providerHeaders(),'Выставлено клиенту','Состояние','Действия'];
+        $head=['Помещение','Арендатор','Дни аренды',...$this->providerHeaders(),
+            $this->scope===VariableExpenseScope::Second?'К возмещению арендатором':'Выставлено клиенту','Состояние','Действия'];
         $body .= Controller::table($head,$rows,array_fill(0,count($head),'text'),
             columnWidths:['code','text','code',...array_fill(0,count($this->providerHeaders()),'text'),'long','long','account'],
             inferRowLinks:false,horizontalScroll:true);
@@ -435,6 +447,9 @@ final class VariableExpensesPage
             return '<span class="registry-ui-error">'.View::e(self::roundingProblem($rounding)).'</span>';
         }
         if (!empty($group['rule_review'])) return '<span class="registry-ui-error">Проверьте новую редакцию расчёта.</span>';
+        if (!empty($group['invoice_format_problem'])) {
+            return '<span class="registry-ui-error">'.View::e($group['invoice_format_problem']).'</span>';
+        }
         if (VariableExpenses::pricingUnavailable($group)) {
             return '<span class="registry-ui-error">'.(isset($group['preview_total']) ? 'Предпросмотр готов. ' : '')
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
@@ -458,6 +473,18 @@ final class VariableExpensesPage
         $saved = $group['saved'];
         $recorded = isset($saved['invoice_number']);
         $confirmedAmount = VariableExpenses::confirmedAmount($group);
+        $contractUrl=self::route($month,$flag,$this->scope).'&contract='.(int)$contract['id'];
+        $canExclude=$this->scope===VariableExpenseScope::Second && self::canIssue()
+            && !$recorded && (!$job || $job['state']==='rolled_back')
+            && $group['ready'] && empty($group['invoice_format_problem']) && !VariableExpenses::canWithdraw($group,$job);
+        if (($_GET['exclude'] ?? '')==='confirm' && $this->scope===VariableExpenseScope::Second) {
+            if (!$canExclude) throw new RuntimeException('Исключение недоступно для этого счёта.',409);
+            $body='<p>'.View::e($contract['tenant'].' · договор № '.$contract['number']).'</p>'
+                .'<p>Счёт по договору не попадёт в выпуск. Причины сверки останутся.</p>'
+                .$this->form('variable-exclude',VariableExpenses::EXCLUDE,$group,$month,$flag,'');
+            return RentalUI::modal('Исключить из выпуска',$body,self::submit('variable-exclude','Исключить из выпуска'),
+                DocumentSchedulePage::MENU_KEY,closeLabel:'Отмена',confirmation:true,returnUrl:$contractUrl);
+        }
         $body = '<p><strong>'.View::e($contract['tenant']).' · договор № '.View::e($contract['number']).'</strong></p>';
         if ($this->scope===VariableExpenseScope::Second && ($job['state'] ?? '')!=='rolled_back'
             && isset($job['invoice'],$job['calculation'])) {
@@ -466,6 +493,10 @@ final class VariableExpensesPage
         }
         $rows = [];
         $receiptAccess = self::receiptAccess();
+        if ($this->scope===VariableExpenseScope::Second && !$recorded && (!$job || $job['state']==='rolled_back')) {
+            if (!$group['ready']) $body.=$this->partTwoReview($month,$flag,$group,$receiptAccess);
+            elseif (!empty($group['invoice_format_problem'])) $body.=RentalUI::alert($group['invoice_format_problem'],'','warning');
+        }
         foreach ($group['rooms'] as $room) {
             $rows[] = [View::e($room['name']),self::rentedDays($room['days']),...$this->receiptCells($room,$receiptAccess)];
             if ($this->scope===VariableExpenseScope::Second) {
@@ -474,7 +505,9 @@ final class VariableExpensesPage
         }
         $head=['Помещение','Дни аренды',...$this->providerHeaders()];
         if ($this->scope===VariableExpenseScope::Second) $head[]='Действия';
-        $body .= Controller::table($head,$rows,array_fill(0,count($head),'text'),inferRowLinks:false,horizontalScroll:true);
+        $body .= Controller::table($head,$rows,array_fill(0,count($head),'text'),
+            columnWidths:$this->scope===VariableExpenseScope::Second?['code','code','long','long','long','long','account']:[],
+            inferRowLinks:false,horizontalScroll:true);
         if ($this->scope===VariableExpenseScope::Second) {
             $body.=VariableExpenseRulesPage::chargeSummary($month,$flag,$group['rooms'],(int)$contract['id']);
         }
@@ -488,11 +521,11 @@ final class VariableExpensesPage
                 }]]);
             if (!VariableExpenses::currentConfirmation($group)) $body .= RentalUI::alert('Данные сверки изменились после выставления.',
                 'Проверьте ранее оформленный счёт в 1С.','warning');
-        } elseif (!$group['ready']) {
+        } elseif (!$group['ready'] && $this->scope===VariableExpenseScope::First) {
             if (!empty($group['needs'])) $body.=RentalUI::alert('Требуется сверка оснований',implode(' ',$group['needs']),'warning');
             $body .= RentalUI::alert($group['conflicts'] ? 'Уточните договор и даты аренды.'
                 : 'Для расчёта нужны квитанции по всем помещениям этого договора.','По этому договору сумма пока не подтверждается.','warning');
-        } else {
+        } elseif ($group['ready']) {
             $pairs = [
                 ['Текущие начисления за весь ноябрь',Controller::money($group['supplier_total'])],
                 ['К компенсации за дни аренды',Controller::money($group['compensation_total'])],
@@ -515,9 +548,11 @@ final class VariableExpensesPage
         if ($job && $job['state']!=='rolled_back') {
             $body .= self::issueStatus($job);
         } elseif (self::canIssue()) {
+            if ($canExclude) {
+                $url=View::e($contractUrl.'&exclude=confirm');
+                $actions.='<a class="btn btn-secondary" href="'.$url.'" data-rental-open="'.$url.'">Исключить из выпуска</a>';
+            }
             if ($this->scope===VariableExpenseScope::Second && !$recorded && !VariableExpenses::canWithdraw($group,$job)) {
-                $body.=$this->form('variable-exclude',VariableExpenses::EXCLUDE,$group,$month,$flag,'');
-                $actions.=self::submit('variable-exclude','Счёт не требуется');
                 if (!empty($group['rule_review']) && $group['ready'] && !VariableExpenses::pricingUnavailable($group)) {
                     $body.=$this->form('variable-rule-review',VariableExpenses::REVIEW,$group,$month,$flag,'');
                     $actions.=self::submit('variable-rule-review','Подтвердить расчёт');
@@ -525,7 +560,8 @@ final class VariableExpensesPage
             }
             if ($canPreview) {
                 $actions .= $this->previewLink($month,$flag,(int)$contract['id']);
-            } elseif (!$recorded && $group['ready'] && $confirmedAmount!=='0.00' && bccomp($group['compensation_total'],'0',2)>0) {
+            } elseif (!$recorded && $group['ready'] && empty($group['invoice_format_problem'])
+                && $confirmedAmount!=='0.00' && bccomp($group['compensation_total'],'0',2)>0) {
                 $body .= RentalUI::alert(self::previewProblem($group),'','warning');
             }
             if ($recorded && ($saved['edo'] ?? '')!=='sent') {
@@ -541,6 +577,54 @@ final class VariableExpensesPage
         }
         return RentalUI::reviewModal('Расчёт счёта',$body,$actions,DocumentSchedulePage::MENU_KEY,
             closeLabel:'Закрыть',returnUrl:self::route($month,$flag,$this->scope));
+    }
+
+    private function partTwoReview(string $month,string $flag,array $group,array $receiptAccess): string
+    {
+        $body='';
+        if ($group['conflicts']) {
+            $body.=RentalUI::alert('Уточните договор и даты аренды.',
+                'Сверьте карточку договора и периоды в таблице расчёта.','warning');
+        }
+        foreach ($group['needs'] as $reason) {
+            if (str_starts_with($reason,'Уточните площадь офиса 404')) {
+                $admin=RoleService::canAdmin(Auth::user());
+                $body.=RentalUI::alert($reason,$admin
+                    ? 'Сверьте площадь с первичным основанием за ноябрь и подтвердите её в правилах офиса.'
+                    : 'Площадь подтверждает администратор.','warning');
+                if ($admin) {
+                    $url=VariableExpenseRulesPage::route($month,$flag,['office'=>'404']);
+                    $body.='<p><a class="btn btn-secondary" href="'.View::e($url).'">Настройки расчёта · офис 404</a></p>';
+                }
+                continue;
+            }
+            if (str_starts_with($reason,'ПИК Комфорт') && str_contains($reason,'не сошлись')) {
+                $body.=RentalUI::alert($reason,!empty($receiptAccess['pik'])
+                    ? 'Сверьте строки услуг с итогом в оригинале. Если строки расходятся, передайте PDF на сверку.'
+                    : 'Передайте номер лицевого счёта администратору для сверки оригинала.','warning');
+                if (!empty($receiptAccess['pik'])) {
+                    foreach ($group['rooms'] as $room) foreach ($room['sources'] as $source) {
+                        if ($source['provider']!=='pik' || !$source['pdf'] || !str_contains($reason,$source['account'])) continue;
+                        $url='/integrations/file?'.http_build_query(['id'=>$source['pdf'],'provider'=>'pik','preview'=>1]);
+                        $body.='<p><a class="btn btn-secondary" href="'.View::e($url).'" target="_blank" rel="noopener">'
+                            .'Открыть PDF · ЛС '.View::e($source['account']).'</a></p>';
+                        break 2;
+                    }
+                }
+                continue;
+            }
+            if (str_starts_with($reason,'Мосэнергосбыт') && str_contains($reason,'Нужен подтверждённый первичный документ')) {
+                $body.=RentalUI::alert($reason,!empty($receiptAccess['mosenergo'])
+                    ? 'Загрузите документ за ноябрь в архив Мосэнергосбыта и передайте его администратору для подтверждения.'
+                    : 'Попросите администратора загрузить и подтвердить документ за ноябрь.','warning');
+                if (!empty($receiptAccess['mosenergo'])) {
+                    $body.='<p><a class="btn btn-secondary" href="/connections/mosenergo">Архив Мосэнергосбыта</a></p>';
+                }
+                continue;
+            }
+            $body.=RentalUI::alert($reason,'Откройте «Как посчитано» и проверьте указанное первичное основание.','warning');
+        }
+        return $body;
     }
 
     private static function canPreview(array $group,array $job,string $kind): bool
@@ -568,6 +652,7 @@ final class VariableExpensesPage
 
     private static function previewProblem(array $group): string
     {
+        if (!empty($group['invoice_format_problem'])) return $group['invoice_format_problem'];
         if (!$group['ready']) return 'Для PDF нужно сверить квитанции и дни аренды по договору.';
         if (!empty($group['invoice_calculation_failed']) || !empty($group['preview_calculation_failed'])) {
             return 'Для PDF нужно сверить строки квитанций и их номенклатуру в 1С.';
@@ -680,8 +765,11 @@ final class VariableExpensesPage
                 isset($ready[$id])=>'<span class="registry-ui-success">Готов к выпуску</span>'
                     .(!empty($group['manual_pdf']) ? '<div class="registry-ui-reason">'.self::MANUAL_PDF.'</div>' : ''),
                 $recorded!==null=>'<span class="registry-ui-success">Счёт в 1С № '.View::e($recorded).'</span>',
-                !$group['ready']=>'Нужно сверить данные',
+                !$group['ready']=>$this->scope===VariableExpenseScope::Second
+                    ? View::e(implode(' ', $group['needs'] ?? []) ?: 'Уточните договор и даты аренды.')
+                    : 'Нужно сверить данные',
                 ($rounding['allowed'] ?? true)===false && $amount!=='0.00'=>View::e(self::roundingProblem($rounding)),
+                !empty($group['invoice_format_problem']) && $amount!=='0.00'=>View::e($group['invoice_format_problem']),
                 VariableExpenses::pricingUnavailable($group) && $amount!=='0.00'=>'Нужно сверить строки квитанций и услуги в 1С',
                 $amount===null=>'Сумма счёта пока недоступна',
                 $amount==='0.00'=>'Счёт не требуется',
