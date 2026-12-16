@@ -196,6 +196,14 @@ function assertNailForms(PDO $db,array &$created,string $out): void
     file_put_contents($out.'/apartment-extension.docx',Documents::draftAddendum($renewalId,(int)$record['version'],true));
 
     $officeId=fixture('Офис',documentDate:'2026-11-18');
+    $officeParty=(int)Service::get($db,'contracts',$officeId)['party_id'];
+    $officeDetails=DirectoryDetails::read($db,'parties',$officeParty);
+    DirectoryDetails::store($db,'parties',$officeParty,array_replace($officeDetails,[
+        'signer'=>'Мокрецов Юрий Васильевич',
+        'signer_genitive'=>'Мокрецова Юрия Васильевича',
+        'signer_position'=>'Генеральный Директор',
+        'signer_basis'=>'Устав',
+    ]));
     foreach ([$id=>['apartment',['return','termination','termination-penalty']],$officeId=>['office',['return','termination',
         'termination-penalty','termination-recontract']]] as $contractId=>[$type,$variants]) {
         $db->prepare("UPDATE contracts SET status='reconciling',finish_date='2027-10-31' WHERE id=?")->execute([$contractId]);
@@ -214,6 +222,11 @@ function assertNailForms(PDO $db,array &$created,string $out): void
             if ($variant==='return') ok(str_contains($text,'возврат') && str_contains($text,'площадь'),'Return draft lists the premises');
             else ok(str_contains($text,'31.10.2027'),'Termination draft uses recorded closing date');
             if ($variant==='termination-penalty') ok(str_contains($text,'в качестве штрафа'),'Penalty uses a separate closing template');
+            if ($type==='office' && $variant!=='return') {
+                ok(str_contains($text,'именуемое далее «Арендатор», в лице генерального директора Мокрецова Юрия Васильевича, действующего на основании Устава')
+                    && !str_contains($text,'от имени которого действует') && str_contains($text,'Мокрецов Ю.В.'),
+                    'Office termination uses the recorded genitive name in the heading and initials in the signature');
+            }
         }
         ok(Service::get($db,'contracts',$contractId)===$closing,'Closing drafts leave contract and dates untouched');
     }
