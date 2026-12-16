@@ -227,6 +227,15 @@ final class WordGenerationData
         };
     }
 
+    public static function companySignerClause(array $values): ?string
+    {
+        $title=$values['party_signer_title_genitive']??self::directorTitleGenitive($values['party_signer_title']??'');
+        if (!$title || empty($values['party_signer_genitive']) || empty($values['party_authority'])) return null;
+        $authority=mb_strtolower($values['party_authority'])==='устав'?'Устава':$values['party_authority'];
+        $capacity=preg_match('/(?:овна|евна|ична)$/ui',$values['party_signer_name']??'')===1?'действующей':'действующего';
+        return 'в лице '.$title.' '.$values['party_signer_genitive'].', '.$capacity.' на основании '.$authority;
+    }
+
     public static function complete(array $values,array $input,array $fields=[],string $partyType='',bool $automatic=false): array
     {
         $allowed=[];foreach(OriginalDocuments::catalog() as $definition)foreach($definition['fields'] as $field)$allowed[$field]=true;
@@ -271,12 +280,8 @@ final class WordGenerationData
                             : '';
                     }
                 }
-            } elseif ($partyType==='company' && !empty($values['party_signer_genitive']) && !empty($values['party_authority'])
-                && ($title=$values['party_signer_title_genitive']??self::directorTitleGenitive($values['party_signer_title']??''))) {
-                $authority=mb_strtolower($values['party_authority'])==='устав'?'Устава':$values['party_authority'];
-                $capacity=preg_match('/(?:овна|евна|ична)$/ui',$values['party_signer_name']??'')===1?'действующей':'действующего';
-                $values['party_intro']=$values['party_full_name'].', именуемое далее по тексту «Арендатор», в лице '
-                    .$title.' '.$values['party_signer_genitive'].', '.$capacity.' на основании '.$authority;
+            } elseif ($partyType==='company' && ($signerClause=self::companySignerClause($values))!==null) {
+                $values['party_intro']=$values['party_full_name'].', именуемое далее по тексту «Арендатор», '.$signerClause;
             } elseif ($automatic && $partyType==='company' && !empty($values['party_signer_title']) &&
                 !empty($values['party_signer_name']) && !empty($values['party_authority'])) {
                 $values['party_intro']=$values['party_full_name'].', именуемое далее по тексту «Арендатор», от имени которого действует '

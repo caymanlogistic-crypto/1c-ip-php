@@ -110,8 +110,15 @@ final class ClosingWord
         $basis=$details['signer_basis'] ?? '';
         $intro=$name.', именуемый далее «Арендатор»';
         if (($details['party_type'] ?? '')==='company') {
-            $intro=$name.', именуемое далее «Арендатор», от имени которого действует '
-                .(trim($position.' '.$signer) ?: self::BLANK).' на основании '.($basis ?: self::BLANK);
+            $signerClause=$variant==='return' ? null : WordGenerationData::companySignerClause([
+                'party_signer_title'=>$position,
+                'party_signer_name'=>$signer,
+                'party_signer_genitive'=>$details['signer_genitive'] ?? '',
+                'party_authority'=>$basis,
+            ]);
+            $intro=$name.', именуемое далее «Арендатор», '.($signerClause ?? (
+                'от имени которого действует '.(trim($position.' '.$signer) ?: self::BLANK).' на основании '.($basis ?: self::BLANK)
+            ));
         }
         $data=FinalSettlement::read($db,$id);
         $objectRows=[];
