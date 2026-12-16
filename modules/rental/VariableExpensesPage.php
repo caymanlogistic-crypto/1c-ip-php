@@ -9,6 +9,7 @@ use RuntimeException;
 
 final class VariableExpensesPage
 {
+    private const ISSUE_SCRIPT='variable-expense-issue.js?v=2';
     private const MANUAL_PDF='PDF счёта из 1С передать вручную.';
     private const TABS = ['all'=>'Все','rented'=>'Компенсируемые','vacant'=>'Некомпенсируемые','check'=>'Нужно проверить'];
     private const PROVIDERS = ['pik'=>'ПИК Комфорт','mosvodokanal'=>'Мосводоканал','mosenergo'=>'Мосэнергосбыт','ecotechprom'=>'Экотехпром'];
@@ -128,7 +129,7 @@ final class VariableExpensesPage
                 .($showProgress ? ' data-expense-open-progress="'.View::e($updBatch['key']).'"' : '').'>'.$queue['body'].'</div>'
                 .YakovlevTestProgress::dialog('variable-expense-upd-progress',queueSummary:true),
                 '<div class="inline-actions" data-expense-queue-controls>'.$queue['actions'].'</div>',DocumentSchedulePage::MENU_KEY,
-                returnUrl:self::route($month,$flag,$this->scope),fullWidth:true,pageScripts:['variable-expense-issue.js'],
+                returnUrl:self::route($month,$flag,$this->scope),fullWidth:true,pageScripts:[self::ISSUE_SCRIPT],
                 leadingActions:'<div data-expense-queue-footer>'.$queue['footer'].'</div>');
         }
         if (($_GET['issue'] ?? null)==='1') {
@@ -143,7 +144,7 @@ final class VariableExpensesPage
                 .($showProgress ? ' data-expense-open-progress="'.View::e($batch['key']).'"' : '').'>'.$queue['body'].'</div>'
                 .YakovlevTestProgress::dialog('variable-expense-progress',queueSummary:true),
                 '<div class="inline-actions" data-expense-queue-controls>'.$queue['actions'].'</div>',DocumentSchedulePage::MENU_KEY,
-                returnUrl:self::route($month,$flag,$this->scope),fullWidth:true,pageScripts:['variable-expense-issue.js'],
+                returnUrl:self::route($month,$flag,$this->scope),fullWidth:true,pageScripts:[self::ISSUE_SCRIPT],
                 leadingActions:'<div data-expense-queue-footer>'.$queue['footer'].'</div>');
         }
         if (($_GET['rollback_review'] ?? null)==='1' && self::canIssue() && $issueEnabled && !$busy && !$updBusy) {
@@ -272,7 +273,7 @@ final class VariableExpensesPage
                 'После оформления изменились данные по аренде. Откройте расчёт и проверьте, нужно ли исправление.','warning')
                 .$this->detailsLink($month,$flag,$id);
         }
-        return View::page($this->scope->title(),$body,DocumentSchedulePage::MENU_KEY,['variable-expense-issue.js']);
+        return View::page($this->scope->title(),$body,DocumentSchedulePage::MENU_KEY,[self::ISSUE_SCRIPT]);
     }
 
     private function detailsLink(string $month,string $flag,int $id): string

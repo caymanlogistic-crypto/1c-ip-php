@@ -30,7 +30,7 @@ final class View {
     public static function page(string $title,string $body,string $active='',array $pageScripts=[],?\Modules\Rental\ObjectReadModel $objects=null):string {
         $extraScripts='';
         foreach($pageScripts as $script){
-            if(!is_string($script)||!preg_match('~^[a-zA-Z0-9_-]+\.js$~D',$script))throw new \RuntimeException('Invalid local page script');
+            if(!is_string($script)||!preg_match('~^[a-zA-Z0-9_-]+\.js(?:\?v=[0-9]+)?$~D',$script))throw new \RuntimeException('Invalid local page script');
             $extraScripts.='<script defer src="/assets/'.self::e($script).'"></script>';
         }
         $e=self::e(...);try{$u=Auth::user();}catch(\Throwable){$u=null;}$nav='';
