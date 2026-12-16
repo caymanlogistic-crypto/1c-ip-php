@@ -9,6 +9,7 @@ use RuntimeException;
 
 final class VariableExpensePartTwo
 {
+    public const TARIFF_HOLD='Выпуск приостановлен';
     // «Коэффициент переменных расходов», строки 67–88. Площадь для сдачи и база
     // нормируются отдельно от кадастровой площади. ЛС ПИК указан без общего префикса.
     private const OFFICES = [
@@ -289,8 +290,8 @@ final class VariableExpensePartTwo
         if ($row['provider']!=='mosenergo' || bccomp($rate,bcadd($rate,'0',2),6)===0) return null;
         $display=str_replace('.',',',rtrim($rate,'0'));
         $account=isset($row['account'])?' · ЛС '.$row['account']:'';
-        return 'Мосэнергосбыт'.$account.' · тариф '.$display.' ₽/кВт·ч. Выпуск передаёт два знака после запятой. '
-            .'Передайте договор ответственному за интеграцию 1С для настройки формата выгрузки.';
+        return 'Мосэнергосбыт'.$account.' · тариф '.$display.' ₽/кВт·ч. '
+            .'Текущий формат выпуска передаёт цену с двумя знаками после запятой. Исправляем передачу тарифа в 1С.';
     }
 
     public static function pricing(array $rowsByRoom,array $templates,array $catalog,string $limit): array

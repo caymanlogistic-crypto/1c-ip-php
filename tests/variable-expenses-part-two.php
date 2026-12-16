@@ -241,6 +241,104 @@ try {
         $ready=VariableExpenseIssue::selection($groups,[],'mass');
         expectPartTwo(count($ready)>5 && isset($ready[$byContract['127']]) && !isset($ready[$byContract['143']]),
             'Canonical pricing enables invoice selection only for contracts with complete evidence and reconciled lines.');
+
+        $db->exec('SAVEPOINT office_404_revisions');
+        $fullProfiles=file_get_contents($settingsPath);
+        try {
+            $controls=array_fill_keys([$byContract['127'],$byContract['159']],true);
+            $profiles=Importer::decodeExact($fullProfiles);
+            $profiles['billing']=array_intersect_key($profiles['billing'],$controls);
+            file_put_contents($settingsPath,Importer::json($profiles));
+            $withExactTariff=$documents;
+            $withExactTariff['mosenergo:77660001012119']['rows']=[
+                ['amount'=>'49134.01','rate'=>'8.042970','quantity'=>'6108.938','correction'=>'0.00'],
+            ];
+            $fact->execute([VariableExpensePrimary::FACT,$month,Importer::json(['documents'=>$withExactTariff])]);
+            $initial=VariableExpenses::registry($db,$month,$scope);
+            $_SESSION=['user_id'=>$admin,'auth_version'=>1];
+            $saveArea=static function(string $id,string $office,string $area)use($db,$month,$scope): void {
+                $state=VariableExpenseRules::read($db,$month);
+                $rule=$state['rules'][$id];
+                $input=['month'=>$month,'type'=>$scope->value,'rule'=>$id,'version'=>(string)$state['version'],
+                    'provider'=>$rule['provider'],'account'=>$rule['key'],'kind'=>$rule['kind'],'service'=>$rule['service'],
+                    'mode'=>$rule['mode'],'base'=>$rule['base'],'offices'=>$rule['offices'],'area_office'=>$office,'area'=>$area,
+                    'command_key'=>Support::uuid()];
+                [,,$proposed]=VariableExpenseRules::validate($db,$month,$input,$state);
+                $input['preview']=VariableExpenseRules::signature($month,$id,$proposed);
+                Service::command(VariableExpenseRules::SAVE,$input);
+            };
+            foreach (array_keys($rules404) as $id) $saveArea($id,'404','77.6');
+            $ruleFact='rental_variable_expense_part_two_rules';
+            $raw=\Modules\Rental\UpdEvidence::fact($db,$ruleFact,$month);
+            foreach ($rules404 as $id=>$rule) $raw['changed'][$id]=$rule['offices'];
+            $fact->execute([$ruleFact,$month,Importer::json($raw)]);
+            $revisionFive=VariableExpenses::registry($db,$month,$scope);
+            $officeId=$byContract['133'];
+            $current404=$revisionFive['groups'][$officeId];
+            expectPartTwo($revisionFive['ruleState']['version']===5 && $current404['ready'] && $current404['rule_review']
+                && !empty($current404['invoice_format_problem']),
+                'Five old-style area exceptions affect the 404 calculation and retain its separate tariff hold.');
+            foreach ($revisionFive['groups'] as $id=>$group) {
+                if ($id===$officeId) continue;
+                expectPartTwo(empty($group['rule_review']) && ($group['calculated_gross'] ?? null)===($initial['groups'][$id]['calculated_gross'] ?? null),
+                    'A shared revision does not ask other offices to review unchanged applied terms.');
+            }
+            $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+            Service::command(VariableExpenses::REVIEW,['month'=>$month,'type'=>$scope->value,'id'=>$officeId,
+                'basis'=>$current404['basis'],'version'=>'0','command_key'=>Support::uuid()]);
+            $accepted404=VariableExpenses::registry($db,$month,$scope)['groups'][$officeId];
+            expectPartTwo(!$accepted404['rule_review'] && $accepted404['saved']['review_basis']===$current404['basis']
+                && !empty($accepted404['invoice_format_problem'])
+                && array_keys(VariableExpenseIssue::selection(array_intersect_key($revisionFive['groups'],$controls),[],'mass'))===array_keys($controls),
+                'The existing review fingerprint and tariff guard coexist with the two eligible office 201 contracts.');
+            $reviewNamespace=$scope->namespace('rental_variable_expenses_part_one');
+            $legacyReview=$accepted404['saved'];
+            unset($legacyReview['effective_review_basis']);
+            $fact->execute([$reviewNamespace,$month.':'.$officeId,Importer::json($legacyReview)]);
+            expectPartTwo(!VariableExpenses::registry($db,$month,$scope)['groups'][$officeId]['rule_review'],
+                'An approval from before the new fingerprint still matches the unchanged original basis.');
+            $fact->execute([$reviewNamespace,$month.':'.$officeId,Importer::json($accepted404['saved'])]);
+            $_GET=[];
+            $registryView=VariableExpensesPage::page($month,$scope);
+            $_GET=['contract'=>(string)$officeId];
+            $detailsView=VariableExpensesPage::page($month,$scope);
+            expectPartTwo(str_contains($registryView,VariableExpensePartTwo::TARIFF_HOLD)
+                && !str_contains($registryView,'8,04297') && str_contains($detailsView,'8,04297'),
+                'The registry shows the short tariff hold while the existing details identify the exact rate.');
+            $_GET=[];
+            $_SESSION=['user_id'=>$admin,'auth_version'=>1];
+            $wasteRule=array_key_first(array_filter($rules404,static fn(array $rule): bool=>$rule['kind']==='waste'));
+            $saveArea($wasteRule,'413','70');
+            $anotherOffice=VariableExpenses::registry($db,$month,$scope);
+            expectPartTwo(!$anotherOffice['groups'][$officeId]['rule_review']
+                && $anotherOffice['groups'][$officeId]['basis']!==$current404['basis']
+                && $anotherOffice['groups'][$officeId]['saved']['review_basis']===$current404['basis']
+                && $anotherOffice['groups'][$byContract['130']]['rule_review'],
+                'A prior approval remains valid after an unrelated edit of the same shared rule.');
+            $replacement=$withExactTariff;
+            $replacementId=Support::uuid();
+            $replacementPdf='%PDF-fixture-'.$replacementId;
+            $replacementSha=hash('sha256',$replacementPdf);
+            $oldRaw=Importer::json(['period'=>'2026-11-01','charge'=>'49134.01']);
+            $doc->execute([$replacementId,'mosenergo',$replacementId,'2026-12-03','NOV-MES-NEW','49134.01',
+                hash('sha256',$oldRaw),$store->put('raw',$oldRaw),$replacementId]);
+            $details->execute([$replacementId,'77660001012119']);
+            $file->execute([$replacementId,$replacementId,$replacementId,$replacementSha,strlen($replacementPdf),$store->put('native',$replacementPdf)]);
+            $replacement['mosenergo:77660001012119']['pdf']=$replacementId;
+            $replacement['mosenergo:77660001012119']['sha256']=$replacementSha;
+            $fact->execute([VariableExpensePrimary::FACT,$month,Importer::json(['documents'=>$replacement])]);
+            expectPartTwo(VariableExpenses::registry($db,$month,$scope)['groups'][$officeId]['rule_review'],
+                'Replacing the original PDF invalidates an approval even when the amounts and rule terms are unchanged.');
+            $fact->execute([VariableExpensePrimary::FACT,$month,Importer::json(['documents'=>$withExactTariff])]);
+            $saveArea($wasteRule,'404','78');
+            expectPartTwo(VariableExpenses::registry($db,$month,$scope)['groups'][$officeId]['rule_review'],
+                'A later real change to the already approved office requires another review.');
+        } finally {
+            $db->exec('ROLLBACK TO SAVEPOINT office_404_revisions');
+            $db->exec('RELEASE SAVEPOINT office_404_revisions');
+            file_put_contents($settingsPath,$fullProfiles);
+            $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+        }
         $_GET=['upd'=>'1'];
         $updDialog=VariableExpensesPage::page($month,$scope);
         expectPartTwo(str_contains($updDialog,'Сначала выпустите счёт в 1С.') && !str_contains($updDialog,'Р‑СТРОЙ'),

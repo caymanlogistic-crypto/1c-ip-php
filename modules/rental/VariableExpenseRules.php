@@ -112,7 +112,57 @@ final class VariableExpenseRules
             $overlap=$service==='' || $other['service']==='' || $service===$other['service'];
             if ($sameComponent && $overlap) throw new RuntimeException('Эта строка поставщика уже распределяется на выбранный офис.',422);
         }
-        return [$id,$old,$next,array_values(array_unique([...$old['offices'],...$offices]))];
+        return [$id,$old,$next,self::affectedOffices($old,$next,array_column($names,'area','name'))];
+    }
+
+    private static function affectedOffices(array $before,array $after,array $areas): array
+    {
+        $offices=array_values(array_unique([...($before['offices'] ?? []),...($after['offices'] ?? [])]));
+        return array_values(array_filter($offices,static fn(string $office): bool=>
+            self::officeTerms($before,$office,$areas[$office])!==self::officeTerms($after,$office,$areas[$office])));
+    }
+
+    private static function officeTerms(array $rule,string $office,string $defaultArea): ?array
+    {
+        if (!in_array($office,$rule['offices'] ?? [],true)) return null;
+        $terms=array_intersect_key($rule,array_flip(['provider','key','kind','service','mode']));
+        if ($rule['mode']==='area') {
+            [$numerator,$denominator]=self::shareTerms($rule,$office,$rule['areas'][$office] ?? $defaultArea);
+            $terms['share']=bcdiv($numerator,$denominator,30);
+        }
+        ksort($terms);
+        return $terms;
+    }
+
+    /** Recover the affected offices without rewriting the existing rule history. */
+    public static function affectedRevisions(PDO $db,string $month,array $state,array $positions): array
+    {
+        $affected=$latest=[];
+        $areas=array_column($positions,'area','name');
+        $q=$db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND operative=1 AND source_key LIKE ? ORDER BY id');
+        $q->execute([self::FACT.'_history',$month.':%']);
+        foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $json) {
+            $entry=Importer::decodeExact($json);
+            $id=$entry['rule'];
+            $revision=$entry['after']['revision'];
+            if ($revision>($state['rules'][$id]['revision'] ?? 0)) continue;
+            $latest[$id]=$entry['after'];
+            foreach (self::affectedOffices($entry['before'],$entry['after'],$areas) as $office) {
+                $affected[$office]=max($affected[$office] ?? 0,$revision);
+            }
+        }
+        $defaults=self::defaults();
+        // A preview can contain a proposed revision that has not been saved in history yet.
+        foreach ($state['rules'] as $id=>$rule) {
+            if ($rule['revision']<=($latest[$id]['revision'] ?? 0)) continue;
+            $offices=$rule['revision']<=($state['version'] ?? 0)
+                ? ($state['changed'][$id] ?? $rule['offices'])
+                : self::affectedOffices($latest[$id] ?? $defaults[$id] ?? [],$rule,$areas);
+            foreach ($offices as $office) {
+                $affected[$office]=max($affected[$office] ?? 0,$rule['revision']);
+            }
+        }
+        return $affected;
     }
 
     private static function percentages(mixed $input,array $offices,array $previous): array
