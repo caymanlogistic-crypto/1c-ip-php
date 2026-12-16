@@ -339,11 +339,10 @@ final class Controller {
             'contracts' => $bookingOnly?'Двойной щелчок открывает карточку резервирования.':'Двойной щелчок открывает редактор черновика или карточку резервирования.', 'contracts-active' => 'Действующие условия аренды, сроки и назначенные действия.', 'contracts-completed' => 'История завершённой аренды и подтверждений расчётов.', 'approvals' => 'Назначенные проверки, ожидание подписания и история решений.', 'invoices', 'payments' => 'Поступления и связанные счета. Раскройте строку контрагента, чтобы открыть счёт.', 'invoice-list' => 'Счета, оплаты и остатки по каждому документу.', 'templates'=>'Юрист готовит новую версию, руководитель утверждает.', 'objects' => 'Помещения и машиноместа: занятость, резервирование и контроль простоя', 'cadastre' => 'Кадастровая площадь и доступность для сдачи.', default => ''
         };
         $h = self::heading($title, $sub, $headActions);
-        if (isset($_SESSION['rental_notice'])) {
+        if (($notice=RentalUI::takeNotice())!==null) {
             $h.='<p role="status" class="notice">'
-            . self::e($_SESSION['rental_notice'])
+            . self::e($notice)
             . '</p>';
-            unset($_SESSION['rental_notice']);
         }
         $q = trim((string)($_GET['q'] ?? ''));
         if ($page === 'contracts') {

@@ -14,6 +14,7 @@ final class VariableExpenseIssue
     public const RESUME='invoice.variable-expenses-resume';
     public const ROLLBACK='invoice.variable-expenses-rollback';
     public const ACTIONS=[self::START,self::RESUME,self::ROLLBACK];
+    public const START_MESSAGE='Выпуск счетов запущен.';
     private const FACT='rental_variable_expense_issue';
     public const LOCK='rental-variable-expense-issue';
 
@@ -124,10 +125,10 @@ final class VariableExpenseIssue
         $next=['key'=>$key,'state'=>'starting','requested'=>time(),'actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
             'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$rollback,'type'=>$scope->value];
         self::write($db,$next);
-        $message=$rollback ? 'Откат счетов запущен.' : 'Выпуск счетов запущен.';
+        $message=$rollback ? 'Откат счетов запущен.' : self::START_MESSAGE;
         Service::event($db,$actor,$action,$message,metadata:['batch'=>$key,'contracts'=>$targets,'type'=>$scope->value,'month'=>VariableExpenses::MONTH]);
         return ['batch'=>$key,'message'=>$message,
-            'suppress_notice'=>$scope===VariableExpenseScope::Second && !$rollback];
+            'suppress_notice'=>!$rollback];
     }
 
     public static function launch(string $key,bool $upd=false,VariableExpenseScope $scope=VariableExpenseScope::First): void
