@@ -134,7 +134,7 @@ final class PagePolicy {
     }
     public static function commandPage(string $action):string {
         if (in_array($action,\Modules\Rental\OnecRequest::ACTIONS,true))return 'rental.onec-work';
-        if ($action===\Modules\Rental\OccupiedBilling::SAVE) return 'rental.contracts-active';
+        if (in_array($action,[\Modules\Rental\OccupiedBilling::SAVE,\Modules\Rental\RusSteelLeaseLink::ACTION],true)) return 'rental.contracts-active';
         if(str_starts_with($action,'workspace.'))return 'core.zero-point';
         if (in_array($action, ['operation.retry', 'operation.manual', \Modules\Rental\StaffHandoff::PACKET], true))return 'rental.operations';
         if (str_starts_with($action, 'payment.'))return 'rental.invoices';

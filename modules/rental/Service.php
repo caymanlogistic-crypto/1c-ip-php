@@ -345,6 +345,8 @@ final class Service {
         if ($action===TermEndCorrection::ACTION) return TermEndCorrection::execute($p,$u,$in);
         if ($action===ArchivedRentCorrection::ACTION) return ArchivedRentCorrection::execute($p,$u,$in);
         if ($action===SavedReceipt408::ACTION) return SavedReceipt408::execute($p,$u,$in);
+        if ($action===RusSteelLeaseLink::ACTION) return RusSteelLeaseLink::execute($p,$u,$in);
+        if ($action===RusSteelD20::ACTION) return RusSteelD20::execute($p,$u,$in);
         if ($action===OccupiedBilling::SAVE) return OccupiedBilling::saveActive($p,$u,$in);
         if ($action==='zero-point.correct') return ZeroPointCorrection::execute($p,$in);
         if ($action==='zero-point.continuity') return ZeroPointContinuity::execute($p,$in);

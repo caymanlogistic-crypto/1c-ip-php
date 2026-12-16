@@ -18,7 +18,7 @@ final class ActiveLeaseCard
         $body=ContractRevision::presentation($contract).RentalUI::notice();
         $body.='<div class="registry-ui-form-sections registry-ui-form-sections--compact">'
             .RentalUI::reviewSection('Контрагент',self::party($contract))
-            .RentalUI::reviewSection('Условия договора',self::terms($contract,$managed),'Действует',true);
+            .RentalUI::reviewSection('Условия договора',self::terms($contract,$managed).RusSteelLeaseLink::card($contract),'Действует',true);
 
         $documents=CustomerBookings::contractOrigin($contract)
             .RentalUI::button('История допсоглашений','/rental/documents?contract_id='.$id);
@@ -40,6 +40,9 @@ final class ActiveLeaseCard
             $documents.=RentalUI::button('Загрузить подписанный договор','/rental/action-form?id='.$id.'&action=contract.sign');
         }
         if ($documents!=='') $body.=RentalUI::reviewSection('Документы',$documents);
+        if ($id===RusSteelLeaseLink::ID && RusSteelD20::entry(DB::pdo())) {
+            $body.=RentalUI::reviewSection('Зачёт по договору №133',SecurityDepositCard::section($contract));
+        }
         $body.='</div>';
 
         $addendum=$canManage && PagePolicy::level(PagePolicy::commandPage('document.create'),$user)>=2

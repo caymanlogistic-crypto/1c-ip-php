@@ -33,8 +33,7 @@ final class FinanceController {
             $options.='<option value="'.(int)$payment['id'].'">'.View::e('#'.$payment['id'].' · '.Documents::dateText($payment['payment_date']).' · доступно '.$available.' ₽').'</option>';
         }
         if ($options==='' || $invoice['amount']===null || $invoice['paid']===null || $invoice['status']==='revoked') return null;
-        $remaining=($invoice['kind'] ?? '')===SecurityDeposit::KIND
-            ?SecurityDeposit::payable(DB::pdo(),$invoice,$invoice['paid']):InvoiceFacts::remaining($invoice);
+        $remaining=SecurityDeposit::payable(DB::pdo(),$invoice,$invoice['paid']);
         if (bccomp($remaining,'0',2)<=0) return null;
         return '<label class="field"><span class="field-label">Нераспределённый приход этого контрагента</span><select class="field-input field-select" name="payment_id" required><option value="">Выберите приход</option>'.$options.'</select></label>'
             .Controller::input('amount','Сумма распределения','','text',true)

@@ -292,6 +292,8 @@ final class SourceCards {
         }
         if (isset($_GET['legal_decision'])) return ApprovalDecision::lawyer($c,$action,(string)$_GET['legal_decision']);
         if (in_array($action,['contract.return','contract.forward'],true)) return ApprovalDecision::returnForRevision($c,$action);
+        if ($action===RusSteelLeaseLink::ACTION) return RusSteelLeaseLink::form($c);
+        if ($action===RusSteelD20::ACTION) return RusSteelD20::form($c);
         if ($action===ContractRevision::ACTION) return ContractRevision::form($c);
         if ($action==='contract.send' && $c['status']==='approved' && PacketForm::requiresConfirmation('contract',$id)) $action='contract.packet';
         if ($action==='contract.send') return PacketSendCard::render('contract',$c);

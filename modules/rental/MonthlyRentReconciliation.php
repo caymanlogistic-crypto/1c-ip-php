@@ -189,6 +189,12 @@ final class MonthlyRentReconciliation
                     if (bccomp($advance,$balance,2)>0) $advance=$balance;
                     $balance=bcsub($balance,$advance,2);
                 }
+                if ($balance!==null && $month===RusSteelD20::MONTH) {
+                    $offset=RusSteelD20::invoiceCredit($this->db,$invoice);
+                    if (bccomp($offset,$balance,2)>0) $offset=$balance;
+                    $advance=bcadd($advance,$offset,2);
+                    $balance=bcsub($balance,$offset,2);
+                }
                 $monthlyOverdue = $overdue && $balance !== null && bccomp($balance,self::ZERO,2)>0;
                 $invoiceFacts[$id][$month] = ['due'=>$due,'paid_from_1c'=>$fromOnec,'balance'=>$balance,
                     'allocated'=>$monthlyPaid,'advance'=>$advance,'overdue'=>$monthlyOverdue];
