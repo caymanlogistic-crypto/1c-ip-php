@@ -15,9 +15,9 @@ final class ClosingWord
         'apartment-termination'=>'d798366e073183d2cf336857d3258349db264f4efd16ce0885958e1adc02a599',
         'apartment-termination-penalty'=>'4310b4cf6029107d45add32b17bae75863253f7a632b5d1fba9b8e461769a2cf',
         'office-return'=>'c8a85ee02979b8b387bb0f3bad7c6c8ee8534006224f7f5d9319634eda285754',
-        'office-termination-recontract'=>'971ab712507e86e396bb80363d179fd322b3d52cc136fd8fbd078982864c1e59',
-        'office-termination-penalty'=>'0fc80cf1e9bf7ee44e312e541d99660a0c53b82ed1b6f5e4e64cfb2c7a36495c',
-        'office-termination'=>'671d049a4e6cddd3418bbe46c47e95a75800ede7938f267069d9efa7eadbb253',
+        'office-termination-recontract'=>'32c655b4c52c8701197155993c23ded1702ef71114269062c4d1e5607b5dd1de',
+        'office-termination-penalty'=>'ba6d66d7779bd9b16a181d2ef84dab2424d2b25c78a411e8fd599b1ba8021e26',
+        'office-termination'=>'f6c306938f2f0f5e4153fab1432ea0ef7a5630edde9e58b51e6c144d4fe5c267',
     ];
     private const LABELS=[
         'return'=>'Скачать проект акта возврата',
@@ -153,9 +153,57 @@ final class ClosingWord
             'party_signature'=>self::initials($signer ?: (($details['party_type'] ?? '')==='person' ? $name : self::BLANK)),
             'party_position'=>$position,
             'subjects'=>implode("\n",$objectRows),
-            'replacement_contract'=>'№ __________ от __________',
         ];
+        if ($subject==='office' && $variant!=='return') {
+            $values['party_requisites']=self::tenantRequisites($db,$party,$details);
+            $values['party_position']=$position ?: self::BLANK;
+        }
+        if ($variant==='termination-recontract') {
+            $values['replacement_contract']=self::replacementContract($db,$contract);
+        }
         DocxTemplate::build($source,$values,'closing',$target,['contract_number','contract_date','party_intro']);
+    }
+
+    private static function tenantRequisites(PDO $db,array $party,array $details): string
+    {
+        $query=$db->prepare('SELECT * FROM party_bank_accounts WHERE party_id=? AND operational=1 ORDER BY id LIMIT 2');
+        $query->execute([$party['id']]);
+        $accounts=$query->fetchAll();
+        $bank=count($accounts)===1?$accounts[0]:[];
+        $type=$details['party_type'] ?? '';
+        $address=($party['legal_address'] ?? '') ?: ($party['address'] ?? '');
+        $account=$bank['account'] ?? '';
+        $bankName=$bank['bank'] ?? '';
+        $data=[
+            'party_address'=>$address,
+            'party_postal_address'=>!empty($party['postal_same_as_legal'])?$address:($party['postal_address'] ?? ''),
+            'party_inn'=>$party['inn'] ?? '',
+            'party_kpp'=>$type==='entrepreneur'?'':($party['kpp'] ?? ''),
+            'party_ogrn'=>$type==='entrepreneur'?($details['ogrnip'] ?? ''):($details['ogrn'] ?? ''),
+            'party_bank_line'=>$account.($account!=='' && $bankName!==''?' в '.$bankName:''),
+            'party_correspondent'=>$bank['correspondent_account'] ?? '',
+            'party_bik'=>$bank['bik'] ?? '',
+        ];
+        return implode("\n",WordGenerationData::partyRequisiteLines($data,$type)) ?: self::BLANK;
+    }
+
+    private static function replacementContract(PDO $db,array $contract): string
+    {
+        $id=(int)$contract['id'];
+        $deposit=SecurityDeposit::basis($db,$id);
+        $continuation=$contract['end_date']?ExpiryContinuation::link($db,$id,$contract['end_date']):[];
+        $targets=array_unique(array_filter([
+            ($deposit['mode'] ?? '')==='transfer'?(int)($deposit['target'] ?? 0):0,
+            ($continuation['kind'] ?? '')==='contract'?(int)($continuation['id'] ?? 0):0,
+        ]));
+        $blank='№ __________ от __________';
+        if (count($targets)!==1) return $blank;
+        $target=reset($targets);
+        if ($target===$id || !isset(Access::readableContractIds([$target])[$target])) return $blank;
+        $new=Service::get($db,'contracts',$target);
+        if ((int)$new['party_id']!==(int)$contract['party_id'] || in_array($new['status'],['cancelled','draft'],true)
+            || trim($new['number'])==='' || !$new['document_date']) return $blank;
+        return '№ '.$new['number'].' от '.self::date($new['document_date']);
     }
 
     private static function initials(string $name): string
