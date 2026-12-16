@@ -366,7 +366,8 @@
             fields.confirmed.checked=false;
           }
         }
-        if(refresh) await window.RentalRegistry.load(refresh,{completion:true,preserve:true,savedInvoice});
+        const refreshed=refresh && await window.RentalRegistry.load(refresh,{completion:true,preserve:true,savedInvoice});
+        if(!refreshed && dialog.hasAttribute('data-rental-autopen')) replacement.setAttribute('data-rental-autopen','');
         // A committed command replaces its obsolete navigation context.
         // Pure reads keep the original DOM, including unsaved fields, in rentalStack.
         while(rentalStack.length)disposeRental(rentalStack.pop().dialog);

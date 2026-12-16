@@ -377,6 +377,7 @@ try {
         $params=['month'=>$month,'type'=>$scope->value,'batch'=>'','mode'=>'one','party'=>$groups[$firstId]['contract']['party_id'],
             'command_key'=>Support::uuid()];
         $started=Service::command(VariableExpenseIssue::START,$params);
+        expectPartTwo($started['suppress_notice']===true,'The issue dialog provides status without a duplicate success notice.');
         expectPartTwo(Service::command(VariableExpenseIssue::START,$params)===$started
             && VariableExpenseIssue::current($db,$scope)['targets']===[(int)$firstId]
             && VariableExpenseIssue::current($db)===[],'One trial is scoped and the same command returns the same batch.');
@@ -417,7 +418,8 @@ try {
             'A failed draft retains the read-back invoice receipt.');
         $batch['state']='finished';
         $fact->execute([$scope->namespace('rental_variable_expense_issue'),$month,Importer::json($batch)]);
-        Service::command(VariableExpenseIssue::RESUME,array_replace($params,['batch'=>$batch['key'],'command_key'=>Support::uuid()]));
+        $resumed=Service::command(VariableExpenseIssue::RESUME,array_replace($params,['batch'=>$batch['key'],'command_key'=>Support::uuid()]));
+        expectPartTwo($resumed['suppress_notice']===true,'Continuing issuance also leaves status in the dialog.');
         $batch=VariableExpenseIssue::current($db,$scope);
         $process->invokeArgs(null,[$db,&$batch,(int)$firstId,$transport]);
         expectPartTwo($transport->issued===1 && $transport->drafts===1 && $batch['jobs'][$firstId]['state']==='complete',
@@ -450,8 +452,9 @@ try {
         $upd['state']='finished';
         $upd['jobs'][$invoiceKey]['state']='rolled_back';
         $fact->execute([$scope->namespace('rental_variable_expense_upd'),$month,Importer::json($upd)]);
-        Service::command(VariableExpenseIssue::ROLLBACK,array_replace($params,
+        $undo=Service::command(VariableExpenseIssue::ROLLBACK,array_replace($params,
             ['batch'=>$batch['key'],'invoice_targets'=>[(string)$firstId],'command_key'=>Support::uuid()]));
+        expectPartTwo($undo['suppress_notice']===false,'The rollback still reports its own outcome.');
         $batch=VariableExpenseIssue::current($db,$scope);
         $process->invokeArgs(null,[$db,&$batch,(int)$firstId,$transport]);
         expectPartTwo($transport->rollbacks===1 && $batch['jobs'][$firstId]['state']==='rolled_back',

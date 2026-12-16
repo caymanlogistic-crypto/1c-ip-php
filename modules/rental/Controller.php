@@ -1255,10 +1255,11 @@ final class Controller {
             . $result['id'];
             if (str_starts_with($action,'party.review.')) $target='/rental/party?id='.(int)$result['id'];
             if ($action===PartyDeliveryChannel::SAVE) $target='/rental/party?id='.(int)$result['id'];
-            if ($action===ManualAddendum::SAVE || (($action===LegalHandoff::REMOVE || $action===LegalHandoff::SECURITY_MULTIPLE || $completeInApprovals) && $maxNotice==='')) {
+            $notice=(empty($result['suppress_notice']) ? ($result['message'] ?? 'Сохранено.') : '').$maxNotice;
+            if ($notice==='' || $action===ManualAddendum::SAVE || (($action===LegalHandoff::REMOVE || $action===LegalHandoff::SECURITY_MULTIPLE || $completeInApprovals) && $maxNotice==='')) {
                 unset($_SESSION['rental_notice']);
             } else {
-                $_SESSION['rental_notice'] = ($result['message'] ?? 'Сохранено.').$maxNotice;
+                $_SESSION['rental_notice'] = $notice;
             }
             if(is_string($in['command_key']??null))$_SESSION['rental_top_command']=$in['command_key'];
             if (in_array($action,[...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true) && ($in['issue_dialog'] ?? '')==='1'
