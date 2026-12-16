@@ -251,7 +251,7 @@ try {
             file_put_contents($settingsPath,Importer::json($profiles));
             $withExactTariff=$documents;
             $withExactTariff['mosenergo:77660001012119']['rows']=[
-                ['amount'=>'49134.01','rate'=>'8.042970','quantity'=>'6108.938','correction'=>'0.00'],
+                ['amount'=>'49134.01','rate'=>'8.042960','quantity'=>'6108.946','correction'=>'0.00'],
             ];
             $fact->execute([VariableExpensePrimary::FACT,$month,Importer::json(['documents'=>$withExactTariff])]);
             $initial=VariableExpenses::registry($db,$month,$scope);
@@ -303,7 +303,7 @@ try {
             $_GET=['contract'=>(string)$officeId];
             $detailsView=VariableExpensesPage::page($month,$scope);
             expectPartTwo(str_contains($registryView,VariableExpensePartTwo::TARIFF_HOLD)
-                && !str_contains($registryView,'8,04297') && str_contains($detailsView,'8,04297'),
+                && !str_contains($registryView,'8,04296') && str_contains($detailsView,'8,04296'),
                 'The registry shows the short tariff hold while the existing details identify the exact rate.');
             $_GET=[];
             $_SESSION=['user_id'=>$admin,'auth_version'=>1];

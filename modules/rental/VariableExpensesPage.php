@@ -470,6 +470,7 @@ final class VariableExpensesPage
                 .'Выпуск пока недоступен. Системе не удалось сверить строки квитанции.</span>';
         }
         if ($amount!==null) {
+            if (!empty($group['invoice_profile_missing'])) return 'Нужна сверка реквизитов 1С';
             return '<strong class="registry-ui-success">Сумма рассчитана автоматически.</strong>'
                 .(!empty($group['invoice_profile_stale']) || !empty($group['preview_calculation_failed'])
                     ? '<div>Счёт пока недоступен. Требуется сверка строк для 1С.</div>' : '');
@@ -794,6 +795,7 @@ final class VariableExpensesPage
                 $amount===null=>'Сумма счёта пока недоступна',
                 $amount==='0.00'=>'Счёт не требуется',
                 $trialContract!==null=>'В текущую пробу не входит',
+                !empty($group['invoice_profile_missing'])=>'Нужна сверка реквизитов 1С',
                 default=>'Выпуск по договору пока недоступен',
             };
             $rooms=implode(', ',array_column($group['rooms'],'name'));

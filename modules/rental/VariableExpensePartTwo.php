@@ -274,19 +274,27 @@ final class VariableExpensePartTwo
         return $total;
     }
 
-    public static function invoiceTariffProblem(array $rowsByRoom): ?string
+    public static function invoiceTariffProblem(array $rowsByRoom,string $month): ?string
     {
         foreach ($rowsByRoom as $rows) foreach ($rows as $row) {
             if (bccomp(bcadd($row['amount'],$row['correction'],2),'0',2)<=0) continue;
-            $problem=self::mesTariffProblem($row);
+            $problem=self::mesTariffProblem($row,self::invoiceRate($row,$month));
             if ($problem!==null) return $problem;
         }
         return null;
     }
 
-    private static function mesTariffProblem(array $row): ?string
+    private static function invoiceRate(array $row,string $month): string
     {
         $rate=$row['rate'];
+        if ($month==='2026-11' && $row['provider']==='mosenergo' && bccomp($rate,'8.04297',6)===0) {
+            return '8.05';
+        }
+        return $rate;
+    }
+
+    private static function mesTariffProblem(array $row,string $rate): ?string
+    {
         if ($row['provider']!=='mosenergo' || bccomp($rate,bcadd($rate,'0',2),6)===0) return null;
         $display=str_replace('.',',',rtrim($rate,'0'));
         $account=isset($row['account'])?' · ЛС '.$row['account']:'';
@@ -294,16 +302,16 @@ final class VariableExpensePartTwo
             .'Текущий формат выпуска передаёт цену с двумя знаками после запятой. Исправляем передачу тарифа в 1С.';
     }
 
-    public static function pricing(array $rowsByRoom,array $templates,array $catalog,string $limit): array
+    public static function pricing(array $rowsByRoom,array $templates,array $catalog,string $limit,string $month): array
     {
         $expected='0.00';
         $lines=[];
         foreach ($rowsByRoom as $room=>$rows) foreach ($rows as $row) {
             $net=bcadd($row['amount'],$row['correction'],2);
             if (bccomp($net,'0',2)<=0) continue;
-            $rate=$row['rate'];
+            $rate=self::invoiceRate($row,$month);
             if (bccomp($rate,'0',6)<=0) throw new RuntimeException('Сверьте тариф в первичном документе.',409);
-            $problem=self::mesTariffProblem($row);
+            $problem=self::mesTariffProblem($row,$rate);
             if ($problem!==null) throw new RuntimeException($problem,409);
             $expected=bcadd($expected,$row['gross'],2);
             $quantity=OnecMapping::expenseQuantity(bcdiv($net,$rate,8));

@@ -331,7 +331,7 @@ final class VariableExpenses
                 $byRoom[$name]=$snapshot['line_allocations'];
             }
             unset($snapshot);
-            $group['invoice_format_problem']=VariableExpensePartTwo::invoiceTariffProblem($byRoom);
+            $group['invoice_format_problem']=VariableExpensePartTwo::invoiceTariffProblem($byRoom,$month);
             $group['basis']=hash('sha256',Importer::canonicalJson([$scope->value,$month,$basis,$group['conflicts']]));
             $key=$month.':'.$id;
             $group['saved']=Importer::decodeExact($facts[$key] ?? '{}');
@@ -351,14 +351,24 @@ final class VariableExpenses
                     $group['calculated_gross']=bcadd($group['calculated_gross'],$line['gross'],2);
                 }
                 $group['manual_pdf']=($billing[$id]['manual_pdf'] ?? false)===true;
-                foreach (['preview'=>$preview[$id] ?? [],'invoice'=>$billing[$id] ?? []] as $kind=>$profile) {
+                $profiles=['preview'=>$preview[$id] ?? [],'invoice'=>$billing[$id] ?? []];
+                $group['invoice_profile_missing']=!$profiles['invoice'];
+                if (!$profiles['preview'] && !$profiles['invoice'] && $catalog && $group['invoice_format_problem']===null) {
+                    $profiles['estimate']=['lines'=>array_values($catalog)];
+                }
+                foreach ($profiles as $kind=>$profile) {
                     if (!$profile) continue;
                     try {
                         $limit=VariableExpenseInvoiceLines::roundingLimit($group['contract'],$group['rooms'],$scope);
-                        $quote=VariableExpensePartTwo::pricing($byRoom,VariableExpenseInvoiceLines::templates($profile),$catalog,$limit);
+                        $quote=VariableExpensePartTwo::pricing($byRoom,VariableExpenseInvoiceLines::templates($profile),$catalog,$limit,$month);
+                        if ($kind==='estimate') {
+                            $group['estimate_rounding']=$quote['rounding'];
+                            continue;
+                        }
                         foreach ($quote as $field=>$value) $group[$kind.'_'.$field]=$value;
                         if (!$quote['rounding']['allowed']) $group[$kind.'_calculation_failed']=true;
                     } catch (RuntimeException $error) {
+                        if ($kind==='estimate') continue;
                         $group[$kind.'_calculation_failed']=true;
                         $group[$kind.'_problem']=$error->getMessage();
                     }
@@ -443,7 +453,7 @@ final class VariableExpenses
 
     public static function rounding(array $group): ?array
     {
-        return $group['invoice_rounding'] ?? $group['preview_rounding'] ?? null;
+        return $group['invoice_rounding'] ?? $group['preview_rounding'] ?? $group['estimate_rounding'] ?? null;
     }
 
     private static function expectedAmount(array $group): ?string
