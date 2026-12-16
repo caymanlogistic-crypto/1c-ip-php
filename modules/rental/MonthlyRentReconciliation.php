@@ -91,9 +91,7 @@ final class MonthlyRentReconciliation
         }
         unset($contract);
 
-        $bindings = $this->db->query("SELECT DISTINCT source_id,entity_id FROM rental_source_bindings
-            WHERE entity_type='contract' AND collection='Catalog_ДоговорыКонтрагентов' AND relation_kind='rental_contract'")
-            ->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN);
+        $bindings = InvoiceContractAssignment::contractBindings($this->db);
         $invoices = $this->db->query("SELECT i.* FROM invoices i WHERE i.status='active'
             AND i.kind IN ('Аренда','Первый период') ORDER BY i.due,i.id")
             ->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
@@ -115,10 +113,8 @@ final class MonthlyRentReconciliation
         foreach ($originals as $archived) {
             $periods = $archived['periods'];
             if ($archived['status'] !== 'Проведён' || $periods === [] || $archived['document_date'] > $today) continue;
-            $ids = $bindings[$archived['contract_ref'] ?? ''] ?? [];
-            $assigned = InvoiceContractAssignment::contractId($archived,$manual[$archived['id']] ?? null);
-            if ($assigned) $ids = [$assigned];
-            $contract = count($ids) === 1 ? ($contracts[$ids[0]] ?? null) : null;
+            $contractId = InvoiceContractAssignment::resolveContractId($archived,$bindings,$manual);
+            $contract = $contracts[$contractId] ?? null;
             $sourceParty = $archived['party_ref'];
             $matchesContract = $contract && $sourceParty && $sourceParty === $contract['party_ref'];
             if ($matchesContract ? !isset($rentalContracts[$contract['id']]) : !$archived['explicit_rental']) continue;

@@ -4,6 +4,7 @@ namespace Modules\Rental;
 
 use App\InvoiceScope;
 use DateTimeImmutable;
+use Modules\Integrations\Config;
 use PDO;
 use RuntimeException;
 
@@ -29,7 +30,44 @@ final class InvoiceBatch
         return $visible;
     }
 
-    public static function row(PDO $db, array $contract, string $period): array
+    public static function archivedInvoices(PDO $db, array $contracts, string $period): array
+    {
+        $contracts = array_filter($contracts,PhysicalRentScope::contract(...));
+        if (!$contracts) return [];
+        $parties = array_unique(array_column($contracts,'party_id'));
+        $query = $db->prepare('SELECT id,source_json FROM parties WHERE id IN ('.implode(',',array_fill(0,count($parties),'?')).')');
+        $query->execute(array_values($parties));
+        $partySources = $query->fetchAll(PDO::FETCH_KEY_PAIR);
+        $partyRefs = [];
+        foreach ($contracts as $contract) {
+            $partyRefs[(int)$contract['id']] = InvoiceContractAssignment::partyRef([
+                'party_source'=>$partySources[$contract['party_id']] ?? '{}',
+            ]);
+        }
+        $bindings = InvoiceContractAssignment::contractBindings($db);
+        $assignments = InvoiceContractAssignment::index($db);
+        $quarter = array_fill_keys(InvoiceCycle::quarter($period), true);
+        $today = (new DateTimeImmutable('today',new \DateTimeZone('Europe/Moscow')))->format('Y-m-d');
+        $index = [];
+        foreach ((new MonthlyInvoiceArchive($db,Config::store()))->rows() as $invoice) {
+            if ($invoice['status'] !== 'Проведён' || $invoice['document_date'] > $today || !$invoice['periods']) continue;
+            $months = array_intersect_key($invoice['periods'],$quarter);
+            if (!$months) continue;
+            $id = InvoiceContractAssignment::resolveContractId($invoice,$bindings,$assignments);
+            if (!isset($partyRefs[$id]) || $invoice['party_ref'] !== $partyRefs[$id]) continue;
+            $linked = array_filter(InvoiceContractAssignment::invoiceMatches($db,$invoice['reference']),
+                static fn(array $local): bool => (int)$local['contract_id'] === $id && $local['status'] !== 'revoked'
+                    && MonthlyInvoiceArchive::matchesInvoice($invoice,$local));
+            $localId = count($linked) === 1 ? (int)reset($linked)['id'] : null;
+            $index[$id][$invoice['reference']] = [
+                'id'=>$localId, 'number'=>$invoice['number'], 'issued'=>$invoice['document_date'],
+                'periods'=>$months, 'kind'=>'Аренда', 'due'=>null, 'archived'=>true,
+            ];
+        }
+        return $index;
+    }
+
+    public static function row(PDO $db, array $contract, string $period, array $archived): array
     {
         $id = (int)$contract['id'];
         $cycle = InvoiceCycle::read($db,$id,$period);
@@ -40,6 +78,22 @@ final class InvoiceBatch
             'existing'=>[],'question'=>null,'preparation'=>null,'estimate'=>null];
 
         [$existing,$review] = self::history($db,$contract,$months);
+        $monthKeys = array_fill_keys($months,true);
+        $archivedForPeriod = [];
+        foreach ($archived as $invoice) {
+            $covered = array_intersect_key($invoice['periods'],$monthKeys);
+            if (!$covered) continue;
+            $invoice['amount'] = array_reduce($covered,static fn(string $sum,string $amount): string=>bcadd($sum,$amount,2),'0.00');
+            $invoice['periods'] = array_keys($covered);
+            if ($invoice['id'] !== null) {
+                if (isset($existing[$invoice['id']])) $invoice['due'] = $existing[$invoice['id']]['due'];
+                $existing[$invoice['id']] = $invoice;
+            } else {
+                $archivedForPeriod[] = $invoice;
+            }
+        }
+        $existing = array_values($existing);
+        array_push($existing,...$archivedForPeriod);
         $row['existing'] = $existing;
         if ($review) return array_replace($row,['question'=>$review.' '.self::REVIEW]);
         if ($existing) return array_replace($row,['question'=>'Выбранный период уже покрыт полностью или частично. Откройте выставленный счёт.']);
@@ -138,7 +192,7 @@ final class InvoiceBatch
         }
         if ($unresolved) $review = trim($review.' Не подтверждены интервалы по счетам '.implode(', ',array_slice($unresolved,0,3))
             .(count($unresolved)>3 ? ' и другим.' : '.'));
-        return [array_values($existing),$review];
+        return [$existing,$review];
     }
 
     private static function combine(array $contract, array $quotes, array $document): array
@@ -189,13 +243,18 @@ final class InvoiceBatch
         if (!is_array($choices) || !$choices || count($choices)>250 || ($input['confirmed'] ?? '') !== '1')
             throw new RuntimeException('Выберите разрешённые позиции и подтвердите сохранение.',422);
         ksort($choices,SORT_NUMERIC);
-        $plan = [];
+        $contracts = [];
         foreach ($choices as $id=>$token) {
             if (!is_int($id) || $id<1 || !is_string($token) || !preg_match('/^[a-f0-9]{64}$/D',$token))
                 throw new RuntimeException('Проверьте выбранные позиции.',422);
             RegularInvoice::contract($id);
-            $contract = Service::get($db,'contracts',$id);
-            $row = self::row($db,$contract,$period);
+            $contracts[$id] = Service::get($db,'contracts',$id);
+        }
+        $archived = self::archivedInvoices($db,$contracts,$period);
+        $plan = [];
+        foreach ($contracts as $id=>$contract) {
+            $row = self::row($db,$contract,$period,$archived[$id] ?? []);
+            $token = $choices[$id];
             if (!isset($row['token']) || !hash_equals($row['token'],$token))
                 throw new RuntimeException('Договор № '.$contract['number'].': '.($row['question'] ?? 'изменились условия расчёта.')
                     .' Обновите предпросмотр. Пакет не сохранён.',409);
