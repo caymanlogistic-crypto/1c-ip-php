@@ -236,6 +236,17 @@ final class WordGenerationData
         return 'в лице '.$title.' '.$values['party_signer_genitive'].', '.$capacity.' на основании '.$authority;
     }
 
+    public static function partyRequisiteLines(array $values,string $partyType): array
+    {
+        $parts=[];
+        $registration=$partyType==='entrepreneur'?'ОГРНИП':'ОГРН';
+        foreach (['party_address'=>'Юридический адрес','party_postal_address'=>'Почтовый адрес','party_inn'=>'ИНН',
+            'party_kpp'=>'КПП','party_ogrn'=>$registration,'party_bank_line'=>'Р/с','party_correspondent'=>'К/с','party_bik'=>'БИК'] as $key=>$label) {
+            if (!empty($values[$key])) $parts[]=$label.': '.$values[$key];
+        }
+        return $parts;
+    }
+
     public static function complete(array $values,array $input,array $fields=[],string $partyType='',bool $automatic=false): array
     {
         $allowed=[];foreach(OriginalDocuments::catalog() as $definition)foreach($definition['fields'] as $field)$allowed[$field]=true;
@@ -259,11 +270,8 @@ final class WordGenerationData
             $values['service_gross_words']=Documents::amountText($gross).' ('.$words.' рублей '.$kop.' копеек)';
         }
         if (empty($values['party_requisites'])) {
-            $parts=[];
-            $registration=$partyType==='entrepreneur'?'ОГРНИП':'ОГРН';
-            foreach(['party_address'=>'Юридический адрес','party_postal_address'=>'Почтовый адрес','party_inn'=>'ИНН','party_kpp'=>'КПП','party_ogrn'=>$registration,'party_bank_line'=>'Р/с','party_correspondent'=>'К/с','party_bik'=>'БИК'] as $key=>$label)
-                if(!empty($values[$key]))$parts[]=$label.': '.$values[$key];
-            if(!empty($values['party_inn'])&&!empty($values['party_bank_line'])&&!empty($values['party_bik']))$values['party_requisites']=implode("\n",$parts);
+            if(!empty($values['party_inn'])&&!empty($values['party_bank_line'])&&!empty($values['party_bik']))
+                $values['party_requisites']=implode("\n",self::partyRequisiteLines($values,$partyType));
         }
         $representative=self::hasEntrepreneurRepresentative($values,$partyType);
         if (array_intersect(['party_intro','party_act_intro'],$fields)) {
