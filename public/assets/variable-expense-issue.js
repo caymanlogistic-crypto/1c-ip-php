@@ -42,13 +42,16 @@
             ? '#variable-expense-upd-progress' : '#variable-expense-progress');
         let view = progressViews.get(dialog);
         if (!view) {
-            view = {display: window.PlanexOperationProgress.open(dialog, snapshot.title, snapshot.message, snapshot.elapsedMs),
+            view = {display: window.PlanexOperationProgress.open(dialog, snapshot.title, snapshot.message, snapshot.elapsedMs,
+                    {dismissible: true}),
                 events: 0, finished: false};
             progressViews.set(dialog, view);
         }
         if (view.finished) return;
+        view.display.syncElapsed(snapshot.elapsedMs);
         for (const event of snapshot.events.slice(view.events)) view.display.receive(event);
         view.events = snapshot.events.length;
+        if (snapshot.summary) view.display.setState(snapshot.message);
         if (!snapshot.running) {
             view.display.finish(snapshot.message, snapshot.failed, snapshot.elapsedMs);
             view.finished = true;

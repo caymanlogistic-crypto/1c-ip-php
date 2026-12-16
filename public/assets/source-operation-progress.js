@@ -9,22 +9,26 @@
     return (minutes ? minutes + ' мин ' : '') + (seconds % 60) + ',' + (tenths % 10) + ' с';
   }
 
-  function openProgress(dialog, label, initialMessage, recordedElapsedMs = null) {
+  function openProgress(dialog, label, initialMessage, recordedElapsedMs = null, {dismissible = false} = {}) {
     const phase = dialog.querySelector('[data-progress-state]');
     const total = dialog.querySelector('[data-progress-total]');
     const steps = dialog.querySelector('tbody');
     const closeProgress = dialog.querySelector('[data-dialog-close]');
-    const started = performance.now() - (recordedElapsedMs ?? 0);
+    let started = performance.now() - (recordedElapsedMs ?? 0);
     let current = null;
     dialog.querySelector('h2').textContent = label || 'Ход операции';
-    closeProgress.disabled = true;
+    closeProgress.disabled = !dismissible;
     dialog.oncancel = event => { if (closeProgress.disabled) event.preventDefault(); };
     phase.className = '';
     phase.textContent = initialMessage;
     steps.replaceChildren();
     function tick() {
-      total.textContent = duration(performance.now() - started);
-      if (current) current.time.textContent = duration(performance.now() - current.started);
+      const now = performance.now();
+      total.textContent = duration(now - started);
+      if (current) {
+        const stepStart = current.elapsed === null ? current.started : started + current.elapsed;
+        current.time.textContent = duration(now - stepStart);
+      }
     }
     tick();
     dialog.showModal();
@@ -42,17 +46,21 @@
           row.append(name);
           const state = row.insertCell();
           state.textContent = 'Выполняется';
-          current = {state, time: row.insertCell(), started: recordedElapsedMs === null
-            ? performance.now() : started + event.elapsedMs};
+          current = {state, time: row.insertCell(), started: performance.now(),
+            elapsed: recordedElapsedMs === null ? null : event.elapsedMs};
           phase.textContent = 'Текущий шаг — ' + event.label;
           tick();
-          row.scrollIntoView({block: 'nearest'});
+          if (dialog.open) row.scrollIntoView({block: 'nearest'});
         } else if (event.type === 'step-end' && current) {
           current.time.textContent = duration(event.durationMs);
           current.state.textContent = event.failed ? 'Ошибка' : 'Завершён';
           current.state.className = event.failed ? 'registry-ui-error' : 'registry-ui-success';
           current = null;
         }
+      },
+      syncElapsed(ms) {
+        started = Math.min(started, performance.now() - ms);
+        tick();
       },
       setState(text) { phase.textContent = text; },
       finish(text, error, elapsedMs = null) {
@@ -63,7 +71,7 @@
         phase.textContent = text;
         phase.className = error ? 'registry-ui-error' : 'registry-ui-success';
         closeProgress.disabled = false;
-        closeProgress.focus({preventScroll: true});
+        if (dialog.open) closeProgress.focus({preventScroll: true});
       },
     };
   }

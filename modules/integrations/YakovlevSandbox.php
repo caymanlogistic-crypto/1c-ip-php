@@ -40,7 +40,8 @@ final class YakovlevSandbox
         public readonly bool $production=false,
         private array $closing=[],
         private readonly ?int $trainingAccountant=null,
-        private readonly bool $readOnly=false
+        private readonly bool $readOnly=false,
+        private readonly bool $variableExpense=false
     ) {}
 
     public function isTrainingAccountant(?array $user): bool
@@ -236,7 +237,7 @@ final class YakovlevSandbox
         $base=self::configuredProduction();
         if (!$base) throw new \RuntimeException('Подключение для записи в 1С не настроено.',409);
         return new self($base->profile,$base->item,$actor,production:true,
-            closing:['invoice'=>OnecMapping::guid($key)]);
+            closing:['invoice'=>OnecMapping::guid($key)],variableExpense:true);
     }
 
     public static function configuredExpensePreview(array $settings,string $key,int $actor): self
@@ -269,7 +270,7 @@ final class YakovlevSandbox
         return new self($base->profile,$base->item,$intent['actor'],reference:$base->reference,production:true,closing:[
             'sale'=>OnecMapping::guid($intent['sale']),'upd'=>OnecMapping::guid($intent['upd']),
             'samples'=>$billing['upd_samples'] ?? [],
-        ]);
+        ],variableExpense:true);
     }
 
     public function closingDocuments(string $group,string $contract,string $month): array
@@ -443,8 +444,11 @@ final class YakovlevSandbox
             $headers[] = 'If-Match: '.$version;
         }
         $label = self::stepLabel($method,$group,$id,$posting);
-        $creatingInvoice=$group==='invoice' && $method==='POST' && $id===null;
-        $timeout=$method==='GET' || (isset($this->closing['invoice']) && ($posting!==null || $creatingInvoice)) ? 90 : 24;
+        $timeout=match (true) {
+            $method==='GET'=>90,
+            $this->variableExpense && isset($this->closing[$group])=>120,
+            default=>24,
+        };
         $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting,$timeout);
         return $trace && $this->progress ? $this->progress->measure($label,$send) : $send();
     }

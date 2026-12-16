@@ -31,17 +31,31 @@ function expectOnecTimeout(string $step, int $seconds, \Closure $operation): voi
 
 $key=Support::uuid();
 $saleKey=Support::uuid();
+$updKey=Support::uuid();
 $profile=['username'=>'local-test','password'=>'local-test'];
-// Mirrors the invoice-only admission. No network request can leave this test.
-$expense=new YakovlevSandbox($profile,'',0,production:true,closing:['invoice'=>$key]);
+// Each client uses its own admitted document keys. No network request can leave this test.
+$expense=new YakovlevSandbox($profile,'',0,production:true,closing:['invoice'=>$key],variableExpense:true);
+$expenseUpd=new YakovlevSandbox($profile,'',0,reference:[],production:true,
+    closing:['sale'=>$saleKey,'upd'=>$updKey],variableExpense:true);
 $demo=new YakovlevSandbox($profile,'',0);
 $sale=new YakovlevSandbox($profile,'',0,production:true,closing:['sale'=>$saleKey]);
 
-expectOnecTimeout('Expense invoice creation',90,fn()=>$expense->create('invoice',['Ref_Key'=>$key]));
-expectOnecTimeout('Expense invoice posting',90,fn()=>$expense->setReferenceInvoicePosted($key,true));
-expectOnecTimeout('Expense invoice unposting',90,fn()=>$expense->setReferenceInvoicePosted($key,false));
+expectOnecTimeout('Expense invoice creation',120,fn()=>$expense->create('invoice',['Ref_Key'=>$key]));
+expectOnecTimeout('Expense invoice posting',120,fn()=>$expense->setReferenceInvoicePosted($key,true));
+expectOnecTimeout('Expense invoice unposting',120,fn()=>$expense->setReferenceInvoicePosted($key,false));
 expectOnecTimeout('Expense invoice verification',90,fn()=>$expense->get('invoice',$key));
-expectOnecTimeout('Expense invoice deletion',24,fn()=>$expense->delete('invoice',$key,'TEST'));
+expectOnecTimeout('Expense invoice deletion',120,fn()=>$expense->delete('invoice',$key,'TEST'));
+expectOnecTimeout('Expense sale creation',120,fn()=>$expenseUpd->create('sale',['Ref_Key'=>$saleKey]));
+expectOnecTimeout('Expense sale posting',120,fn()=>$expenseUpd->setSalePosted($saleKey,true));
+expectOnecTimeout('Expense sale flag',120,fn()=>$expenseUpd->setUniversal($saleKey,'TEST',true));
+expectOnecTimeout('Expense sale deletion',120,fn()=>$expenseUpd->delete('sale',$saleKey,'TEST'));
+expectOnecTimeout('Expense UPD creation',120,fn()=>$expenseUpd->create('upd',[
+    'Ref_Key'=>$updKey,'ВидСчетаФактуры'=>'НаРеализацию','Организация_Key'=>OnecMapping::ORGANIZATION,
+    'ДокументОснование'=>$saleKey,'ДокументОснование_Type'=>'StandardODATA.Document_РеализацияТоваровУслуг',
+]));
+expectOnecTimeout('Expense UPD posting',120,fn()=>$expenseUpd->postReferenceIssued($updKey));
+expectOnecTimeout('Expense UPD unposting',120,fn()=>$expenseUpd->unpostIssued($updKey));
+expectOnecTimeout('Expense UPD deletion',120,fn()=>$expenseUpd->delete('upd',$updKey,'TEST'));
 expectOnecTimeout('Demo invoice creation',24,fn()=>$demo->create('invoice',['Ref_Key'=>$key]));
 expectOnecTimeout('Sale creation',24,fn()=>$sale->create('sale',['Ref_Key'=>$saleKey]));
 
