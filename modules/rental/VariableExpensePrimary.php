@@ -54,7 +54,7 @@ final class VariableExpensePrimary
         if ((string)($previous['version'] ?? 0)!==($input['source_version'] ?? null)) {
             throw new RuntimeException('Основание уже изменилось. Обновите правило.',409);
         }
-        $rows=self::rows(DirectoryDetails::text($input,'primary_rows',3500));
+        $rows=self::rows(DirectoryDetails::text($input,'primary_rows',3500),$rule['provider']==='mosenergo'?6:2);
         $payable=DirectoryDetails::text($input,'primary_payable',24);
         if ($payable!=='') $payable=self::decimal($payable,2);
         $proof=['period'=>$month,'pdf'=>$pdf,'sha256'=>$file['sha256'],'reference'=>$reference,'rows'=>$rows,
@@ -68,7 +68,7 @@ final class VariableExpensePrimary
         return ['message'=>$message];
     }
 
-    private static function rows(string $text): array
+    private static function rows(string $text,int $rateScale): array
     {
         $parts=preg_split('/\R/u',trim($text),-1,PREG_SPLIT_NO_EMPTY);
         if (!$parts || count($parts)>20) throw new RuntimeException('Укажите строки начислений из первичного документа.',422);
@@ -77,11 +77,11 @@ final class VariableExpensePrimary
             $columns=preg_split('/\h+/u',trim($part));
             if (count($columns)!==4) throw new RuntimeException('В каждой строке укажите объём, тариф, начисление и корректировку.',422);
             $quantity=self::decimal($columns[0],6);
-            $rate=self::decimal($columns[1],2);
+            $rate=self::decimal($columns[1],$rateScale);
             $amount=self::decimal($columns[2],2);
             $correction=self::decimal($columns[3],2,true);
-            if (bccomp($rate,'0',2)<=0 || bccomp($quantity,'0',6)<=0
-                || bcadd(bcmul($quantity,$rate,8),'0.005',2)!==$amount) {
+            if (bccomp($rate,'0',$rateScale)<=0 || bccomp($quantity,'0',6)<=0
+                || bcadd(bcmul($quantity,$rate,6+$rateScale),'0.005',2)!==$amount) {
                 throw new RuntimeException('Объём, тариф и начисление строки должны сходиться до копейки.',422);
             }
             $rows[]=compact('quantity','rate','amount','correction');

@@ -282,6 +282,11 @@ final class VariableExpensePartTwo
             if (bccomp($net,'0',2)<=0) continue;
             $rate=$row['rate'];
             if (bccomp($rate,'0',6)<=0) throw new RuntimeException('Сверьте тариф в первичном документе.',409);
+            if ($row['provider']==='mosenergo' && bccomp($rate,bcadd($rate,'0',2),6)!==0) {
+                $display=str_replace('.',',',rtrim($rate,'0'));
+                throw new RuntimeException('В квитанции Мосэнергосбыта тариф '.$display
+                    .' ₽/кВт·ч. Текущий выпуск из ERP передаёт цену с двумя знаками. Нужна сверка тарифа перед выпуском.',409);
+            }
             $expected=bcadd($expected,$row['gross'],2);
             $quantity=OnecMapping::expenseQuantity(bcdiv($net,$rate,8));
             if (bccomp($quantity,'0',3)<=0) continue;
