@@ -275,7 +275,7 @@ class VariableExpenseInvoice
         return [$lines,$units];
     }
 
-    private function client(array $job): YakovlevSandbox
+    protected function client(array $job): YakovlevSandbox
     {
         if ($this->previewOnly) return YakovlevSandbox::configuredExpensePreview($this->settings,$job['key'],$this->actor);
         return YakovlevSandbox::configuredExpense($this->settings,$job['key'],$this->actor);
@@ -449,25 +449,45 @@ class VariableExpenseInvoice
 
     public function rollback(array $job): void
     {
-        if (!isset($job['data'])) return;
-        $client=$this->client($job);
-        $row=$client->get('invoice',$job['key']);
-        if ($row) {
-            $this->assertInvoice($row,$this->body($job),$job);
-            if (($row['Posted'] ?? null)===true && isset($job['invoice']) && $row['DataVersion']!==$job['invoice']['version']) {
-                throw new RuntimeException('Счёт в 1С изменился после выпуска. Проверьте его перед откатом.',409);
-            }
+        if (!isset($job['data'])) {
+            $this->progress?->note('Выпуск счёта','До записи в 1С и Диадок не дошло.');
+            return;
         }
-        if (isset($job['exchange'])) YakovlevDiadocApi::expenses(static function(YakovlevDiadocApi $api) use ($job): void {
-            $api->rollbackExpenseDraft(hash('sha256',$job['key']),$job['exchange']['seller'],$job['exchange']['buyer']);
-        },scope:VariableExpenseScope::fromInput($this->settings['type'] ?? null));
-        if (!$row) return;
-        if (($row['Posted'] ?? null)===true) {
-            $client->setReferenceInvoicePosted($job['key'],false);
+        $client=$this->client($job);
+        $invoice=isset($job['invoice']['number']) ? 'Счёт № '.$job['invoice']['number'] : 'Счёт';
+        $row=$this->step('Сверка счёта перед откатом в 1С',function() use ($client,$job): ?array {
             $row=$client->get('invoice',$job['key']);
-            $this->assertInvoice($row ?? [],$this->body($job),$job);
+            if ($row) {
+                $this->assertInvoice($row,$this->body($job),$job);
+                if (($row['Posted'] ?? null)===true && isset($job['invoice']) && $row['DataVersion']!==$job['invoice']['version']) {
+                    throw new RuntimeException('Счёт в 1С изменился после выпуска. Проверьте его перед откатом.',409);
+                }
+            }
+            return $row;
+        });
+        if (isset($job['exchange'])) {
+            YakovlevDiadocApi::expenses(static function(YakovlevDiadocApi $api) use ($job): void {
+                $api->rollbackExpenseDraft(hash('sha256',$job['key']),$job['exchange']['seller'],$job['exchange']['buyer']);
+            },$this->progress,VariableExpenseScope::fromInput($this->settings['type'] ?? null));
+            $this->progress?->note('Черновик счёта в Диадоке','Активного черновика нет.');
+        } else {
+            $this->progress?->note('Черновик счёта в Диадоке','Черновик не создавался.');
+        }
+        if (!$row) {
+            $this->progress?->note($invoice,'В 1С уже отсутствует.');
+            return;
+        }
+        if (($row['Posted'] ?? null)===true) {
+            $row=$this->step('Снятие проведения счёта в 1С',function() use ($client,$job): array {
+                $client->setReferenceInvoicePosted($job['key'],false);
+                $row=$client->get('invoice',$job['key']) ?? [];
+                $this->assertInvoice($row,$this->body($job),$job);
+                if (($row['Posted'] ?? null)!==false) throw new RuntimeException('1С не подтвердила снятие проведения.',409);
+                return $row;
+            });
         }
         if (($row['Posted'] ?? null)!==false) throw new RuntimeException('1С не подтвердила снятие проведения.',409);
-        $client->delete('invoice',$job['key'],$row['DataVersion']);
+        $this->step('Удаление счёта из 1С и проверка результата',fn()=>$client->delete('invoice',$job['key'],$row['DataVersion']));
+        $this->progress?->note('Счёт № '.$row['Number'],'1С подтвердила отсутствие счёта после удаления.');
     }
 }

@@ -103,7 +103,8 @@ PHP);
             $after=$readQueues();
         } while ($after[$namespace]['state']!=='finished' && microtime(true)<$deadline);
         $before[$namespace]['state']='finished';
-        expectWorkerCli($after===$before,'Launcher must finish only its '.$namespace.' batch.');
+        $before[$namespace]['finished_ms']=$after[$namespace]['finished_ms'] ?? null;
+        expectWorkerCli(is_int($before[$namespace]['finished_ms']) && $after===$before,'Launcher must finish only its '.$namespace.' batch.');
     }
 
     $runCli=static function (array $arguments) use ($fixture): int {
@@ -119,8 +120,10 @@ PHP);
         $arguments=[$before[$namespace]['key']];
         if ($mode==='upd') $arguments[]='upd';
         expectWorkerCli($runCli($arguments)===0,'Call without a scope must remain valid.');
+        $after=$readQueues();
         $before[$namespace]['state']='finished';
-        expectWorkerCli($readQueues()===$before,'Legacy call must finish only the part 1 '.$mode.' batch.');
+        $before[$namespace]['finished_ms']=$after[$namespace]['finished_ms'] ?? null;
+        expectWorkerCli(is_int($before[$namespace]['finished_ms']) && $after===$before,'Legacy call must finish only the part 1 '.$mode.' batch.');
     }
     $before=$readQueues();
     $key=$before['rental_variable_expense_issue']['key'];

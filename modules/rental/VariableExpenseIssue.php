@@ -122,7 +122,8 @@ final class VariableExpenseIssue
         if (!$targets) throw new RuntimeException('Нет счетов для продолжения операции.',409);
         if ($rollback) VariableExpenseUpd::assertCanUndoInvoices($db,$jobs,$targets,$scope);
         $key=Support::uuid();
-        $next=['key'=>$key,'state'=>'starting','requested'=>time(),'actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
+        $next=['key'=>$key,'state'=>'starting','requested'=>time(),'requested_ms'=>(int)(microtime(true)*1000),
+            'actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
             'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$rollback,'type'=>$scope->value];
         self::write($db,$next);
         $message=$rollback ? 'Откат счетов запущен.' : self::START_MESSAGE;
@@ -172,6 +173,7 @@ final class VariableExpenseIssue
                 $batch['state']='paused';
                 $batch['notice']=self::error($error);
             }
+            $batch['finished_ms']=(int)(microtime(true)*1000);
             self::write($db,$batch);
         } finally {
             unset($_SESSION);
@@ -205,7 +207,7 @@ final class VariableExpenseIssue
         $save($job);
         try {
             if ($batch['rollback']) {
-                $progress->measure('Откат счёта в 1С и черновика в Диадоке',fn()=>$transport->rollback($job));
+                $transport->rollback($job);
                 $job['state']='rolled_back';
             } else {
                 if (!isset($job['data'])) {

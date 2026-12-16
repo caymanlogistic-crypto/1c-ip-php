@@ -62,6 +62,7 @@ final class YakovlevClosingDocuments
             $sale=$this->verifiedSale($this->onec->get('sale',$intent['sale']),$expected,$variableExpense);
         }
         if (($sale['ЭтоУниверсальныйДокумент'] ?? null)!==true || !$sale['Posted']) throw new RuntimeException('1С не подтвердила режим УПД.',409);
+        if ($variableExpense) $this->progress?->note('Реализация № '.$sale['Number'],'Проведена в 1С.');
 
         $record=$this->issued($intent,verifyVatMode:true);
         if (!$record) {
@@ -79,6 +80,7 @@ final class YakovlevClosingDocuments
         if (!$record || !$record['Posted']) throw new RuntimeException('1С не подтвердила проведение счёта-фактуры.',409);
 
         $intent['number']=$record['Number'];
+        if ($variableExpense) $this->progress?->note('УПД № '.$record['Number'],'Проведён в 1С.');
         if (!empty($case['without_edo'])) {
             $intent['state']='onec_only';
             $intent['edo_reason']=!empty($intent['manual_pdf']) ? 'PDF УПД из 1С передать вручную.' : self::NO_EXCHANGE;
@@ -127,6 +129,9 @@ final class YakovlevClosingDocuments
                 $this->withDiadoc($intent['month'],fn(YakovlevDiadocApi $api)=>
                     $api->rollbackClosingDraft($intent['operation'],$seller,$buyer,$intent['draft'] ?? [],
                         requireReceipt:!empty($intent['was_saved'])));
+                if ($variableExpense) $this->progress?->note('Черновик УПД в Диадоке','Активного черновика нет.');
+            } elseif ($variableExpense) {
+                $this->progress?->note('Черновик УПД в Диадоке','Черновик не создавался.');
             }
             if ($sale && !empty($sale['ЭтоУниверсальныйДокумент'])) {
                 self::stage($intent,$persist,'Снятие признака УПД');
@@ -141,6 +146,7 @@ final class YakovlevClosingDocuments
                 if ($record && $record['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения счёта-фактуры.',409);
                 if ($record) $this->onec->delete('upd',$intent['upd'],$record['DataVersion'] ?? '');
             }
+            if ($variableExpense) $this->progress?->note('Счёт-фактура','В 1С отсутствует.');
             if ($sale) {
                 self::stage($intent,$persist,'Удаление реализации 1С');
                 if ($sale['Posted']) $this->onec->setSalePosted($intent['sale'],false);
@@ -148,6 +154,7 @@ final class YakovlevClosingDocuments
                 if ($sale['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения реализации.',409);
                 $this->onec->delete('sale',$intent['sale'],$sale['DataVersion'] ?? '');
             }
+            if ($variableExpense) $this->progress?->note('Реализация','В 1С отсутствует.');
         }
         $intent['state']='rolled_back';
         self::stage($intent,$persist,$variableExpense ? 'УПД откачен' : 'Пробный выпуск откачен');

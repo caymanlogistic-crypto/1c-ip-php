@@ -104,7 +104,7 @@ final class VariableExpensesPage
                 }
             }
             $queue=$this->issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract,$updBusy);
-            Http::json(['busy'=>$busy || $updBusy,'statuses'=>$statuses,'customerCharges'=>$customerCharges,'rowActions'=>$rowActions,
+            Http::json(['busy'=>$busy || $updBusy,'invoiceReady'=>count($ready),'statuses'=>$statuses,'customerCharges'=>$customerCharges,'rowActions'=>$rowActions,
                 'toolbar'=>$this->issueToolbar($month,$flag,$issueEnabled,$busy,$batch,$updEnabled,$updBatch,$updBusy),'queue'=>$queue,
                 'progress'=>self::operationProgress($batch,$busy),'updQueue'=>$this->updQueue($month,$flag,$registry['groups'],
                     array_intersect_key($jobs,$settings['billing'] ?? []),$updBatch,$updBusy,$busy,$updEnabled),
@@ -119,14 +119,14 @@ final class VariableExpensesPage
             if (!$canManage || !$updEnabled) throw new RuntimeException('Выпуск УПД недоступен.',403);
             $queue=$this->updQueue($month,$flag,$registry['groups'],array_intersect_key($jobs,$settings['billing']),
                 $updBatch,$updBusy,$busy,$updEnabled);
-            $showProgress=!empty($updBatch['targets']) && ($updBusy || ($_GET['progress'] ?? '')==='1');
+            $showProgress=self::showProgress($updBatch,$updBusy);
             return RentalUI::reviewModal('Выпуск УПД по переменным расходам за ноябрь',
                 '<p class="registry-ui-modal-help">'.($this->scope===VariableExpenseScope::Second
                     ? 'Сначала выпустите счёт в 1С. После этого по нему можно оформить УПД.'
                     : 'УПД оформляются по выставленным счетам. Для Р‑СТРОЙ PDF из 1С передаётся вручную.').'</p>'
                 .'<div data-expense-upd data-expense-queue="'.View::e(self::route($month,$flag,$this->scope).'&issue_status=1').'" data-version="'.$queue['version'].'"'
                 .($showProgress ? ' data-expense-open-progress="'.View::e($updBatch['key']).'"' : '').'>'.$queue['body'].'</div>'
-                .YakovlevTestProgress::dialog('variable-expense-upd-progress'),
+                .YakovlevTestProgress::dialog('variable-expense-upd-progress',queueSummary:true),
                 '<div class="inline-actions" data-expense-queue-controls>'.$queue['actions'].'</div>',DocumentSchedulePage::MENU_KEY,
                 returnUrl:self::route($month,$flag,$this->scope),fullWidth:true,pageScripts:['variable-expense-issue.js'],
                 leadingActions:'<div data-expense-queue-footer>'.$queue['footer'].'</div>');
@@ -134,14 +134,14 @@ final class VariableExpensesPage
         if (($_GET['issue'] ?? null)==='1') {
             if (!$canManage) throw new RuntimeException('Действие недоступно для этой роли.',403);
             $queue=$this->issueQueue($month,$flag,$registry['groups'],$batch,$controlJobs,$ready,$issueEnabled,$busy,$trialContract,$updBusy);
-            $showProgress=!empty($batch['targets']) && ($busy || ($_GET['progress'] ?? '')==='1');
+            $showProgress=self::showProgress($batch,$busy);
             return RentalUI::reviewModal('Выпуск счетов за ноябрь',
                 ($this->scope===VariableExpenseScope::First
                     ? '<p class="registry-ui-modal-help">ERP создаст счета в 1С. При выпуске через Диадок PDF сохранится в черновиках.</p>'
                     : '')
                 .'<div data-expense-queue="'.View::e(self::route($month,$flag,$this->scope).'&issue_status=1').'" data-version="'.$queue['version'].'"'
                 .($showProgress ? ' data-expense-open-progress="'.View::e($batch['key']).'"' : '').'>'.$queue['body'].'</div>'
-                .YakovlevTestProgress::dialog('variable-expense-progress'),
+                .YakovlevTestProgress::dialog('variable-expense-progress',queueSummary:true),
                 '<div class="inline-actions" data-expense-queue-controls>'.$queue['actions'].'</div>',DocumentSchedulePage::MENU_KEY,
                 returnUrl:self::route($month,$flag,$this->scope),fullWidth:true,pageScripts:['variable-expense-issue.js'],
                 leadingActions:'<div data-expense-queue-footer>'.$queue['footer'].'</div>');
@@ -214,7 +214,7 @@ final class VariableExpensesPage
             .'<span>'.($this->scope===VariableExpenseScope::Second?'Предварительный расчёт':'Рассчитано к перевыставлению')
                 .' <strong>'.$summary['approved'].'</strong> счетов на <strong>'
                 .Controller::money($summary['approved_total']).'</strong></span>'
-            .($this->scope===VariableExpenseScope::Second?'<span>Готовы к выпуску <strong>'.count($ready).'</strong></span>':'')
+            .($this->scope===VariableExpenseScope::Second?'<span>Готовы к выпуску <strong data-expense-invoice-ready>'.count($ready).'</strong></span>':'')
             .($summary['needs_sources'] ? '<span>'.($this->scope===VariableExpenseScope::Second
                 ? 'Нужно сверить документы и расчёт' : 'Договоров с неполными данными')
                 .' <strong>'.$summary['needs_sources'].'</strong></span>' : '')
@@ -720,82 +720,125 @@ final class VariableExpensesPage
 
     private static function batchStatus(array $batch,bool $busy,bool $upd=false): string
     {
-        $targets=$batch['targets'] ?? [];
-        if (!$busy || count($targets)<2) return '';
-        $jobs=array_filter(array_intersect_key($batch['jobs'],array_fill_keys($targets,true)),
-            static fn(array $job): bool=>($job['progress']['batch'] ?? null)===$batch['key']);
-        $working=array_filter($jobs,static fn(array $job): bool=>$job['state']==='running');
-        $done=count(array_filter($jobs,static fn(array $job): bool=>in_array($job['state'],['complete','rolled_back','failed'],true)));
-        $waiting=count($targets)-$done-count($working);
-        $status=($upd ? (!empty($batch['rollback']) ? 'Откат УПД' : 'Выпуск УПД') : (!empty($batch['rollback']) ? 'Откат' : 'Выпуск счетов'))
-            .' · обработано '.$done.' из '.count($targets).' · в очереди '.$waiting;
-        if ($working) $status.=' · в работе договор № '.reset($working)[$upd ? 'contract_number' : 'number'];
-        return RentalUI::alert($status,'Окно и страницу можно закрыть. ERP продолжит работу.',filled:true);
+        if (!$busy || count($batch['targets'] ?? [])<2) return '';
+        $counts=self::operationCounts($batch);
+        return RentalUI::alert(self::operationTitle($batch,$upd).' · '.self::progressSummary($counts),
+            'Окно и страницу можно закрыть. ERP продолжит работу.',filled:true);
+    }
+
+    private static function operationTitle(array $batch,bool $upd): string
+    {
+        $rollback=!empty($batch['rollback']);
+        if ($upd) return $rollback?'Откат УПД':'Выпуск УПД';
+        if (count($batch['targets'])===1) return $rollback?'Откат счёта':'Выпуск счёта';
+        return $rollback?'Откат счетов':'Выпуск счетов';
+    }
+
+    private static function operationCounts(array $batch): array
+    {
+        $counts=['total'=>count($batch['targets']),'waiting'=>0,'running'=>0,'done'=>0,'failed'=>0];
+        $success=empty($batch['rollback'])?'complete':'rolled_back';
+        foreach ($batch['targets'] as $target) {
+            $job=$batch['jobs'][$target] ?? [];
+            $status=($job['progress']['batch'] ?? null)===$batch['key'] ? $job['state'] : 'queued';
+            $counts[match ($status) {
+                $success=>'done',
+                'failed'=>'failed',
+                'running'=>'running',
+                default=>'waiting',
+            }]++;
+        }
+        return $counts;
+    }
+
+    private static function progressSummary(array $counts,bool $running=true): string
+    {
+        $summary='Готово '.$counts['done'].' из '.$counts['total'];
+        if ($counts['failed']) $summary.=' · ошибок '.$counts['failed'];
+        if (!$running) {
+            $remaining=$counts['waiting']+$counts['running'];
+            return $remaining ? $summary.' · не завершено '.$remaining : $summary;
+        }
+        return $summary.' · в работе '.$counts['running'].' · в очереди '.$counts['waiting'];
     }
 
     private static function operationProgress(array $batch,bool $busy,bool $upd=false): ?array
     {
         $targets=$batch['targets'] ?? [];
         if (!$targets) return null;
-        if (count($targets)>1) return self::queueProgress($batch,$busy,$upd);
-        if (!isset($batch['jobs'][$targets[0]])) return null;
-        $job=$batch['jobs'][$targets[0]];
-        $progress=($job['progress']['batch'] ?? null)===$batch['key'] ? $job['progress'] : [];
-        $events=$progress['events'] ?? [];
-        $started=$progress['started_at'] ?? (1000*$batch['requested']);
-        $elapsed=$busy ? max(0,(int)(microtime(true)*1000)-$started) : (end($events)['elapsedMs'] ?? 0);
-        $message=$busy && !$progress ? 'Ожидаем начала операции…' : match ($job['state']) {
-            'complete'=>$upd ? strip_tags(self::updReleaseStatus($job,false)) : match ($job['edo'] ?? '') {
-                'draft'=>'Счёт проведён в 1С. PDF сохранён в черновиках Диадока.',
-                'manual_pdf'=>'Счёт проведён в 1С. '.self::MANUAL_PDF,
-                default=>'Счёт проведён в 1С. Для черновика нет активного обмена в Диадоке.',
-            },
-            'failed'=>$job['error'],
-            'rolled_back'=>'Откат завершён.',
-            default=>$busy ? 'Ожидаем начала операции…' : ($batch['notice'] ?? 'Очередь остановилась. Операцию можно повторить.'),
-        };
-        $title=$upd ? (!empty($batch['rollback']) ? 'Откат УПД' : 'Выпуск УПД')
-            : (!empty($batch['rollback']) ? 'Откат счёта' : 'Выпуск счёта');
-        return ['batch'=>$batch['key'],'title'=>$title
-                .' · договор № '.$job[$upd ? 'contract_number' : 'number'],
-            'events'=>$events,'elapsedMs'=>$elapsed,'running'=>$busy,'message'=>$message,
-            'failed'=>!$busy && in_array($job['state'],['failed','queued','running'],true)];
-    }
-
-    private static function queueProgress(array $batch,bool $busy,bool $upd): array
-    {
+        $single=count($targets)===1;
         $rollback=!empty($batch['rollback']);
-        $title=$upd ? ($rollback?'Откат УПД':'Выпуск УПД') : ($rollback?'Откат счетов':'Выпуск счетов');
         $numberKey=$upd?'contract_number':'number';
-        $started=1000*$batch['requested'];
+        $started=$batch['requested_ms'] ?? (1000*$batch['requested']);
+        $counts=self::operationCounts($batch);
+        $title=self::operationTitle($batch,$upd);
         $events=[];
-        $done=$failed=$elapsed=0;
-        $running=null;
-        foreach ($batch['targets'] as $target) {
+        $lastEvent=0;
+        $attention=false;
+        $current=null;
+        $result=null;
+        foreach ($targets as $target) {
             $job=$batch['jobs'][$target] ?? [];
+            $number=$job[$numberKey] ?? '—';
+            $contract='Договор № '.$number;
+            if ($single) $title.=' · договор № '.$number;
             $progress=$job['progress'] ?? [];
             if (($progress['batch'] ?? null)!==$batch['key']) continue;
             $offset=max(0,($progress['started_at'] ?? $started)-$started);
-            $events[]=['type'=>'step','label'=>'Договор № '.$job[$numberKey],'elapsedMs'=>$offset];
-            $recorded=$progress['events'] ?? [];
-            $duration=end($recorded)['elapsedMs'] ?? 0;
-            $elapsed=max($elapsed,$offset+$duration);
+            $lastEvent=max($lastEvent,$offset);
+            $last=null;
+            foreach ($progress['events'] ?? [] as $event) {
+                $last=$event;
+                $event['elapsedMs']=$offset+($event['elapsedMs'] ?? 0);
+                $lastEvent=max($lastEvent,$event['elapsedMs']);
+                if (!$single && isset($event['label'])) $event['label']=$contract.' · '.$event['label'];
+                $events[]=$event;
+            }
             if ($job['state']==='running') {
-                $running=$job[$numberKey];
+                $current=($last['type'] ?? '')==='step'
+                    ? ($single ? '' : $contract.' · ').$last['label'] : $contract;
                 continue;
             }
-            $error=$job['state']==='failed';
-            $events[]=['type'=>'step-end','failed'=>$error,'durationMs'=>$duration,'elapsedMs'=>$offset+$duration];
-            $done++;
-            $failed+=(int)$error;
+            if (!in_array($job['state'],['complete','rolled_back','failed'],true)) continue;
+            [$result,$needsAction]=self::operationResult($job,$upd);
+            $attention=$attention || $needsAction;
+            if (!$single) $events[]=['type'=>'note','label'=>$contract,'result'=>$result,
+                'failed'=>$job['state']==='failed','attention'=>$needsAction];
         }
-        $count=count($batch['targets']);
-        $message='Обработано '.$done.' из '.$count;
-        if ($busy && $running!==null) $message.=' · в работе договор № '.$running;
-        if ($failed) $message.=' · ошибок '.$failed;
-        return ['batch'=>$batch['key'],'title'=>$title,'events'=>$events,'summary'=>true,
-            'elapsedMs'=>$busy ? max(0,(int)(microtime(true)*1000)-$started) : $elapsed,
-            'running'=>$busy,'message'=>$message,'failed'=>!$busy && ($failed>0 || $done!==$count)];
+        $failed=$counts['failed']>0 || (!$busy && ($counts['done']!==$counts['total'] || ($batch['state'] ?? '')==='paused'));
+        $message=$busy
+            ? ($current===null ? 'Ожидаем начала обработки…' : 'Текущий шаг — '.$current)
+            : ($batch['notice'] ?? ($single && $result!==null ? $result : match (true) {
+                $failed=>'Есть ошибки или незавершённые договоры. Смотрите результаты по строкам.',
+                $attention=>'Проверьте договоры, по которым требуется ручное действие.',
+                $rollback=>'Откат завершён.',
+                default=>'Выпуск завершён.',
+            }));
+        $elapsed=$busy ? (int)(microtime(true)*1000)-$started
+            : (isset($batch['finished_ms']) ? $batch['finished_ms']-$started : $lastEvent);
+        return ['batch'=>$batch['key'],'title'=>$title,'events'=>$events,'summary'=>self::progressSummary($counts,$busy),
+            'elapsedMs'=>max(0,$elapsed),'running'=>$busy,'message'=>$message,'failed'=>$failed,
+            'attention'=>$attention];
+    }
+
+    private static function operationResult(array $job,bool $upd): array
+    {
+        if ($job['state']==='failed') return [$job['error'] ?? 'Результат не подтверждён.',false];
+        if ($job['state']==='rolled_back') return [$upd ? 'УПД откачен. Счёт на оплату сохранён в реестре.' : 'Откат счёта завершён.',false];
+        if ($upd) return ['УПД № '.$job['number'].' проведён в 1С. '
+            .($job['edo_reason'] ?? 'Черновик сохранён в Диадоке.'),isset($job['edo_reason'])];
+        [$delivery,$needsAction]=match ($job['edo'] ?? '') {
+            'draft'=>['PDF сохранён в черновиках Диадока.',false],
+            'manual_pdf'=>[self::MANUAL_PDF,true],
+            default=>['Для черновика нет активного обмена в Диадоке.',true],
+        };
+        return ['Счёт № '.($job['invoice']['number'] ?? '—').' проведён в 1С. '.$delivery,$needsAction];
+    }
+
+    private static function showProgress(array $batch,bool $busy): bool
+    {
+        $requested=$_GET['progress'] ?? null;
+        return !empty($batch['targets']) && ($requested===null ? $busy : $requested===$batch['key']);
     }
 
     private function issueQueue(string $month,string $flag,array $groups,array $batch,array $jobs,array $ready,
@@ -863,7 +906,7 @@ final class VariableExpensesPage
         }
         return ['body'=>($notice!=='' ? '<p class="registry-ui-modal-help" role="status">'.View::e($notice).'</p>' : '').$table,
             'actions'=>$actions,'footer'=>self::batchStatus($batch,$busy),
-            'version'=>hash('sha256',serialize([$notice,$rows,$batch,$busy,$enabled,$trialContract,$updBusy]))];
+            'version'=>hash('sha256',serialize([$notice,$rows,$batch['key'] ?? null,self::batchStatus($batch,$busy),$enabled,$trialContract,$updBusy]))];
     }
 
     private function issueForm(string $month,string $flag,array $batch,string $action,string $label,string $mode='',bool $disabled=false): string
@@ -954,7 +997,7 @@ final class VariableExpensesPage
         }
         return ['body'=>($notice!=='' ? '<p class="registry-ui-modal-help" role="status">'.View::e($notice).'</p>' : '').$table,
             'actions'=>$actions,'footer'=>self::batchStatus($batch,$busy,true),
-            'version'=>hash('sha256',serialize([$notice,$rows,$batch,$blocked]))];
+            'version'=>hash('sha256',serialize([$notice,$rows,$batch['key'] ?? null,self::batchStatus($batch,$busy,true),$blocked]))];
     }
 
     private static function updRowStatus(array $invoice,array $batch,bool $busy): string
