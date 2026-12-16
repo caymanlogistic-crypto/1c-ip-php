@@ -34,8 +34,12 @@ final class ApprovalRegistry
         }
         $corrections=AddendumCorrection::all(\App\DB::pdo());
         foreach (Controller::query("SELECT d.* FROM rental_documents d WHERE d.status<>'draft' AND ".WorkspaceReset::visibleSql('d')." ORDER BY d.id") as $document) {
+            $correction=$corrections[$document['id']] ?? null;
+            // A correction still needs handling after its date is confirmed.
+            if (in_array($document['status'],['signed','applied'],true)
+                && ($correction===null || !AddendumCorrection::eligible($document))) continue;
             $contract=Controller::query('SELECT c.*,COALESCE(p.name,\'—\') party_name,p.inn party_inn FROM contracts c LEFT JOIN parties p ON p.id=c.party_id WHERE c.id=?',[$document['contract_id']])[0] ?? null;
-            if ($contract) $entries[]=self::entry('document',$document,$contract,$role,$tasks,$corrections[$document['id']] ?? null);
+            if ($contract) $entries[]=self::entry('document',$document,$contract,$role,$tasks,$correction);
         }
         foreach (PartyLegalReview::work($actor) as $party) {
             $entries[]=['kind'=>'party','record'=>$party,'filter'=>'party:'.$party['status'],'view'=>[
