@@ -13,6 +13,7 @@ final class FinalSettlement
     public const FINANCE='closing.financial-basis';
     public const APPROVE_FINANCE='reconcile.finance';
     public const OFFSET='recorded-offset';
+    public const NO_DEBT='no-debt';
     public const AGREEMENT='closing.agreement';
     public const AGREEMENT_FILE='closing-agreement';
     public const DRAFT_FILE='closing-agreement-draft';
@@ -206,6 +207,11 @@ final class FinalSettlement
             return;
         }
         $finance??=$data['finance'] ?? [];
+        if (!empty($finance['no_debt'])) {
+            if ($question=self::noDebtQuestion($db,$id,$finance))
+                throw new RuntimeException($question,409);
+            return;
+        }
         if (isset($finance['offset'])) {
             if ($finance['offset']['remaining']!=='0.00') {
                 throw new RuntimeException('После зачёта осталась задолженность. Закрыть расчёты можно при нулевом остатке.',409);
@@ -223,6 +229,33 @@ final class FinalSettlement
             throw new RuntimeException('Окончательные счета ещё не погашены по учётным данным.',409);
         if ($question=self::omittedInvoiceQuestion($db,$id,$finance))
             throw new RuntimeException($question,409);
+    }
+
+    public static function noDebtQuestion(PDO $db,int $id,array $finance): ?string
+    {
+        if (($finance['variable'] ?? null)==='open') {
+            return 'Переменные расходы ещё открыты. Завершите обычную финансовую сверку.';
+        }
+        if (($finance['variable'] ?? null)==='counted' && !isset($finance['variable_amount'])) {
+            return 'Уточните сумму переменных расходов в итоговых расчётах.';
+        }
+        if (isset($finance['offset'])) return 'По договору указан зачёт. Проверьте его в итоговых расчётах.';
+        if ($question=self::omittedInvoiceQuestion($db,$id,[])) return $question;
+        if ($finance) {
+            $balance=self::balance($db,$id,$finance);
+            if (isset($balance['question'])) return $balance['question'];
+            if ($balance['remaining']!=='0.00') return 'По итоговым расчётам осталась задолженность.';
+        }
+        return VariableExpenseReport::closingQuestion($db,$id);
+    }
+
+    public static function noDebtInput(PDO $db,int $id,array $input): array
+    {
+        if (($input['confirmed'] ?? null)!=='1')
+            throw new RuntimeException('Подтвердите нулевой остаток по договору.',422);
+        $finance=self::read($db,$id)['finance'] ?? [];
+        if (!$finance) $finance=['debt'=>'0.00','penalty'=>'0.00','invoice_ids'=>[]];
+        return array_replace($finance,['no_debt'=>true]);
     }
 
     public static function omittedInvoiceQuestion(PDO $db,int $id,array $finance): ?string
