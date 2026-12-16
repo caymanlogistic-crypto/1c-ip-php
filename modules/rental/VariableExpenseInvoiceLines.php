@@ -63,7 +63,9 @@ final class VariableExpenseInvoiceLines
     public static function roundingLimit(array $contract,array $rooms,?VariableExpenseScope $scope=null): string
     {
         $rule=self::NOVEMBER_ROUNDING_RULES[(int)($contract['id'] ?? 0)] ?? null;
-        if ($rule===null || ($scope!==null && ($scope===VariableExpenseScope::Second)!==in_array($rule[0],['125','158','141','142'],true))) return '2.00';
+        if ($rule===null || ($scope!==null && ($scope===VariableExpenseScope::Second)!==in_array($rule[0],['125','158','141','142'],true))) {
+            return $scope===VariableExpenseScope::Second ? '5.00' : '2.00';
+        }
         [$number,$party,$room,$limit]=$rule;
         if ((string)($contract['number'] ?? '')!==$number || (int)($contract['party_id'] ?? 0)!==$party
             || ($room!==null && !isset($rooms[$room]))) {

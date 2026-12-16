@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use Modules\Integrations\{Details,MesClient,Registry,Support};
-use Modules\Rental\{VariableExpensePartTwo,VariableExpensePrimary};
+use Modules\Rental\{VariableExpenseInvoiceLines,VariableExpensePartTwo,VariableExpensePrimary,VariableExpenseScope};
 
 function expectMesNovember(bool $ok,string $message):void
 {
@@ -78,4 +78,16 @@ foreach (['-5.00','-6.00'] as $correction) {
     expectMesNovember(count($invoice['lines'])===1 && $invoice['total']==='105.00',
         'Invoice pricing retains the other supplier line without a nonpositive MES charge.');
 }
-echo "PASS November MES archive identity and five-place source tariff\n";
+$partTwoLimit=VariableExpenseInvoiceLines::roundingLimit(['number'=>'120'],[],VariableExpenseScope::Second);
+expectMesNovember($partTwoLimit==='5.00' && VariableExpenseInvoiceLines::roundingLimit([],[],VariableExpenseScope::First)==='2.00',
+    'Only the November part-two default allows a five-ruble difference.');
+foreach (['95.00'=>true,'105.00'=>true,'94.99'=>false,'105.01'=>false] as $total=>$allowed) {
+    expectMesNovember(VariableExpenseInvoiceLines::assessRounding('100.00',$total,$partTwoLimit)['allowed']===$allowed,
+        'The part-two bound is inclusive for either sign.');
+}
+foreach ([1033=>['125',1004,'409'],1053=>['158',1004,'409'],1040=>['141',1027,'406'],1032=>['142',1025,'414']] as $id=>[$number,$party,$office]) {
+    $exact=VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],[$office=>[]],VariableExpenseScope::Second);
+    expectMesNovember($exact==='0.00' && !VariableExpenseInvoiceLines::assessRounding('100.00','100.01',$exact)['allowed'],
+        'The four exact-match contracts keep their zero tolerance.');
+}
+echo "PASS November MES archive identity, invoice tariff and rounding limits\n";
