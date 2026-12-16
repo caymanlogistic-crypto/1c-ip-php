@@ -85,9 +85,14 @@ foreach (['95.00'=>true,'105.00'=>true,'94.99'=>false,'105.01'=>false] as $total
     expectMesNovember(VariableExpenseInvoiceLines::assessRounding('100.00',$total,$partTwoLimit)['allowed']===$allowed,
         'The part-two bound is inclusive for either sign.');
 }
-foreach ([1033=>['125',1004,'409'],1053=>['158',1004,'409'],1040=>['141',1027,'406'],1032=>['142',1025,'414']] as $id=>[$number,$party,$office]) {
-    $exact=VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],[$office=>[]],VariableExpenseScope::Second);
-    expectMesNovember($exact==='0.00' && !VariableExpenseInvoiceLines::assessRounding('100.00','100.01',$exact)['allowed'],
-        'The four exact-match contracts keep their zero tolerance.');
+foreach ([1033=>['125',1004,'409','6745.60','6745.53'],1053=>['158',1004,'409','13491.23','13491.08'],
+    1040=>['141',1027,'406','24372.72','24373.72'],1032=>['142',1025,'414','16431.36','16432.78']]
+    as $id=>[$number,$party,$office,$expected,$total]) {
+    $contract=['id'=>$id,'number'=>$number,'party_id'=>$party];
+    $limit=VariableExpenseInvoiceLines::roundingLimit($contract,[$office=>[]],VariableExpenseScope::Second);
+    expectMesNovember($limit==='5.00' && VariableExpenseInvoiceLines::assessRounding($expected,$total,$limit)['allowed']
+        && !VariableExpenseInvoiceLines::assessRounding('100.00','105.01',$limit)['allowed']
+        && VariableExpenseInvoiceLines::roundingLimit($contract,[$office=>[]],VariableExpenseScope::First)==='2.00',
+        'Each of the four approved contracts passes its November part-two difference without changing part one.');
 }
 echo "PASS November MES archive identity, invoice tariff and rounding limits\n";

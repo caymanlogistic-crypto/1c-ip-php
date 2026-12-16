@@ -488,8 +488,10 @@ try {
     rejected(static fn()=>VariableExpenseInvoiceLines::roundingLimit(['id'=>1049,'number'=>'140','party_id'=>1010],
         ['166Н/16'=>[]]),409);
     foreach ([[1033,'125',1004,'409'],[1053,'158',1004,'409'],[1040,'141',1027,'406'],[1032,'142',1025,'414']] as [$id,$number,$party,$office]) {
-        verify(VariableExpenseInvoiceLines::roundingLimit(['id'=>$id,'number'=>$number,'party_id'=>$party],[$office=>[]])==='0.00',
-            'The documented office contracts have an exact total requirement');
+        $contract=['id'=>$id,'number'=>$number,'party_id'=>$party];
+        verify(VariableExpenseInvoiceLines::roundingLimit($contract,[$office=>[]],VariableExpenseScope::Second)==='5.00',
+            'The documented office contracts use the approved November part-two tolerance');
+        rejected(static fn()=>VariableExpenseInvoiceLines::roundingLimit($contract,[],VariableExpenseScope::Second),409);
     }
     verify(VariableExpenseInvoiceLines::assessRounding('100.00','102.00','2.00')['allowed']
         && !VariableExpenseInvoiceLines::assessRounding('100.00','102.01','2.00')['allowed']
