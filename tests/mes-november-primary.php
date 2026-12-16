@@ -52,4 +52,14 @@ try {
     expectMesNovember($error->getCode()===409 && str_contains($error->getMessage(),'8,04297'),
         'Invoice preparation explains the price precision while preserving the original source.');
 }
+$pik=['provider'=>'pik','amount'=>'100.00','correction'=>'0.00','rate'=>'10.00','gross'=>'105.00','service'=>'maintenance'];
+$mes=['provider'=>'mosenergo','amount'=>'5.00','rate'=>'8.042970','gross'=>'0.00','service'=>'electricity'];
+foreach (['-5.00','-6.00'] as $correction) {
+    $rows=['206'=>[$pik,$mes+['correction'=>$correction]]];
+    expectMesNovember(VariableExpensePartTwo::invoiceTariffProblem($rows)===null,
+        'Zero and negative electricity charges do not block other invoice lines.');
+    $invoice=VariableExpensePartTwo::pricing($rows,['maintenance'=>['item'=>'fixture']],[],'2.00');
+    expectMesNovember(count($invoice['lines'])===1 && $invoice['total']==='105.00',
+        'Invoice pricing retains the other supplier line without a nonpositive MES charge.');
+}
 echo "PASS November MES archive identity and five-place source tariff\n";

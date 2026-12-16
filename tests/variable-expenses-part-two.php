@@ -421,6 +421,19 @@ try {
     $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
     expectSettingsForbidden(static fn()=>Service::command(VariableExpenseRules::SAVE,$command),'A previous save cannot be replayed by an accountant.');
     $group=$changed['groups'][$byContract['130']];
+    $_GET=['contract'=>(string)$byContract['130']];
+    $available=VariableExpensesPage::page($month,$scope);
+    expectPartTwo(str_contains($available,'exclude=confirm') && !str_contains($available,VariableExpenses::EXCLUDE),
+        'A ready calculation opens confirmation before it can be excluded.');
+    $_GET['exclude']='confirm';
+    $confirmation=VariableExpensesPage::page($month,$scope);
+    expectPartTwo(str_contains($confirmation,'Счёт по договору не попадёт в выпуск')
+        && str_contains($confirmation,VariableExpenses::EXCLUDE),'The confirmation explains the effect and owns the exclusion command.');
+    $_GET=['contract'=>(string)$byContract['133']];
+    $blocked=VariableExpensesPage::page($month,$scope);
+    expectPartTwo(str_contains($blocked,'Площадь подтверждает администратор') && !str_contains($blocked,'exclude=confirm'),
+        'A blocked calculation identifies the next step without offering an exclusion.');
+    $_GET=[];
     $choice=['month'=>$month,'type'=>$scope->value,'id'=>$byContract['130'],'basis'=>$group['basis'],'version'=>'0','command_key'=>Support::uuid()];
     Service::command(VariableExpenses::EXCLUDE,$choice);
     expectPartTwo(VariableExpenses::confirmedAmount(VariableExpenses::registry($db,$month,$scope)['groups'][$byContract['130']])==='0.00',

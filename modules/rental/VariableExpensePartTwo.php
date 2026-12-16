@@ -273,6 +273,26 @@ final class VariableExpensePartTwo
         return $total;
     }
 
+    public static function invoiceTariffProblem(array $rowsByRoom): ?string
+    {
+        foreach ($rowsByRoom as $rows) foreach ($rows as $row) {
+            if (bccomp(bcadd($row['amount'],$row['correction'],2),'0',2)<=0) continue;
+            $problem=self::mesTariffProblem($row);
+            if ($problem!==null) return $problem;
+        }
+        return null;
+    }
+
+    private static function mesTariffProblem(array $row): ?string
+    {
+        $rate=$row['rate'];
+        if ($row['provider']!=='mosenergo' || bccomp($rate,bcadd($rate,'0',2),6)===0) return null;
+        $display=str_replace('.',',',rtrim($rate,'0'));
+        $account=isset($row['account'])?' · ЛС '.$row['account']:'';
+        return 'Мосэнергосбыт'.$account.' · тариф '.$display.' ₽/кВт·ч. Выпуск передаёт два знака после запятой. '
+            .'Передайте договор ответственному за интеграцию 1С для настройки формата выгрузки.';
+    }
+
     public static function pricing(array $rowsByRoom,array $templates,array $catalog,string $limit): array
     {
         $expected='0.00';
@@ -282,11 +302,8 @@ final class VariableExpensePartTwo
             if (bccomp($net,'0',2)<=0) continue;
             $rate=$row['rate'];
             if (bccomp($rate,'0',6)<=0) throw new RuntimeException('Сверьте тариф в первичном документе.',409);
-            if ($row['provider']==='mosenergo' && bccomp($rate,bcadd($rate,'0',2),6)!==0) {
-                $display=str_replace('.',',',rtrim($rate,'0'));
-                throw new RuntimeException('В квитанции Мосэнергосбыта тариф '.$display
-                    .' ₽/кВт·ч. Текущий выпуск из ERP передаёт цену с двумя знаками. Нужна сверка тарифа перед выпуском.',409);
-            }
+            $problem=self::mesTariffProblem($row);
+            if ($problem!==null) throw new RuntimeException($problem,409);
             $expected=bcadd($expected,$row['gross'],2);
             $quantity=OnecMapping::expenseQuantity(bcdiv($net,$rate,8));
             if (bccomp($quantity,'0',3)<=0) continue;
