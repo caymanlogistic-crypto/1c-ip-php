@@ -320,7 +320,7 @@ final class VariableExpensesPage
 
     private static function reviewLabel(string $reason): string
     {
-        return self::areaReview($reason)?'Подтвердите 76,3 м² для расчёта за ноябрь.':$reason;
+        return self::areaReview($reason)?'Подтвердите площадь офиса 404 для расчёта за ноябрь.':$reason;
     }
 
     private static function receiptCount(array $summary): string
@@ -604,10 +604,11 @@ final class VariableExpensesPage
         foreach ($group['needs'] as $reason) {
             if (self::areaReview($reason)) {
                 $admin=RoleService::canAdmin(Auth::user());
-                $basis='В «СогласованиеFINAL.xlsx», строка 78, площадь для сдачи и ТКО составляет 76,3 м² (C78 и U78). '
-                    .'Кадастровая площадь в карточке и квитанции ПИК составляет 77,6 м² (D78).';
+                $basis='В исходном файле «СогласованиеFINAL.xlsx», строка 78, для сдачи и ТКО указано 76,3 м² (C78 и U78). '
+                    .'В карточке офиса и квитанции ПИК указана кадастровая площадь 77,6 м² (D78).';
                 $body.=RentalUI::alert(self::reviewLabel($reason),$basis.' '.($admin
-                    ? 'В параметрах правила откройте «Исключение по площади», выберите офис 404, укажите 76,3 и нажмите «Проверить изменения».'
+                    ? 'В параметрах правила откройте «Исключение по площади», выберите офис 404, '
+                        .'укажите согласованную площадь за ноябрь и нажмите «Проверить изменения».'
                     : 'Площадь подтверждает администратор.'),'warning');
                 if ($admin) {
                     $url=VariableExpenseRulesPage::route($month,$flag,['office'=>'404']);
