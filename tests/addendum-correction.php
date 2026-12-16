@@ -77,6 +77,12 @@ try {
     $request = ['id'=>$awaiting,'version'=>1,'command_key'=>$key(),'reason'=>$reason,'already_in_edo'=>'1'];
 
     correctionActor($db,'lawyer');
+    $_GET = ['q'=>'35-УЧ-ДАТА'];
+    $registry = ApprovalRegistry::page();
+    assertCorrection(str_contains($registry,'/rental/document?id='.$awaiting.'"')
+        && !str_contains($registry,'/rental/document?id='.$signed.'"')
+        && !str_contains($registry,'/rental/document?id='.$applied.'"'),
+        'Completed addenda must leave Approvals while an unsigned draft in the workflow remains.');
     refuseCorrection(fn()=>Service::command(AddendumCorrection::REQUEST,$request),403);
     correctionActor($db,'accountant');
     refuseCorrection(fn()=>Service::command(AddendumCorrection::REQUEST,array_replace($request,['already_in_edo'=>''])),422);
@@ -104,6 +110,9 @@ try {
     $_GET = ['flag'=>'mine','q'=>'35-УЧ-ДАТА'];
     $registry = ApprovalRegistry::page();
     assertCorrection(str_contains($registry,'Исправление даты ДС у юриста') && str_contains($registry,'4-ТЕСТ-1'),'Pending correction is missing in My Action.');
+    assertCorrection(str_contains($registry,'/rental/document?id='.$signed.'"')
+        && str_contains($registry,'/rental/document?id='.$applied.'"'),
+        'The lawyer must still see correction tasks on signed or applied addenda.');
     refuseCorrection(fn()=>Service::command(AddendumCorrection::CONFIRM,array_replace($confirm,['correction_key'=>$key()])),409);
     refuseCorrection(fn()=>Service::command(AddendumCorrection::CONFIRM,array_replace($confirm,['corrected_document_date'=>'2026-02-31'])),422);
     $result = Service::command(AddendumCorrection::CONFIRM,$confirm);
