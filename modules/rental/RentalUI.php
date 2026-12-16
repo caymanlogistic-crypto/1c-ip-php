@@ -26,10 +26,15 @@ final class RentalUI
 
     public static function notice(): string
     {
-        if (!isset($_SESSION['rental_notice'])) return '';
-        $message=(string)$_SESSION['rental_notice'];
+        $message=self::takeNotice();
+        return $message===null ? '' : self::alert($message,transient:true);
+    }
+
+    public static function takeNotice(): ?string
+    {
+        $message=$_SESSION['rental_notice'] ?? null;
         unset($_SESSION['rental_notice']);
-        return self::alert($message,transient:true);
+        return $message===null || $message===VariableExpenseIssue::START_MESSAGE ? null : (string)$message;
     }
 
     public static function reviewTermsTable(array $terms,?string $total): string
