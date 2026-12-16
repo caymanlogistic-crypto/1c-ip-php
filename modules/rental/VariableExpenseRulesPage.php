@@ -402,11 +402,14 @@ final class VariableExpenseRulesPage
     private static function document(?array $source,?array $actor,string $month): string
     {
         if (!$source) return '—';
-        $name=View::e(($source['number'] ?? $source['account']).' · '.($source['date'] ?? $month));
+        $name=View::e((!empty($source['original']) ? 'УПД № ' : '')
+            .($source['number'] ?? $source['account']).' · '.($source['date'] ?? $month));
         $provider=$source['provider']==='ecotechprom'?'diadoc':$source['provider'];
-        if (!empty($source['pdf']) && $actor && Auth::canFor($actor,'integrations.read')
+        if ((!empty($source['pdf']) || !empty($source['original'])) && $actor && Auth::canFor($actor,'integrations.read')
             && (empty($actor['grants_configured']) || \App\PagePolicy::level('connections.'.$provider,$actor)>=1)) {
-            $name='<a href="'.View::e('/integrations/file?'.http_build_query(['provider'=>$provider,'id'=>$source['pdf'],'preview'=>1]))
+            $url=!empty($source['original']) ? '/connections/diadoc?'.http_build_query(['document'=>$source['document']])
+                : '/integrations/file?'.http_build_query(['provider'=>$provider,'id'=>$source['pdf'],'preview'=>1]);
+            $name='<a href="'.View::e($url)
                 .'" target="_blank" rel="noopener">'.$name.'</a>';
         }
         if (($source['payable'] ?? null)!==null) $name.='<br>К оплате поставщику '.self::amount($source['payable']);
