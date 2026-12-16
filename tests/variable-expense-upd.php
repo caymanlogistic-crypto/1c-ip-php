@@ -263,7 +263,12 @@ try {
         $intent['was_saved']=true;
         $intent['draft']=array_reverse($receipt,true);
         $rows[$invoice]=$source;
-        $withDiadoc=new YakovlevClosingDocuments($onec,static fn(string $month,Closure $call)=>$call($diadoc));
+        $events=[];
+        $progress=\Modules\Integrations\YakovlevTestProgress::recording(static function(array $event) use (&$events): void {
+            $events[]=$event;
+        });
+        $onec->reportProgress($progress);
+        $withDiadoc=new YakovlevClosingDocuments($onec,static fn(string $month,Closure $call)=>$call($diadoc),$progress);
         $before=count($writes);
         $originalMessage=$message;
         $changedLine=$rows[$sale]['Услуги'][0];
@@ -299,6 +304,12 @@ try {
         check($intent['state']==='rolled_back' && $recycledDrafts===1 && !isset($rows[$sale]) && !isset($rows[$upd]) && isset($rows[$invoice])
             && !in_array($invoice,array_column($writes,1),true),
             'Rollback deletes only the original draft and linked 1C closing records after the legacy advance correction clears service invoice links.');
+        $notes=array_filter($events,static fn(array $event): bool=>$event['type']==='note');
+        check(array_column($notes,'result','label')===[
+            'Черновик УПД в Диадоке'=>'Активного черновика нет.',
+            'Счёт-фактура'=>'В 1С отсутствует.',
+            'Реализация'=>'В 1С отсутствует.',
+        ],'Only confirmed rollback results appear in 1C and Diadoc progress.');
         $before=count($writes);
         $withDiadoc->rollback($intent,static function():void {});
         check(count($writes)===$before && $recycledDrafts===1,'Repeating a completed rollback has no external effect.');

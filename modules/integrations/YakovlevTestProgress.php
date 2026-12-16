@@ -51,12 +51,13 @@ final class YakovlevTestProgress
         exit;
     }
 
-    public static function dialog(string $id): string
+    public static function dialog(string $id,bool $queueSummary=false): string
     {
         $id = View::e($id);
         return '<dialog id="'.$id.'" class="modal registry-ui-modal registry-ui-modal--probe" aria-labelledby="'.$id.'-title">'
             .'<div class="modal-head"><h2 id="'.$id.'-title" class="modal-title">Ход операции</h2></div>'
             .'<div class="modal-body demo-stack"><p data-progress-state role="status"></p>'
+            .($queueSummary ? '<p data-progress-summary></p>' : '')
             .'<p>Общее время <strong data-progress-total>0,0 с</strong></p>'
             .'<div class="table-scroll registry-ui-compact-table-scroll"><table class="table registry-ui-compact-table" data-column-profile="connection-steps" aria-label="Шаги операции">'
             .'<thead><tr><th scope="col">Шаг</th><th scope="col">Состояние</th><th scope="col">Время</th></tr></thead><tbody></tbody></table></div></div>'
@@ -75,6 +76,11 @@ final class YakovlevTestProgress
         } finally {
             $this->send(['type'=>'step-end','durationMs'=>self::milliseconds($started),'failed'=>$failed]);
         }
+    }
+
+    public function note(string $label,string $result): void
+    {
+        $this->send(['type'=>'note','label'=>$label,'result'=>$result]);
     }
 
     public function heartbeat(): int

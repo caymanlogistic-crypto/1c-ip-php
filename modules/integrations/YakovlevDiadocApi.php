@@ -254,7 +254,7 @@ final class YakovlevDiadocApi
         if (!$receipt || !empty($receipt['removed'])) return;
         if (empty($receipt['message'])) throw new RuntimeException('Сначала подтвердите результат сохранения черновика.',409);
         $this->checkExpenseDraft($receipt,$seller,$buyer,true);
-        $removed=$this->removeDraft($state,$seller,$buyer,$receipt['message'],$key,strict:true);
+        $removed=$this->removeDraft($state,$seller,$buyer,$receipt['message'],$key,strict:true,documentName:'счёта');
         if (empty($removed['removed'])) throw new RuntimeException('Диадок ещё не подтвердил удаление черновика.',409);
     }
 
@@ -793,7 +793,8 @@ final class YakovlevDiadocApi
         return $receipt;
     }
 
-    private function removeDraft(array $state,array $from,array $buyer,?string $selection,?string $key=null,bool $strict=false): array
+    private function removeDraft(array $state,array $from,array $buyer,?string $selection,?string $key=null,bool $strict=false,
+        string $documentName='УПД'): array
     {
         $operation = $key ?? $state['last_draft'] ?? '';
         $receipt = $state['drafts'][$operation]??[];
@@ -816,7 +817,7 @@ final class YakovlevDiadocApi
             $receipt['status'] = 'Диадок пока не подтвердил удаление черновика';
             $state['drafts'][$operation] = $receipt;
             $this->save($state);
-            $this->measure('Удаление черновика УПД',fn()=> $this->request('POST','/RecycleDraft',
+            $this->measure('Удаление черновика '.$documentName.' в Диадоке',fn()=> $this->request('POST','/RecycleDraft',
                 ['boxId'=>$from['box'],'draftId'=>$selection],allowed:[200,404,409],emptySuccess:true));
             $after=$this->readDraft($query);
             if ($strict && !empty($after['DraftIsTransformedToMessageIdList'])) {
@@ -824,7 +825,7 @@ final class YakovlevDiadocApi
             }
             if (!$this->absentDraft($after)) return $receipt;
         }
-        $receipt['status'] = 'Черновик УПД удалён из Диадока';
+        $receipt['status'] = 'Черновик '.$documentName.' удалён из Диадока';
         $receipt['removed'] = true;
         $state['drafts'][$operation] = $receipt;
         $this->save($state);

@@ -1196,9 +1196,9 @@ final class Controller {
             in_array($action,VariableExpenseRules::SAVE_ACTIONS,true) => VariableExpenseRulesPage::ruleReturn(
                 (string)($in['month'] ?? ''),(string)($in['flag'] ?? 'all'),(string)($in['rule'] ?? ''),$in),
             in_array($action,VariableExpenseUpd::ACTIONS,true)
-                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&upd=1&progress=1',
+                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&upd=1',
             in_array($action,VariableExpenseIssue::ACTIONS,true) && ($in['issue_dialog'] ?? '')==='1'
-                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&issue=1&progress=1',
+                => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope).'&issue=1',
             in_array($action,[...VariableExpenses::ACTIONS,...VariableExpenseIssue::ACTIONS],true) => VariableExpensesPage::route(VariableExpenses::MONTH,(string)($in['flag'] ?? 'all'),$expenseScope),
             in_array($action,OnecRequest::ACTIONS,true) => OnecRequest::route((int)($in['id']??0)),
             in_array($action,InitialInvoice::ACTIONS,true) => InitialInvoiceCard::route((int)($in['id']??0)),
@@ -1230,8 +1230,11 @@ final class Controller {
             if (in_array($action,PacketEdoDelivery::ACTIONS,true)) {
                 $result['message']=PacketEdoDelivery::run($result['edo_intent'],!empty($result['edo_check']));
             }
-            if (in_array($action,VariableExpenseIssue::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],scope:$expenseScope);
-            if (in_array($action,VariableExpenseUpd::ACTIONS,true)) VariableExpenseIssue::launch($result['batch'],upd:true,scope:$expenseScope);
+            $expenseUpd=in_array($action,VariableExpenseUpd::ACTIONS,true);
+            if ($expenseUpd || in_array($action,VariableExpenseIssue::ACTIONS,true)) {
+                VariableExpenseIssue::launch($result['batch'],upd:$expenseUpd,scope:$expenseScope);
+                if ($expenseUpd || ($in['issue_dialog'] ?? '')==='1') $target.='&progress='.$result['batch'];
+            }
             if (in_array($action,RentalServices::ACTIONS,true) && !empty($result['service_id'])) $target='/rental/service?id='.$result['service_id'];
             if ($action===PremisesInventory::MOVE) $target='/rental/object-inventory?id='.(int)$result['id'];
             $completion = self::completionTarget($action,$in,$result);
@@ -1264,7 +1267,7 @@ final class Controller {
             if (in_array($action,[...VariableExpenseIssue::ACTIONS,...VariableExpenseUpd::ACTIONS],true) && ($in['issue_dialog'] ?? '')==='1'
                 && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')==='ERP-Fetch') {
                 $dialog=in_array($action,VariableExpenseUpd::ACTIONS,true) ? 'upd' : 'issue';
-                $_GET=[$dialog=>'1','progress'=>'1','flag'=>(string)($in['flag'] ?? 'all')];
+                $_GET=[$dialog=>'1','progress'=>$result['batch'],'flag'=>(string)($in['flag'] ?? 'all')];
                 echo VariableExpensesPage::page(VariableExpenses::MONTH,$expenseScope);
                 exit;
             }

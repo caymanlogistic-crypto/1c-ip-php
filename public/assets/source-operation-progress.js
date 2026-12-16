@@ -12,6 +12,8 @@
   function openProgress(dialog, label, initialMessage, recordedElapsedMs = null, {dismissible = false} = {}) {
     const phase = dialog.querySelector('[data-progress-state]');
     const total = dialog.querySelector('[data-progress-total]');
+    const summary = dialog.querySelector('[data-progress-summary]');
+    const tableScroll = dialog.querySelector('.table-scroll');
     const steps = dialog.querySelector('tbody');
     const closeProgress = dialog.querySelector('[data-dialog-close]');
     let started = performance.now() - (recordedElapsedMs ?? 0);
@@ -21,7 +23,9 @@
     dialog.oncancel = event => { if (closeProgress.disabled) event.preventDefault(); };
     phase.className = '';
     phase.textContent = initialMessage;
+    if (summary) summary.textContent = '';
     steps.replaceChildren();
+    tableScroll.scrollTop = 0;
     function tick() {
       const now = performance.now();
       total.textContent = duration(now - started);
@@ -38,19 +42,26 @@
     }, 100);
     return {
       receive(event) {
-        if (event.type === 'step') {
+        if (event.type === 'step' || event.type === 'note') {
           const row = steps.insertRow();
           const name = document.createElement('th');
           name.scope = 'row';
           name.textContent = event.label;
           row.append(name);
           const state = row.insertCell();
-          state.textContent = 'Выполняется';
-          current = {state, time: row.insertCell(), started: performance.now(),
-            elapsed: recordedElapsedMs === null ? null : event.elapsedMs};
-          phase.textContent = 'Текущий шаг — ' + event.label;
-          tick();
-          if (dialog.open) row.scrollIntoView({block: 'nearest'});
+          const time = row.insertCell();
+          if (event.type === 'note') {
+            state.textContent = event.result;
+            state.className = event.failed ? 'registry-ui-error' : (event.attention ? '' : 'registry-ui-success');
+            time.textContent = '—';
+          } else {
+            state.textContent = 'Выполняется';
+            current = {state, time, started: performance.now(),
+              elapsed: recordedElapsedMs === null ? null : event.elapsedMs};
+            phase.textContent = 'Текущий шаг — ' + event.label;
+            tick();
+          }
+          if (dialog.open) tableScroll.scrollTop = tableScroll.scrollHeight;
         } else if (event.type === 'step-end' && current) {
           current.time.textContent = duration(event.durationMs);
           current.state.textContent = event.failed ? 'Ошибка' : 'Завершён';
@@ -59,17 +70,18 @@
         }
       },
       syncElapsed(ms) {
-        started = Math.min(started, performance.now() - ms);
+        started = performance.now() - ms;
         tick();
       },
       setState(text) { phase.textContent = text; },
-      finish(text, error, elapsedMs = null) {
+      setSummary(text) { if (summary) summary.textContent = text; },
+      finish(text, error, elapsedMs = null, attention = false) {
         clearInterval(timer);
         tick();
         if (elapsedMs !== null) total.textContent = duration(elapsedMs);
         if (current) current.state.textContent = 'Результат не подтверждён';
         phase.textContent = text;
-        phase.className = error ? 'registry-ui-error' : 'registry-ui-success';
+        phase.className = error ? 'registry-ui-error' : (attention ? '' : 'registry-ui-success');
         closeProgress.disabled = false;
         if (dialog.open) closeProgress.focus({preventScroll: true});
       },

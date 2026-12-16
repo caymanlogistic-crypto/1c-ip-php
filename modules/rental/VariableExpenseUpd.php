@@ -122,7 +122,8 @@ final class VariableExpenseUpd
         }
         if (!$targets) throw new RuntimeException('Для выбранного режима нет выставленных счетов с доступным выпуском УПД.',409);
         $key=Support::uuid();
-        self::write($db,['key'=>$key,'state'=>'starting','requested'=>time(),'actor'=>(int)$actor['id'],
+        self::write($db,['key'=>$key,'state'=>'starting','requested'=>time(),'requested_ms'=>(int)(microtime(true)*1000),
+            'actor'=>(int)$actor['id'],
             'auth_version'=>(int)$actor['auth_version'],'jobs'=>$jobs,'targets'=>$targets,'rollback'=>$action===self::ROLLBACK,'type'=>$scope->value]);
         $message=$action===self::ROLLBACK ? 'Откат УПД запущен.' : 'Выпуск УПД запущен.';
         Service::event($db,$actor,$action,$message,metadata:['batch'=>$key,'type'=>$scope->value,'month'=>VariableExpenses::MONTH,'contracts'=>array_column(
@@ -192,6 +193,7 @@ final class VariableExpenseUpd
                 $batch['state']='paused';
                 $batch['notice']=VariableExpenseIssue::error($error,true);
             }
+            $batch['finished_ms']=(int)(microtime(true)*1000);
             self::write($db,$batch);
         } finally {
             unset($_SESSION);
@@ -233,7 +235,8 @@ final class VariableExpenseUpd
                 throw new RuntimeException('УПД требует действующего счёта 1С на организацию.',409);
             }
             $transport->reportProgress($progress);
-            $row=$transport->updSource($invoice);
+            $row=$progress->measure('Сверка проведённого счёта № '.$invoice['invoice']['number'].' в 1С',
+                fn()=>$transport->updSource($invoice));
             $job['basis']=self::basis($row,$job['basis'] ?? null);
             $documents=self::documents($job,$progress);
             if (!isset($job['case'])) {
