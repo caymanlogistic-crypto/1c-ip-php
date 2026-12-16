@@ -26,7 +26,7 @@ final class SecurityDeposit
     private const BASIS_NS='rental_security_basis';
     private const PLAN_NS='rental_security_plan';
     private const STATEMENT_NS='rental_security_statement';
-    private const LEDGER='rental_security_movements';
+    public const LEDGER='rental_security_movements';
 
     public static function role(string $action): string
     {
@@ -70,10 +70,10 @@ final class SecurityDeposit
         $invoice=self::obligation($db,$id);
         $moves=self::movements($db,$id);
         $incoming=$invoice?SecurityDepositEvidence::incoming($db,$invoice,$contract):['rows'=>[],'received'=>'0.00','unverified'=>true];
-        $held=$retained=$returned=$credited=$out='0.00';
+        $held=$retained=$returned=$credited=$out=$statement_used='0.00';
         foreach ($moves as $move) {
             if (($move['target'] ?? null)===$id) {
-                $credited=bcadd($credited,$move['amount'],2);
+                $credited=bcadd($credited,$move['security_amount'] ?? $move['amount'],2);
                 continue;
             }
             switch ($move['kind']) {
@@ -84,10 +84,14 @@ final class SecurityDeposit
                     break;
                 case self::RETURNED: $returned=bcadd($returned,$move['amount'],2); break;
                 case self::TRANSFER: $out=bcadd($out,$move['amount'],2); break;
+                case RusSteelD20::ACTION:
+                    $out=bcadd($out,$move['amount'],2);
+                    $statement_used=bcadd($statement_used,$move['amount'],2);
+                    break;
             }
         }
         $limit=bcadd($incoming['received'],$credited,2);
-        $spent=bcadd(bcadd($retained,$returned,2),$out,2);
+        $spent=bcadd(bcadd($retained,$returned,2),bcsub($out,$statement_used,2),2);
         $free=bcsub(bcsub($limit,$spent,2),$held,2);
         $basis=self::basis($db,$id);
         $plan=self::savedPlan($db,$id);
@@ -96,21 +100,20 @@ final class SecurityDeposit
             ($incoming['unverified']?'Сверьте источник поступления и распределение по счёту обеспечения.':
             (bccomp($free,'0',2)<0?'Сверьте исходный приход с уже учтёнными операциями.':null));
         $due=$invoice && !$incoming['unverified'] ? self::payable($db,$invoice,$invoice['paid'],$credited) : null;
-        return $incoming+compact('invoice','moves','held','retained','returned','credited','out','spent','free','due','basis','plan','statement','question');
+        return $incoming+compact('invoice','moves','held','retained','returned','credited','out','spent','free','due','basis','plan','statement','statement_used','question');
     }
 
     public static function payable(PDO $db,array $invoice,string $paid,?string $credited=null): string
     {
         $left=bcsub($invoice['amount'],$paid,2);
-        if ($invoice['kind']!==self::KIND) return $left;
         $credited??=self::invoiceCredit($db,$invoice);
         return bcsub($left,$credited,2);
     }
 
     public static function invoiceCredit(PDO $db,array $invoice): string
     {
-        if ($invoice['kind']!==self::KIND) return '0.00';
-        $amount='0.00';
+        $amount=RusSteelD20::invoiceCredit($db,$invoice);
+        if ($invoice['kind']!==self::KIND) return $amount;
         foreach (self::movements($db,(int)$invoice['contract_id']) as $move) {
             if (($move['target_invoice'] ?? null)===(int)$invoice['id']) $amount=bcadd($amount,$move['amount'],2);
         }
@@ -284,6 +287,8 @@ final class SecurityDeposit
         $before=self::statement($db,$id);
         $details=['amount'=>$amount,'confirmed_on'=>$confirmedOn,'reason'=>$by['reason']];
         if (self::same(array_intersect_key($before,$details),$details)) return self::already($id);
+        if ($id===RusSteelLeaseLink::PRIOR && RusSteelD20::entry($db))
+            throw new RuntimeException('Остаток по этой ведомости уже зачтён. Сохранённое основание защищено от изменения.',409);
         $value=$details+$by;
         self::save($db,self::STATEMENT_NS,(string)$id,$value);
         self::record($db,$id,self::STATEMENT,$before,$value);

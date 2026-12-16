@@ -32,7 +32,9 @@ final class SecurityDepositCard
         if ($statement=$ledger['statement']) {
             $body.=RentalUI::pairs([['Остаток по ведомости 1С',$money($statement['amount'])],
                 ['Дата подтверждения',Documents::dateText($statement['confirmed_on'])],
-                ['Основание остатка',$statement['reason']],['Запись внёс',self::reviewer($statement)]]);
+                ['Основание остатка',$statement['reason']],['Запись внёс',self::reviewer($statement)],
+                ...($ledger['statement_used']!=='0.00' ? [['Остаток по ведомости после зачёта',
+                    $money(bcsub($statement['amount'],$ledger['statement_used'],2))]] : [])]);
         }
         if ($invoice && PagePolicy::level('rental.invoice-list',Auth::user())>=1) {
             $body.='<div class="demo-row">'.RentalUI::button('Счёт обеспечения № '.$invoice['number'],'/rental/invoice?id='.$invoice['id']).'</div>';
@@ -75,7 +77,7 @@ final class SecurityDepositCard
             $body.=Controller::table(['Приход','Дата','Распределено','Подтверждение'],$rows);
         }
         if ($ledger['moves']) $body.=self::history($id,$ledger['moves']);
-        return $body.($closing?self::actions($id,$ledger,$preview):'');
+        return $body.($closing?self::actions($id,$ledger,$preview).RusSteelD20::button($contract,$ledger):'');
     }
 
     private static function file(array $doc): string
@@ -95,15 +97,19 @@ final class SecurityDepositCard
                 SecurityDeposit::HOLD=>'Остаток до сверки',
                 SecurityDeposit::RETAIN=>'Удержано',
                 SecurityDeposit::RETURNED=>'Фактически возвращено',
+                RusSteelD20::ACTION=>'Зачёт по подписанному соглашению',
                 default=>$related===$move['contract']?'Зачтено с прежнего договора':'Перенесено на новый договор',
             };
             if ($related) {
-                $source.=' · '.Controller::link('/rental/contract?id='.$related,
+                if ($kind===RusSteelD20::ACTION && $related===$move['contract']) $source='';
+                $source.=($source!==''?' · ':'').Controller::link('/rental/contract?id='.$related,
                     $related===$move['contract']?'Прежний договор':'Новый договор');
                 if ($related===$move['contract']) $source.=' · '.self::file($move['document']);
             }
             $reason=$move['reason'];
             if (isset($move['bank_document']['purpose'])) $reason.=' · '.$move['bank_document']['purpose'];
+            if ($kind===RusSteelD20::ACTION) $reason.=' · В обеспечение '.strip_tags(Controller::money($move['security_amount']))
+                .' · В аренду за январь 2027 '.strip_tags(Controller::money($move['rent_amount']));
             $rows[]=[View::e($label),View::e(Documents::dateText($move['date'])),View::e(Controller::money($move['amount'])),
                 View::e((new DateTimeImmutable($move['recorded_at']))->format('d.m.Y H:i')),
                 View::e(self::reviewer($move)),$source,View::e($reason)];

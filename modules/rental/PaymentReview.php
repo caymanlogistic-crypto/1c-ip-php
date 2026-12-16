@@ -12,7 +12,7 @@ final class PaymentReview
 {
     public static function attach(PDO $db,array $invoice,?DateTimeImmutable $now = null): array
     {
-        if (($invoice['kind'] ?? '')===SecurityDeposit::KIND)
+        if (($invoice['kind'] ?? '')===SecurityDeposit::KIND || (int)($invoice['contract_id'] ?? 0)===RusSteelLeaseLink::ID)
             $invoice['_security_credit']=SecurityDeposit::invoiceCredit($db,$invoice);
         $invoice['_payment_control'] = self::state($db,$invoice,$now ?? BankPaymentRefresh::now($db));
         return $invoice;
