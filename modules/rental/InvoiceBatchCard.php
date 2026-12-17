@@ -38,6 +38,8 @@ final class InvoiceBatchCard
 
         $period = RegularInvoice::period((string)($_GET['period'] ?? date('Y-m')));
         $id = (int)($_GET['cycle'] ?? 0);
+        if ($period===InvoiceBatchRegister::PERIOD && !$id && ($_GET['issue']??null)!=='1')
+            return InvoiceBatchRegister::page();
         return $id ? self::cycle($period,RegularInvoice::contract($id)) : self::preview($period);
     }
 

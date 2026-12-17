@@ -1,0 +1,143 @@
+<?php
+declare(strict_types=1);
+
+namespace Modules\Rental;
+
+use App\{DB,View};
+use Modules\Integrations\Config;
+use RuntimeException;
+
+final class InvoiceBatchRegister
+{
+    public const PERIOD = '2027-01';
+    private const TABS = [
+        'all'=>'Все', 'issued'=>'Уже выставлены', 'review'=>'Требуют сверки', 'ready'=>'К подготовке',
+    ];
+
+    public static function route(string $schedule = '', string $tab = 'all'): string
+    {
+        return InvoiceBatchCard::ROUTE.'?'.http_build_query(array_filter([
+            'period'=>self::PERIOD, 'schedule'=>$schedule, 'tab'=>$tab==='all'?'':$tab,
+        ]));
+    }
+
+    public static function page(): string
+    {
+        RegularInvoice::requireAccess(2);
+        $db=DB::pdo();
+        $period=self::PERIOD;
+        $schedule=InvoicePeriods::month($_GET['schedule']??null);
+        $tab=$_GET['tab']??'all';
+        if (!is_string($tab) || !isset(self::TABS[$tab])) $tab='all';
+        $return=self::route($schedule,$tab);
+        $menu=$schedule?DocumentSchedulePage::MENU_KEY:'invoice-list';
+        $report=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$period,'last'=>$period]);
+        $contracts=InvoiceBatch::contracts($db);
+        $archive=InvoiceBatch::archivedInvoices($db,$contracts,$period);
+        $plans=[];
+        foreach ((new MonthlyRentReconciliation($db,Config::store()))->capture([$period],reviewOnly:true)['months'][$period] as $entry) {
+            $plans+=$entry['planned'];
+        }
+        $partyNames=$db->query('SELECT id,name FROM parties')->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $counts=array_fill_keys(array_keys(self::TABS),0);
+        $planned=0; $plannedTotal='0.00'; $issued=0; $issuedTotal='0.00'; $rows=[];
+        $detail=(int)($_GET['contract']??0);
+        foreach ($contracts as $contract) {
+            $id=(int)$contract['id'];
+            $number=(string)$contract['number'];
+            $imports=$archive[$id]??[];
+            $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
+            if (!array_key_exists($number,$plans) && !$posted) continue;
+            $row=InvoiceBatch::row($db,$contract,$period,$imports);
+            $plan=$plans[$number]??null;
+            $status=$posted?'issued':(isset($row['token'])?'ready':'review');
+            $counts['all']++;
+            $counts[$status]++;
+            if ($plan!==null) {
+                $planned++;
+                $plannedTotal=bcadd($plannedTotal,$plan,2);
+            }
+            $documents=[]; $contractTotal='0.00'; $unlinked=false;
+            foreach ($posted as $invoice) {
+                $issued++;
+                $amount=$invoice['periods'][$period];
+                $issuedTotal=bcadd($issuedTotal,$amount,2);
+                $contractTotal=bcadd($contractTotal,$amount,2);
+                $label=View::e($invoice['number']);
+                if ($invoice['id']) $label=self::link('/rental/invoice?id='.(int)$invoice['id'],$invoice['number']);
+                else $unlinked=true;
+                $documents[]=$label.'<div class="registry-ui-reason">'.Controller::money($amount)
+                    .' · '.View::e(Documents::dateText($invoice['issued'])).'</div>';
+            }
+            $question=match ($status) {
+                'issued'=>$plan!==null && bccomp($contractTotal,$plan,2)!==0?'Сверьте сумму и покрытие счёта.'
+                    :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
+                'ready'=>'',
+                default=>$plan===null?'Нужны подтверждённые сроки и цены аренды.':($row['question']??'Сверьте покрытие аренды за январь.'),
+            };
+            if ($detail!==$id && ($detail || !in_array($tab,['all',$status],true))) continue;
+            $rooms=array_column(Occupancy::objects($db,$id,true),'name');
+            $roomsText=implode(', ',$rooms)?:'—';
+            $name=$partyNames[$contract['party_id']]??'—';
+            $days=self::rentalDays($contract);
+            $statusText=match($status) {
+                'issued'=>'Проведён в 1С', 'ready'=>'Готов к подготовке', default=>'Нужна сверка',
+            };
+            $state='<strong>'.View::e($statusText).'</strong>'.($question!==''?'<div class="registry-ui-reason">'.View::e($question).'</div>':'');
+            $invoices=implode('<br>',$documents)?:'—';
+            if ($detail) {
+                $body=RentalUI::pairs([['Арендатор',$name],['Помещения',$roomsText],['Дни аренды',$days],
+                    ['Расчёт за январь',Controller::money($plan)]])
+                    .'<div class="panel-section">'.$state.'<div>'.$invoices.'</div></div>';
+                return RentalUI::reviewModal('Договор № '.$number,$body,
+                    self::link('/rental/contract?id='.$id,'Договор').self::link($report,'Помесячная сверка'),
+                    $menu,returnUrl:$return,fullWidth:true);
+            }
+            $rows[]=['<strong>'.View::e($roomsText).'</strong>',View::e($name)
+                .'<div class="registry-ui-reason">Договор № '.View::e($number).'</div>',View::e($days),
+                '<strong>'.Controller::money($plan).'</strong>',$invoices,$state,
+                self::link($return.'&contract='.$id,'Подробнее',modal:true),'_attrs'=>'data-contract-id="'.$id.'"'];
+        }
+        if ($detail) throw new RuntimeException('Расчёт по договору не найден.',404);
+
+        $heading='Счета за аренду';
+        $back=$schedule?DocumentSchedulePage::route($schedule):'/rental/invoice-list';
+        $tabs=[];
+        foreach (self::TABS as $key=>$label) $tabs[$key]=[$label,$counts[$key]];
+        $context=array_filter(compact('period','schedule'));
+        $toolbar=self::link($report,'Помесячная сверка');
+        if ($counts['ready']) $toolbar=self::link($return.'&issue=1','Подготовить счета',modal:true,green:true).$toolbar;
+        $summary='<span>Рассчитано <strong>'.$planned.'</strong> на <strong>'.Controller::money($plannedTotal).'</strong></span>'
+            .'<span>Проведено в 1С <strong>'.$issued.'</strong> на <strong>'.Controller::money($issuedTotal).'</strong></span>'
+            .'<span>К подготовке <strong>'.$counts['ready'].'</strong></span>';
+        $table=Controller::table(['Помещение','Арендатор','Дни аренды','Расчёт за январь','Выставлено в 1С','Состояние','Действия'],
+            $rows,array_fill(0,7,'text'),columnWidths:['code','text','code','text','text','long','account'],
+            inferRowLinks:false,horizontalScroll:true);
+        $body=View::heading($heading,'За январь 2027',actions:self::link($back,$schedule?'Вернуться к графику':'К счетам и оплатам'))
+            .RentalUI::notice().Controller::tabs($tabs,$tab,context:$context,parameter:'tab')
+            .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'.$toolbar.'</div></div>'
+            .'<section class="table-card registry-ui-card registry-ui-card--full-width">'
+            .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'.$summary.'</div></div>'
+            .$table.'</section>';
+        return View::page($heading,$body,$menu);
+    }
+
+    private static function rentalDays(array $contract): string
+    {
+        [$first,$last]=InvoicePeriods::bounds(self::PERIOD);
+        if (!$contract['start_date']) return '—';
+        $start=max($first,$contract['start_date'],$contract['servicing_effective_date']??$first);
+        $end=min($last,$contract['end_date']?:$last);
+        if ($start>$end) return '—';
+        if ($start===$first && $end===$last) return 'Весь месяц';
+        if ($start===$end) return Documents::dateText($start);
+        return Documents::dateText($start).' – '.Documents::dateText($end);
+    }
+
+    private static function link(string $url,string $label,bool $modal=false,bool $green=false): string
+    {
+        $url=View::e($url);
+        return '<a class="btn '.($green?'btn-success-solid':'btn-secondary').'" href="'.$url.'"'
+            .($modal?' data-rental-open="'.$url.'"':'').'>'.View::e($label).'</a>';
+    }
+}

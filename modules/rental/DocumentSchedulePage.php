@@ -61,6 +61,9 @@ final class DocumentSchedulePage
                 $status = VariableExpensesPage::scheduleStatus(VariableExpenses::registry(DB::pdo(),$period,$scope)['summary']);
                 $action = '<a class="btn btn-primary" href="'.View::e(VariableExpensesPage::route($period,scope:$scope)).'"'
                     .' aria-label="Сверить расходы">Сверить расх.</a>';
+            } elseif ($type==='rent' && $period===InvoiceBatchRegister::PERIOD && self::canOpenInvoiceBatch()) {
+                $status='Расчёт доступен';
+                $action='<a class="btn btn-primary" href="'.View::e(InvoiceBatchRegister::route($month)).'">Сверить счета</a>';
             } else {
                 $status = $reviewDate === '—' || $issueDate === '—' ? 'Уточнить рабочий календарь' : 'Расчёт не выполнен';
                 $action = '<button class="btn btn-secondary" type="button" disabled aria-label="'
@@ -144,7 +147,9 @@ final class DocumentSchedulePage
         if ($type === 'rent') {
             $reconciliation = MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$period,'last'=>$period]);
             if (self::canOpenInvoiceBatch()) {
-                $body .= RentalUI::button('Открыть расчёт счетов',InvoiceBatchCard::ROUTE.'?'.http_build_query(['period'=>$period]));
+                $body .= $period===InvoiceBatchRegister::PERIOD
+                    ? '<a class="btn btn-secondary" href="'.View::e(InvoiceBatchRegister::route($month)).'">Открыть расчёт счетов</a>'
+                    : RentalUI::button('Открыть расчёт счетов',InvoiceBatchCard::ROUTE.'?'.http_build_query(['period'=>$period]));
             }
             $body .= '<a class="btn btn-secondary" href="'.View::e($reconciliation).'">Помесячная сверка</a>';
         }

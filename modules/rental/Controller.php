@@ -312,9 +312,13 @@ final class Controller {
         ], true) && in_array($page, [
             'invoices',
             'invoice-list'
-        ], true) && Auth::can('finance.write') && \App\PagePolicy::level('rental.invoice-list',$u)>=2)
-            $headActions = RentalUI::button('Создать счёт',RegularInvoiceCard::route((int)($_GET['contract_id'] ?? 0)),true)
-                .RentalUI::button('Сформировать за месяц',InvoiceBatchCard::ROUTE);
+        ], true) && Auth::can('finance.write') && \App\PagePolicy::level('rental.invoice-list',$u)>=2) {
+            $period=InvoicePeriods::month($_GET['rental_month']??null) ?: date('Y-m',strtotime('first day of next month'));
+            $batch=$period===InvoiceBatchRegister::PERIOD
+                ? '<a class="btn btn-secondary" href="'.View::e(InvoiceBatchRegister::route()).'">Сформировать за месяц</a>'
+                : RentalUI::button('Сформировать за месяц',InvoiceBatchCard::ROUTE);
+            $headActions = RentalUI::button('Создать счёт',RegularInvoiceCard::route((int)($_GET['contract_id'] ?? 0)),true).$batch;
+        }
         if ($page === 'invoice-list' && in_array($u['role'],['accountant','admin'],true))
             $headActions .= RentalUI::button('Сверка банковских оплат',DebtFollowUpCard::route());
         if ($page === 'invoice-list') {
