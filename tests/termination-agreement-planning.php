@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
-use Modules\Rental\{ApprovalRegistry, Availability, CustomerBookings, DirectoryScope, Evidence, FinalSettlement,
+use Modules\Rental\{ApprovalRegistry, Availability, CustomerBookings, DirectoryScope, Evidence, FileOrder, FinalSettlement,
     NativePacket, Occupancy, ReconciliationRegistry, Service};
 
 set_exception_handler(static function (Throwable $error): void {
@@ -50,17 +50,18 @@ function day(int $days): string
     return (new DateTimeImmutable('today'))->modify(sprintf('%+d days',$days))->format('Y-m-d');
 }
 
-function draftFixture(PDO $db,int $id,string &$path): string
+function draftFixture(PDO $db,int $id,string &$path,string $heading='Training lease termination'): string
 {
     $file=bin2hex(random_bytes(16));
     $path=APP_ROOT.'/.local/documents/'.$file.'.pdf';
     $pdf=new Dompdf\Dompdf();
-    $pdf->loadHtml('<!doctype html><meta charset="UTF-8"><h1>Training lease termination</h1>');
+    $pdf->loadHtml('<!doctype html><meta charset="UTF-8"><h1>'.htmlspecialchars($heading).'</h1>');
     $pdf->render();
     file_put_contents($path,$pdf->output());
     $db->prepare('INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
         VALUES(?,\'contract\',?,1,?,?,?, ?,\'application/pdf\')')
         ->execute([$file,$id,FinalSettlement::DRAFT_FILE,'Учебный проект расторжения.pdf',basename($path),hash_file('sha256',$path)]);
+    FileOrder::assign($db,$file);
     return $file;
 }
 
@@ -172,9 +173,23 @@ try {
     verify(str_contains(ApprovalRegistry::page(),'Проверить срок уведомления'),'The manager does not see the return comment.');
     $command(FinalSettlement::SUBMIT_AGREEMENT,3);
     useRole($db,'lawyer');
-    $command(FinalSettlement::REVIEW_AGREEMENT,4);
+    $current=Service::get($db,'contracts',$old);
+    rejected(fn()=>FinalSettlement::draftUpload($db,$current),'подготовки');
+    FinalSettlement::draftUpload($db,$current,true);
+    $replacementPath='';
+    $replacement=draftFixture($db,$old,$replacementPath,'Revised training lease termination');
+    $paths[]=$replacementPath;
+    $replacementHash=hash_file('sha256',$replacementPath);
+    FinalSettlement::replaceDraft($db,Auth::user(),$current,$replacement,$replacementHash);
+    $saved=FinalSettlement::read($db,$old)['agreement_review'];
+    verify($saved['state']==='legal' && $saved['file_id']===$replacement && $saved['sha256']===$replacementHash
+        && FinalSettlement::draftFile($db,$current)['id']===$replacement && is_file($paths[0]),
+        'The new draft is pinned for the same lawyer and the previous file remains available.');
+    rejected(fn()=>$command(FinalSettlement::REVIEW_AGREEMENT,5),'актуальный проект');
+    $command(FinalSettlement::REVIEW_AGREEMENT,5,['file_id'=>$replacement]);
     verify(FinalSettlement::agreementProgress($db,Service::get($db,'contracts',$old))['state']==='signing',
         'Draft approval must wait for the signed agreement.');
+    rejected(fn()=>FinalSettlement::draftUpload($db,Service::get($db,'contracts',$old),true),'этапе проверки');
     $db->prepare('UPDATE contracts SET finish_date=? WHERE id=?')->execute([day(0),$old]);
     $_GET=['flag'=>'open','q'=>$oldNumber];
     verify(str_contains(ReconciliationRegistry::page(),'data-rental-url="/rental/contract?id='.$old.'"'),'The contract is missing from final review on its termination date.');
