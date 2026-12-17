@@ -26,6 +26,7 @@ final class ClosingWord
         'termination-recontract'=>'Соглашение при перезаключении',
     ];
     private const BLANK='____________________';
+    private const APARTMENT_OPTION='apartment-option';
 
     private static function allowed(array $contract): bool
     {
@@ -40,7 +41,9 @@ final class ClosingWord
     {
         if (!$objects) return null;
         $partyType=DirectoryDetails::read($db,'parties',(int)$contract['party_id'])['party_type'] ?? '';
-        if (ApartmentLease::applies($contract,array_column($objects,'type'))) return $partyType==='person'?'apartment':null;
+        if (ApartmentLease::applies($contract,array_column($objects,'type'))) {
+            return $partyType==='person'?'apartment':null;
+        }
         $first=null;
         foreach ($objects as $object) {
             $type=$object['type'];
@@ -50,6 +53,10 @@ final class ClosingWord
             $first=$kind;
         }
         if ($first==='apartment') return null;
+        if ($partyType==='person' && ApartmentLease::form($contract)===null
+            && count($objects)===count(Occupancy::objects($db,(int)$contract['id']))) {
+            return self::APARTMENT_OPTION;
+        }
         return in_array($partyType,['','company','entrepreneur'],true)?'office':null;
     }
 
@@ -59,14 +66,20 @@ final class ClosingWord
         $db=DB::pdo();
         $objects=PremisesActs::subjects($db,(int)$contract['id']);
         $subject=self::subjectKind($db,$contract,$objects);
-        if ($subject===null) return '';
-        $links='';
+        $chooseApartment=$subject===self::APARTMENT_OPTION;
+        if ($subject===null || ($chooseApartment && $return)) return '';
+        $intro=$chooseApartment ? RentalUI::alert('Проекты для аренды апартаментов',
+            'Используйте эти формы, если в исходном договоре указана аренда апартаментов.') : '';
+        if ($chooseApartment) $subject='apartment';
+        $buttons='';
         foreach (self::LABELS as $variant=>$label) {
             if (($variant==='return')!==$return || !isset(self::HASHES[$subject.'-'.$variant])) continue;
-            $href=self::URL.'?'.http_build_query(['id'=>$contract['id'],'kind'=>$variant]);
-            $links.='<a class="btn btn-secondary" href="'.View::e($href).'" download>'.View::e($label).'</a>';
+            $parameters=['id'=>$contract['id'],'kind'=>$variant];
+            if ($chooseApartment) $parameters['form']='apartment';
+            $href=self::URL.'?'.http_build_query($parameters);
+            $buttons.='<a class="btn btn-secondary" href="'.View::e($href).'" download>'.View::e($label).'</a>';
         }
-        return $links===''?'':'<div class="demo-row">'.$links.'</div>';
+        return $buttons===''?'':$intro.'<div class="demo-row">'.$buttons.'</div>';
     }
 
     public static function download(): never
@@ -77,7 +90,7 @@ final class ClosingWord
         $target=tempnam(sys_get_temp_dir(),'closing-word-');
         if ($target===false) throw new RuntimeException('Не удалось подготовить проект Word.',503);
         try {
-            self::build(DB::pdo(),$contract,$variant,$target);
+            self::build(DB::pdo(),$contract,$variant,$target,($_GET['form'] ?? '')==='apartment');
             header('Content-Type: '.DocxTemplate::MIME);
             header('Content-Disposition: attachment; filename="closing-'.$variant.'.docx"');
             header('Cache-Control: private, no-store');
@@ -89,13 +102,17 @@ final class ClosingWord
         exit;
     }
 
-    public static function build(PDO $db,array $contract,string $variant,string $target): void
+    public static function build(PDO $db,array $contract,string $variant,string $target,bool $chooseApartment=false): void
     {
         $id=(int)$contract['id'];
         $objects=PremisesActs::subjects($db,$id);
         $subject=self::subjectKind($db,$contract,$objects);
+        $choiceMatches=$chooseApartment===($subject===self::APARTMENT_OPTION);
+        if ($chooseApartment && $variant!=='return') $subject='apartment';
         $kind=$subject.'-'.$variant;
-        if ($subject===null || !isset(self::HASHES[$kind])) throw new RuntimeException('Для этого договора нет такого проекта Word.',422);
+        if (!$choiceMatches || $subject===null || !isset(self::HASHES[$kind])) {
+            throw new RuntimeException('Для этого договора нет такого проекта Word.',422);
+        }
         $source=__DIR__.'/templates/'.$kind.'.docx';
         if (!is_file($source) || !hash_equals(self::HASHES[$kind],hash_file('sha256',$source))) {
             throw new RuntimeException('Исходник проекта Word изменился.',409);

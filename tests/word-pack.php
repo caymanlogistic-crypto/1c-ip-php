@@ -260,6 +260,49 @@ function assertNailForms(PDO $db,array &$created,string $out): void
         }
         ok(Service::get($db,'contracts',$contractId)===$closing,'Closing drafts leave contract and dates untouched');
     }
+
+    assertLegacyApartmentTermination($db,$out);
+}
+
+function assertLegacyApartmentTermination(PDO $db,string $out): void
+{
+    $legacyId=fixture('Офис',partyType:'person',documentDate:'2026-05-18');
+    $db->prepare("UPDATE contracts SET status='reconciling',finish_date='2027-01-30',
+        source_json=JSON_REMOVE(source_json,'$.apartment_lease') WHERE id=?")->execute([$legacyId]);
+    $legacy=Service::get($db,'contracts',$legacyId);
+    actor('manager');
+    $links=ClosingWord::links($legacy,false);
+    ok(str_contains($links,'Проекты для аренды апартаментов')
+        && str_contains($links,'kind=termination&amp;form=apartment')
+        && str_contains($links,'kind=termination-penalty&amp;form=apartment')
+        && !str_contains($links,'termination-recontract') && ClosingWord::links($legacy,true)==='',
+        'An unclassified legacy office lease with an individual offers an explicit apartment agreement form only');
+    foreach (['termination','termination-penalty'] as $variant) {
+        $path=$out.'/legacy-apartment-'.$variant.'.docx';
+        reject(fn()=>ClosingWord::build($db,$legacy,$variant,$path),'нет такого проекта Word');
+        ClosingWord::build($db,$legacy,$variant,$path,true);
+        $text=implode(' ',array_column(\Modules\Rental\DocxTemplate::previewBlocks($path),'text'));
+        ok(str_contains($text,'к Договору аренды апартаментов № '.$legacy['number']) && str_contains($text,'30.01.2027')
+            && str_contains($text,'Петров Пётр Петрович') && !str_contains($text,'{{'),
+            'The selected form prints the legacy contract details');
+    }
+    reject(fn()=>ClosingWord::build($db,$legacy,'return',$path,true),'нет такого проекта Word');
+    ok(Service::get($db,'contracts',$legacyId)===$legacy,'Selecting a project does not reclassify the legacy contract');
+    $ordinary=array_replace($legacy,['source_json'=>'{"apartment_lease":false}']);
+    ok(ClosingWord::links($ordinary,false)==='','An explicit ordinary lease is not offered as an apartment lease');
+    reject(fn()=>ClosingWord::build($db,$ordinary,'termination',$path,true),'нет такого проекта Word');
+    $officeId=fixture('Офис',documentDate:'2026-05-18');
+    $markedId=fixture('Офис',partyType:'person',documentDate:'2026-05-18',asApartment:true);
+    $db->prepare("UPDATE contracts SET status='reconciling',finish_date='2027-01-30' WHERE id IN (?,?)")->execute([$officeId,$markedId]);
+    $office=Service::get($db,'contracts',$officeId);
+    $marked=Service::get($db,'contracts',$markedId);
+    actor('manager');
+    ok(str_contains(ClosingWord::links($office,false),'termination-recontract')
+        && str_contains(ClosingWord::links($marked,true),'kind=return') && !str_contains(ClosingWord::links($marked,false),'form='),
+        'The existing office and explicitly classified apartment forms retain their download options');
+    reject(fn()=>ClosingWord::build($db,$office,'termination',$path,true),'нет такого проекта Word');
+    actor('accountant');
+    ok(ClosingWord::links($legacy,false)==='','The apartment option does not widen access to closing projects');
 }
 function actor(string $role):void{$q=DB::pdo()->prepare('SELECT u.id,u.auth_version FROM users u JOIN role_profiles p ON p.role_id=u.role WHERE p.kind=? AND u.active=1 ORDER BY u.id LIMIT 1');$q->execute([$role]);$u=$q->fetch();ok((bool)$u,'Role exists '.$role);$_SESSION=['user_id'=>$u['id'],'auth_version'=>$u['auth_version']];}
 function reject(callable $f,string $part):void{try{$f();}catch(RuntimeException $e){ok(str_contains($e->getMessage(),$part),'Unexpected rejection: '.$e->getMessage());return;}throw new RuntimeException('Expected rejection '.$part);}
@@ -945,6 +988,11 @@ $created=[];$db->beginTransaction();
 try{
     $out=APP_ROOT.'/.local/generated';
     if (!is_dir($out)) mkdir($out,0700,true);
+    if (in_array('--legacy-termination-only',$argv,true)) {
+        assertLegacyApartmentTermination($db,$out);
+        echo "PASS: explicit apartment termination forms for a legacy physical-person lease, role and form boundaries, no changes to contract\n";
+        return;
+    }
     if (in_array('--expiry-notice-only',$argv,true)) {
         assertExpiryNoticeForms($db,$out);
         assertManualExpiryRecipient($db,$out);
