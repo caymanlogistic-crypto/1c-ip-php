@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{InvoiceBatch,InvoiceBatchCard};
+use Modules\Rental\{DocumentSchedulePage,InvoiceBatch,InvoiceBatchCard};
 
 function expectBatch(bool $condition, string $message): void
 {
@@ -21,13 +21,12 @@ $db->beginTransaction();
 try {
     $actor = $db->prepare('INSERT INTO users(username,name,role,password_hash,active) VALUES(?,?,?,?,1)');
     $accounts = [];
-    foreach (['admin'=>'Администратор','manager'=>'Менеджер'] as $role=>$label) {
+    foreach (['admin'=>'Администратор','accountant'=>'Бухгалтер','manager'=>'Менеджер'] as $role=>$label) {
         $username = 'rent-batch-'.$role;
         $password = bin2hex(random_bytes(16));
         $actor->execute([$username,$label,$role,password_hash($password,PASSWORD_DEFAULT)]);
         $accounts[$role] = compact('username','password');
-        if ($role === 'admin') $adminId = (int)$db->lastInsertId();
-        else $managerId = (int)$db->lastInsertId();
+        $actorIds[$role]=(int)$db->lastInsertId();
     }
 
     $partyRef = Support::uuid();
@@ -37,6 +36,12 @@ try {
     $contract = $db->prepare("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
         VALUES(901002,'УЧ-52',901001,'2026-01-01','2027-12-31','active','parking','{}')");
     $contract->execute();
+    $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
+        VALUES(901004,'УЧ-54',901001,'2026-01-01','2027-12-31','active','parking','{}')");
+    $db->exec("INSERT INTO rental_objects(id,name,type,source_json) VALUES(901005,'Учебное место 2.19','Машиноместо','{}')");
+    $db->exec("INSERT INTO contract_objects(contract_id,object_id) VALUES(901004,901005)");
+    $db->exec("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,effective_date,source_json)
+        VALUES(901004,901005,'2026-01-01','2027-12-31',45000.00,'2026-01-01','{}')");
     $mapping = $db->prepare("INSERT INTO rental_source_bindings
         (namespace,collection,source_id,entity_type,entity_id,relation_kind,evidence_json,mapping_hash)
         VALUES('batch-fixture','Catalog_ДоговорыКонтрагентов',?,'contract',901002,'rental_contract','{}',?)");
@@ -64,6 +69,8 @@ try {
     $original('УЧ-ЧУЖОЙ','Проведён',Support::uuid(),'январь');
     $original('УЧ-ФЕВРАЛЬ','Проведён',$partyRef,'февраль');
 
+    $adminId=$actorIds['admin'];
+    $managerId=$actorIds['manager'];
     $_SESSION=['user_id'=>$adminId,'auth_version'=>(int)Auth::activeUser($adminId)['auth_version']];
     $_GET=['period'=>'2027-01'];
     $contracts = InvoiceBatch::contracts($db);
@@ -74,6 +81,20 @@ try {
     $html = InvoiceBatchCard::page();
     expectBatch(str_contains($html,'УЧ-СЧ-52') && !str_contains($html,'УЧ-ОТМЕНЁН')
         && !str_contains($html,'УЧ-ЧУЖОЙ') && !str_contains($html,'УЧ-ФЕВРАЛЬ'),'Preview must show only the matching January bill.');
+    expectBatch(str_contains($html,'За январь 2027') && str_contains($html,'registry-ui-card--full-width')
+        && str_contains($html,'45 000,00 ₽') && str_contains($html,'Требуют сверки'),'January uses the standard full-page register with the contract calculation.');
+    $_GET=['period'=>'2027-01','schedule'=>'2026-11','tab'=>'issued'];
+    $issued=InvoiceBatchCard::page();
+    expectBatch(str_contains($issued,'УЧ-СЧ-52') && !str_contains($issued,'Учебное место 2.19'),
+        'The issued tab keeps the archive invoice and filters contracts still on review.');
+    $_GET+=['contract'=>'901002'];
+    $detail=InvoiceBatchCard::page();
+    expectBatch(str_contains($detail,'УЧ-СЧ-52') && str_contains($detail,'schedule=2026-11')
+        && str_contains($detail,'tab=issued'),'January details retain the originating tab and schedule.');
+    $_GET=['month'=>'2026-11','type'=>'rent'];
+    expectBatch(str_contains(DocumentSchedulePage::page(),'period=2027-01&amp;schedule=2026-11'),
+        'The rent schedule opens the January register and preserves its origin.');
+    $_GET=['period'=>'2027-01'];
     try {
         InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901002=>str_repeat('a',64)]]);
         throw new LogicException('Expected stale preview rejection.');
