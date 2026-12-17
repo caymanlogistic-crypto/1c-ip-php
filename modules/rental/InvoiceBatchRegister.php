@@ -65,11 +65,8 @@ final class InvoiceBatchRegister
                 $amount=$invoice['periods'][$period];
                 $issuedTotal=bcadd($issuedTotal,$amount,2);
                 $contractTotal=bcadd($contractTotal,$amount,2);
-                $label=View::e($invoice['number']);
-                if ($invoice['id']) $label=self::link('/rental/invoice?id='.(int)$invoice['id'],$invoice['number']);
-                else $unlinked=true;
-                $documents[]=$label.'<div class="registry-ui-reason">'.Controller::money($amount)
-                    .' · '.View::e(Documents::dateText($invoice['issued'])).'</div>';
+                if (!$invoice['id']) $unlinked=true;
+                $documents[]=View::e('Выставлен счёт '.$invoice['number'].' от '.Documents::dateText($invoice['issued']));
             }
             $unconfirmed=$row['unconfirmed_history']??null;
             $question=match (true) {
@@ -77,7 +74,7 @@ final class InvoiceBatchRegister
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
                 $status==='ready'=>'',
                 $plan===null=>'Нужны подтверждённые сроки и цены аренды.',
-                $unconfirmed!==null=>'Подготовка заблокирована проверкой истории в ERP.',
+                $unconfirmed!==null=>'ERP не подтвердила, за какие месяцы выставлены прежние счета.',
                 default=>$row['question']??'Сверьте покрытие аренды за январь.',
             };
             if ($detail!==$id && ($detail || !in_array($tab,['all',$status],true))) continue;
@@ -85,8 +82,11 @@ final class InvoiceBatchRegister
             $roomsText=implode(', ',$rooms)?:'—';
             $name=$partyNames[$contract['party_id']]??'—';
             $days=self::rentalDays($contract);
-            $statusText=match($status) {
-                'issued'=>'Проведён в 1С', 'ready'=>'Готов к подготовке', default=>'Нужна сверка',
+            $statusText=match(true) {
+                $status==='issued'=>'Проведён в 1С',
+                $status==='ready'=>'Готов к подготовке',
+                $plan!==null && $unconfirmed!==null=>'Создание счёта остановлено',
+                default=>'Нужна сверка',
             };
             $state='<strong>'.View::e($statusText).'</strong>'.($question!==''?'<div class="registry-ui-reason">'.View::e($question).'</div>':'');
             $invoices=implode('<br>',$documents);
