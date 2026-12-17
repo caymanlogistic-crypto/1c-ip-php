@@ -128,7 +128,7 @@ final class LeaseCalculationAddenda
             && (empty($condition['cadastre']) || $condition['cadastre']===($object['cadastre'] ?? null));
     }
 
-    private static function label(string $number): string
+    public static function label(string $number): string
     {
         $number=preg_replace('/^(?:ДС\s*)?№?\s*/ui','',trim($number));
         return preg_match('/^[\pL\d][\pL\d._\/-]*$/uD',$number) ? 'ДС'.$number : '';

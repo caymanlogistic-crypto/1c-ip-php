@@ -20,10 +20,13 @@ final class AddendumController {
         $id = (int)($_GET['contract_id'] ?? 0);
         $c = $id?Access::contract($id):null;
         $manualReview = ($_GET['review'] ?? '')==='manual';
-        $rows = [
-        ];
+        $rows=[];
+        $recorded=[];
         $filter = $manualReview ? " AND d.status='draft' AND JSON_CONTAINS_PATH(d.source_json,'one','$.manual_review')" : '';
-        foreach (Controller::query('SELECT d.*,c.number base_number FROM rental_documents d JOIN contracts c ON c.id=d.contract_id WHERE (?=0 OR d.contract_id=?) AND '.WorkspaceReset::visibleSql('d').$filter.' ORDER BY d.id DESC', [
+        foreach (Controller::query("SELECT d.*,c.number base_number,EXISTS(SELECT 1 FROM rental_files f
+            WHERE f.entity_type='document' AND f.entity_id=d.id AND f.kind='signed-addendum') has_signed_file
+            FROM rental_documents d JOIN contracts c ON c.id=d.contract_id WHERE (?=0 OR d.contract_id=?) AND "
+            .WorkspaceReset::visibleSql('d').$filter.' ORDER BY d.id DESC', [
             $id,
             $id
         ]) as $d) {
@@ -34,15 +37,28 @@ final class AddendumController {
                 if ($e->getCode() === 403)continue;
                 throw $e;
             }
+            $number=(string)($d['number'] ?? '');
+            $label=LeaseCalculationAddenda::label($number);
+            if ($label!=='') $recorded[$label]=true;
+            $caption=$label!=='' ? 'ДС №'.substr($label,strlen('ДС')) : ($number!=='' ? 'ДС №'.$number : 'ДС');
+            $title=Controller::link('/rental/document?id='.$d['id'],$caption.' от '.Documents::dateText($d['document_date']));
+            if ($c && in_array($d['status'],['signed','applied'],true) && $d['has_signed_file']) {
+                $file=null;
+                if ($d['status']==='signed' && !$d['applied']) {
+                    try {
+                        $file=Evidence::findLatest(DB::pdo(),'document',(int)$d['id'],'signed-addendum',(int)$d['version']-1);
+                    } catch (RuntimeException $error) {
+                        if ($error instanceof \PDOException) throw $error;
+                    }
+                }
+                $title.='<div>'.($file
+                    ? Controller::link('/rental/download?id='.$file['id'],'Скачать подписанный файл')
+                    : Controller::link('/rental/addendum-preview?id='.$d['id'],'Подписанные файлы')).'</div>';
+            }
+            $stage=$d['status']==='signed' ? 'Подписано' : ManualAddendum::stage($d);
             $row = [
-                Controller::link('/rental/document?id='
-                . $d['id'],
-                'ДС №'
-                . $d['number']
-                . ' от '
-                . Documents::dateText($d['document_date'])),
-                View::e(ManualAddendum::stage($d)
-                . ($d['applied']?' · условия применены':'')),
+                $title,
+                View::e($stage.($d['applied']?' · условия применены':'')),
                 View::e(Documents::dateText($d['effective_date']))
             ];
             if ($c) {
@@ -70,9 +86,18 @@ final class AddendumController {
         if (!$manualReview && in_array(Auth::user()['role'],['manager','admin'],true)) {
             $actions.=RentalUI::button('ДС на ручной сверке','/rental/documents?review=manual');
         }
+        $sourceNote='';
+        if ($c && !$manualReview && $c['status']==='active') {
+            $current=LeaseCalculationAddenda::byContract(DB::pdo(),[$c],date('Y-m-d'))[$id] ?? [];
+            $referenced=array_diff($current,array_keys($recorded));
+            if ($referenced) {
+                $sourceNote=RentalUI::alert('ДС по действующим условиям: '.implode(', ',$referenced),
+                    'Номер указан в исходном реестре. Отдельной карточки этого соглашения в истории пока нет.');
+            }
+        }
         return RentalUI::modal(($manualReview?'ДС на ручной сверке':($c?'История допсоглашений':'Допсоглашения'))
         . ($c?' · '
-        . $c['number']:''), Controller::table($columns,$rows), $actions, 'contracts-active');
+        . $c['number']:''), $sourceNote.Controller::table($columns,$rows,inferRowLinks:!$c), $actions, 'contracts-active',wide:(bool)$c);
     }
     public static function indexation(): never
     {
