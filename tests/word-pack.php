@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 use App\{DB,Http,PagePolicy};
-use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms,ClosingWord,ExpiryNotice,ExpiryNoticeWord};
+use Modules\Rental\{ContractDraft,Controller,Service,WordPack,WordGenerationData,OriginalDocuments,TemplateAssets,Importer,Evidence,DirectoryDetails,Documents,FileOrder,InitialInvoice,LegalHandoff,OwnerWordTemplates,WordDerivative,WordSecurityTerms,ClosingWord,ExpiryNotice,ExpiryNoticeWord,ObjectPlan};
 set_exception_handler(static function(Throwable $e):void{fwrite(STDERR,$e->getMessage().' @ '.$e->getFile().':'.$e->getLine().PHP_EOL);exit(1);});
 $db=DB::pdo();$receipt=json_decode(file_get_contents(APP_ROOT.'/.local/copy-verification.json'),true,512,JSON_THROW_ON_ERROR);
 if($db->query('SELECT DATABASE()')->fetchColumn()!==$receipt['database']||!str_starts_with($receipt['database'],'ipphp_task_')||realpath($receipt['app_root'])!==APP_ROOT||!$receipt['isolated_test_data'])throw new RuntimeException('Isolated verified data required');
@@ -663,7 +663,7 @@ function assertOwnerTemplates(PDO $db,array &$created): void {
     }
 }
 
-function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
+function assertDraftDownload(PDO $db,string $partyType='entrepreneur',bool $officeByPlan=false): void
 {
     $id=fixture('Офис',partyType:$partyType,documentDate:'2026-11-18',draft:true);
     ok(Controller::completionTarget('contract.create',['intent'=>'draft'],['id'=>$id])===null,
@@ -698,6 +698,21 @@ function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
     $db->prepare("INSERT INTO party_bank_accounts(party_id,bank,account,bik,correspondent_account,operational,source_json)
         VALUES(?,'Учебный банк','40702810000000000001','044525001','30101810000000000001',1,'{}')")
         ->execute([$contract['party_id']]);
+    if ($officeByPlan) {
+        DirectoryDetails::store($db,'rental_objects',$object,[]);
+        $post=$_POST;
+        $_POST=['id'=>$id,'version'=>$contract['version'],'_csrf'=>Http::csrf()];
+        try {
+            reject(fn()=>WordPack::draftArchive(),'номер по документам здания');
+            DirectoryDetails::store($db,'rental_objects',$object,[ObjectPlan::INTERNAL_NUMBER=>true]);
+            $goodPlan=DirectoryDetails::read($db,'object_plan',$object);
+            DirectoryDetails::store($db,'object_plan',$object,array_replace($goodPlan,['name'=>'plan-placeholder.pdf']));
+            reject(fn()=>WordPack::draftArchive(),'номер по документам здания');
+            DirectoryDetails::store($db,'object_plan',$object,$goodPlan);
+        } finally {
+            $_POST=$post;
+        }
+    }
     $affectedTables=['contract_terms','contract_objects','invoices','rental_files','rental_facts','rental_approvals','rental_delivery_intents'];
     $tableCounts=static fn(): array => array_map(static fn(string $table): int =>
         (int)$db->query('SELECT COUNT(*) FROM '.$table)->fetchColumn(),$affectedTables);
@@ -744,6 +759,12 @@ function assertDraftDownload(PDO $db,string $partyType='entrepreneur'): void
                     'Both office handover clauses default to the lease start date');
                 ok(preg_match('/2\.1\..{0,250}пом\. 115Н\/12.{0,190}на 12-м этаже.{0,450}сделана запись № 77-77-01\/001\/2026-1/u',$lease)===1,
                     'Single office and its registered right appear in the subject clause');
+                if ($officeByPlan) {
+                    ok(str_contains($lease,'внутренний номер помещения, присвоенный Арендодателем')
+                        && str_contains($lease,'входящее в состав нежилого помещения с кадастровым номером')
+                        && !str_contains($lease,'номер помещения по документам здания'),
+                        'The plan-based wording identifies a part of the cadastral unit without pretending its number is in the building documents');
+                }
                 ok(str_contains($lease,'4.2. Постоянная арендная плата за Помещение составляет')
                     && !str_contains($lease,'Всего в месяц с НДС')
                     && !str_contains($lease,'Перечень объектов аренды')
@@ -991,6 +1012,12 @@ try{
     if (in_array('--legacy-termination-only',$argv,true)) {
         assertLegacyApartmentTermination($db,$out);
         echo "PASS: explicit apartment termination forms for a legacy physical-person lease, role and form boundaries, no changes to contract\n";
+        return;
+    }
+    if (in_array('--office-by-plan-only',$argv,true)) {
+        assertDraftDownload($db,'company',true);
+        assertDraftDownload($db,'company');
+        echo "PASS: an office identified by its internal number and real plan, normal office requirements, Word and ZIP\n";
         return;
     }
     if (in_array('--expiry-notice-only',$argv,true)) {

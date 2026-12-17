@@ -96,6 +96,7 @@ final class WordGenerationData
         $q=$db->prepare('SELECT * FROM party_bank_accounts WHERE party_id=? AND operational=1 ORDER BY id LIMIT 1');$q->execute([$party['id']]);$bank=$q->fetch()?:[];
         $area='0.0000';$areaKnown=true;$numbers=[];$floors=[];$floorWords=[];$cadastres=[];
         $buildingNumbers=[];$rights=[];$rightDates=[];$parkingSubjects=[];$officeSubjects=[];$subjectWarnings=[];
+        $internalOfficeNumbers=[];
         $q=$db->prepare('SELECT c.id,c.number FROM rental_objects o JOIN cadastre c ON c.id=o.cadastre_id WHERE o.id=?');
         foreach ($terms as $term) {
             if ($term['amount']===null||bccomp($term['amount'],'0',2)<=0)throw new RuntimeException('Нужна подтверждённая цена каждого помещения.',422);
@@ -107,7 +108,12 @@ final class WordGenerationData
                 $floorWords[]=$words;
             }
             $object=DirectoryDetails::read($db,'rental_objects',(int)$term['object_id']);
-            $buildingNumbers[]=$object['building_room_number'] ?? '';
+            $buildingNumber=$object['building_room_number'] ?? '';
+            $buildingNumbers[]=$buildingNumber;
+            $byPlan=$entity==='contract' && $term['type']==='Офис' && $buildingNumber===''
+                && !empty($object[ObjectPlan::INTERNAL_NUMBER])
+                && ObjectPlan::hasRoomBoundaries(DirectoryDetails::read($db,'object_plan',(int)$term['object_id']));
+            if ($byPlan) $internalOfficeNumbers[]=$term['name'];
             $floorLabel=$words!==''?'на '.$floor.' ('.$words.') этаже':'этаж '.($floor===''?'_____':$floor);
             $size=$term['area']===null?'_____':str_replace('.',',',rtrim(rtrim(bcadd((string)$term['area'],'0',4),'0'),'.'));
             $subject=$term['name'].' — площадь '.$size.' м², '.$floorLabel;
@@ -120,12 +126,13 @@ final class WordGenerationData
                 $rights[]=$recordDetails['ownership_record'] ?? '';
                 $rightDates[]=empty($recordDetails['ownership_date'])?'':self::dateWords($recordDetails['ownership_date']);
             }
-            $officeSubjects[]=$subject."\n№ по документам здания ".(($object['building_room_number']??'')?:'_____')
-                .', кадастровый номер '.($cadastre['number']??'_____')."\nЗапись ЕГРН № ".(($recordDetails['ownership_record']??'')?:'_____')
+            $officeSubjects[]=($byPlan ? 'Внутренний №'.$subject."\nЧасть помещения с кадастровым номером ".($cadastre['number']??'_____')
+                : $subject."\n№ по документам здания ".($buildingNumber?:'_____').', кадастровый номер '.($cadastre['number']??'_____'))
+                ."\nЗапись ЕГРН № ".(($recordDetails['ownership_record']??'')?:'_____')
                 .' от '.(!empty($recordDetails['ownership_date'])?Documents::dateText($recordDetails['ownership_date']):'_____');
             $missingGeometry=['площадь'=>$term['area']===null,'этаж'=>$floor===''];
             $missingOffice=$missingGeometry+[
-                'номер по документам здания'=>empty($object['building_room_number']),
+                'номер по документам здания'=>$buildingNumber==='' && !$byPlan,
                 'кадастровый номер'=>empty($cadastre['number']),
                 'номер записи ЕГРН'=>empty($recordDetails['ownership_record']),
                 'дата записи ЕГРН'=>empty($recordDetails['ownership_date']),
@@ -160,6 +167,7 @@ final class WordGenerationData
             'floor'=>implode(', ',array_unique($floors)),'cadastre_numbers'=>implode(', ',array_unique($cadastres)),
             'floor_words'=>count($floors)===count($terms)?$knownList($floorWords):'',
             'building_room_numbers'=>$knownList($buildingNumbers),
+            ...(count($terms)===1 && $internalOfficeNumbers!==[]?['office_number_by_plan'=>'1']:[]),
             'ownership_record'=>count($rights)===count($terms)?$knownList($rights):'',
             'ownership_date_words'=>count($rightDates)===count($terms)?$knownList($rightDates):'',
             'office_subject_name'=>count($terms)===1?'нежилое помещение':'нежилые помещения',

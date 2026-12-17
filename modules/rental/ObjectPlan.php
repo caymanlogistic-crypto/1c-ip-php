@@ -6,6 +6,14 @@ use RuntimeException;
 
 final class ObjectPlan
 {
+    public const INTERNAL_NUMBER = 'word_uses_internal_number';
+
+    public static function hasRoomBoundaries(array $plan): bool
+    {
+        return !empty($plan['sha256']) && !empty($plan['content'])
+            && ($plan['name'] ?? '')!=='plan-placeholder.pdf';
+    }
+
     /** Validate the uploaded file before including its exact contents in the command fingerprint. */
     public static function upload(?array $file): ?array
     {
