@@ -85,6 +85,8 @@ final class MonthlyInvoiceArchive
             'periods'=>$periods,
             'intervals'=>array_keys($intervals),
             'net_periods'=>$netPeriods,
+            'rent_vat_codes'=>array_values(array_unique(array_map(
+                static fn(array $line): string => (string)($line['СтавкаНДС'] ?? ''),$rentLines))),
             'explicit_rental'=>PhysicalRentScope::explicitlyPhysical($rentLines),
         ];
     }

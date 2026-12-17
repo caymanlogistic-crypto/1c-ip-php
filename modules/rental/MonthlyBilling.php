@@ -168,7 +168,7 @@ final class MonthlyBilling {
             $sum = bcadd($sum, bcdiv(bcmul($t['amount'], (string)$days, 12), (new \DateTimeImmutable($t['start_date']))->format('t'), 12), 12);
         }
         if (!$known) {
-            if (count($missing) !== count($segments) || $c['amount'] === null)throw new RuntimeException('Часть помещений имеет неподтверждённую цену.');
+            if (count($missing) !== count($segments) || $c['amount'] === null)throw new RuntimeException('Часть помещений имеет неподтверждённую цену.',409);
             $sum = $c['amount'];
         }
         $ids = array_column($missing, 'object_id');

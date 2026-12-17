@@ -116,8 +116,29 @@ final class PaymentDayCalendar
         } else {
             throw new RuntimeException('Неизвестный вид календаря.');
         }
-        $day = $date;
-        $cursor = $start;
+        return self::countWorkingDays($start,$days,$coverage,$isDay,$source,$proof);
+    }
+
+    public static function januaryRentDue(string $issued): array
+    {
+        $configured = self::after($issued,3,'working',true,true);
+        if (isset($configured['date'])) return $configured;
+
+        // Government resolutions 1466 (2026) and 1187 (2027), Moscow five-day working week.
+        // This reference is scoped to payment deadlines for the January 2027 rent package.
+        $coverage = ['valid_from'=>'2026-12-01','valid_to'=>'2027-02-05',
+            'holidays_until'=>'2027-01-10','holidays_from'=>'2026-12-31','resolutions'=>[1466,1187]];
+        $start = new DateTimeImmutable(Service::date($issued));
+        return self::countWorkingDays($start,3,$coverage,static fn(string $day): bool =>
+            ($day < $coverage['holidays_from'] || $day > $coverage['holidays_until'])
+            && (int)(new DateTimeImmutable($day))->format('N') <= 5,
+            'Производственный календарь РФ, постановления № 1466 и № 1187',true);
+    }
+
+    private static function countWorkingDays(DateTimeImmutable $cursor,int $days,array $coverage,callable $isDay,
+        string $source,bool $proof): array
+    {
+        $day = $cursor->format('Y-m-d');
         while ($day >= $coverage['valid_from'] && $day <= $coverage['valid_to']) {
             if ($days === 0) return ['date'=>$day,'source'=>$source]+($proof
                 ? ['revision'=>hash('sha256',Importer::canonicalJson($coverage)),'valid_from'=>$coverage['valid_from'],'valid_to'=>$coverage['valid_to']]

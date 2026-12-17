@@ -9,9 +9,9 @@ use RuntimeException;
 
 final class InvoiceBatchRegister
 {
-    public const PERIOD = '2027-01';
+    public const PERIOD = JanuaryRentBilling::PERIOD;
     private const TABS = [
-        'all'=>'Все', 'issued'=>'Уже выставлены', 'review'=>'Требуют сверки', 'ready'=>'К подготовке',
+        'all'=>'Все', 'issued'=>'Уже выставлены', 'review'=>'Требуют сверки', 'ready'=>'Расчёт готов',
     ];
 
     public static function route(string $schedule = '', string $tab = 'all'): string
@@ -84,7 +84,7 @@ final class InvoiceBatchRegister
             $days=self::rentalDays($contract);
             $statusText=match(true) {
                 $status==='issued'=>'Проведён в 1С',
-                $status==='ready'=>'Готов к подготовке',
+                $status==='ready'=>'Расчёт готов',
                 $plan!==null && $unconfirmed!==null=>'Создание счёта остановлено',
                 default=>'Нужна сверка',
             };
@@ -96,6 +96,11 @@ final class InvoiceBatchRegister
             }
             if ($detail) {
                 $facts=[['Арендатор',$name],['Помещения',$roomsText],['Дни аренды',$days],['Расчёт за январь',Controller::money($plan)]];
+                $quote=$row['documents'][0]['quote']??[];
+                if ($status==='ready' && isset($quote['due'])) {
+                    $facts[]=['Если выставить '.Documents::dateText($quote['issued']),
+                        'Оплатить до '.Documents::dateText($quote['due'])];
+                }
                 array_push($facts,...self::previousInvoiceFacts($contractHistory));
                 if ($unconfirmed) $facts[]=['Счета с неизвестными интервалами в ERP',implode(', ',$unconfirmed)];
                 $body=RentalUI::pairs($facts)
@@ -117,10 +122,10 @@ final class InvoiceBatchRegister
         foreach (self::TABS as $key=>$label) $tabs[$key]=[$label,$counts[$key]];
         $context=array_filter(compact('period','schedule'));
         $toolbar=self::link($report,'Помесячная сверка');
-        if ($counts['ready']) $toolbar=self::link($return.'&issue=1','Подготовить счета',modal:true,green:true).$toolbar;
+        if ($counts['ready']) $toolbar=self::link($return.'&issue=1','Проверить расчёт',modal:true).$toolbar;
         $summary='<span>Рассчитано <strong>'.$planned.'</strong> на <strong>'.Controller::money($plannedTotal).'</strong></span>'
             .'<span>Проведено в 1С <strong>'.$issued.'</strong> на <strong>'.Controller::money($issuedTotal).'</strong></span>'
-            .'<span>К подготовке <strong>'.$counts['ready'].'</strong></span>';
+            .'<span>Расчёт готов <strong>'.$counts['ready'].'</strong></span>';
         $table=Controller::table(['Помещение','Арендатор','Дни аренды','Расчёт за январь','Выставлено в 1С','Состояние','Действия'],
             $rows,array_fill(0,7,'text'),columnWidths:['code','text','code','text','text','long','account'],
             inferRowLinks:false,horizontalScroll:true);

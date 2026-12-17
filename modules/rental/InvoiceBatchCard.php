@@ -87,7 +87,7 @@ final class InvoiceBatchCard
         foreach ($contracts as $contract) {
             $id = (int)$contract['id'];
             $row = InvoiceBatch::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
-            $eligible = $eligible || isset($row['token']);
+            $eligible = $eligible || InvoiceBatch::canSave($row);
             $body .= self::rows($row,$period);
         }
         foreach (RentalServices::monthRows($db,$period) as $service) {
@@ -102,7 +102,8 @@ final class InvoiceBatchCard
         $body .= '</tbody></table></div>';
         if ($eligible) $body .= self::confirm('Подтверждаю сохранение выбранных счетов');
         $body .= '</form>';
-        return RentalUI::modal('Сформировать за месяц',$body,$eligible ? self::action($form,'Сохранить выбранные') : '',
+        $title = $period === JanuaryRentBilling::PERIOD ? 'Расчёт счетов за январь' : 'Сформировать за месяц';
+        return RentalUI::modal($title,$body,$eligible ? self::action($form,'Сохранить выбранные') : '',
             'invoice-list',wide:true,extractForms:false);
     }
 
@@ -111,7 +112,7 @@ final class InvoiceBatchCard
         $contract = $row['contract'];
         $id = (int)$contract['id'];
         $number = $contract['number'];
-        $choices = isset($row['token']) ? '<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
+        $choices = InvoiceBatch::canSave($row) ? '<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
             .View::e($row['token']).'" aria-label="'.View::e('Выбрать договор '.$number).'"></label>' : '—';
         $contractCell = RentalUI::button($number,'/rental/contract?id='.$id)
             .'<div>'.RentalUI::button('График',self::route($period,$id)).'</div>';

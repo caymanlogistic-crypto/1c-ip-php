@@ -5,7 +5,8 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{DocumentSchedulePage,FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,MonthlyBilling};
+use Modules\Rental\{DocumentSchedulePage,FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,JanuaryRentBilling,
+    LeasePaymentTerms,MonthlyBilling,PaymentDayCalendar};
 
 function expectBatch(bool $condition, string $message): void
 {
@@ -148,12 +149,12 @@ try {
     $_SESSION=['user_id'=>$adminId,'auth_version'=>(int)Auth::activeUser($adminId)['auth_version']];
     $rentRef=Support::uuid();
     $mapping->execute([$rentRef,901042,str_repeat('c',64)]);
-    $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
-        VALUES(901042,'УЧ-142',901001,'2025-01-01','2027-12-31','active','office','{\"imported\":true}')");
+    $db->exec("INSERT INTO contracts(id,number,party_id,document_date,start_date,end_date,status,template_type,source_json)
+        VALUES(901042,'УЧ-142',901001,'2025-01-01','2025-01-01','2027-01-31','active','office','{\"imported\":true}')");
     $db->exec("INSERT INTO rental_objects(id,name,type,source_json) VALUES(901414,'Учебный офис 414','Офис','{}')");
     $db->exec('INSERT INTO contract_objects(contract_id,object_id) VALUES(901042,901414)');
     $db->exec("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,effective_date,source_json)
-        VALUES(901042,901414,'2025-01-01','2027-12-31',300000.00,'2025-01-01','{}')");
+        VALUES(901042,901414,'2025-01-01','2027-01-31',300000.00,'2025-01-01','{}')");
     $record = static function(string $number,string $date,string $serviceMonth,bool $posted=true)
         use($rentRef,$partyRef): array {
         return ['kind'=>'invoices','fields'=>['record'=>[
@@ -161,7 +162,8 @@ try {
             'Контрагент_Key'=>$partyRef,'ДоговорКонтрагента_Key'=>$rentRef,
             'НомерДоговора'=>'УЧ-142','Number'=>$number,'Date'=>$date.'T12:00:00',
             'Posted'=>$posted,'DeletionMark'=>false,'СуммаДокумента'=>'300000.00','СуммаВключаетНДС'=>true,
-            'Услуги'=>[['Содержание'=>'Аренда офиса № 414 по договору № УЧ-142 за '.$serviceMonth,'Сумма'=>'300000.00']],
+            'Услуги'=>[['Содержание'=>'Аренда офиса № 414 по договору № УЧ-142 за '.$serviceMonth,
+                'Сумма'=>'300000.00','СтавкаНДС'=>'НДС5','СуммаНДС'=>'14285.71']],
         ]]];
     };
     $saveOriginal = static function(array $row) use($db): void {
@@ -196,9 +198,37 @@ try {
     expectBatch(count($history)===3 && FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history),
         'The three exact October–December originals prove the stored intervals for an imported lease.');
     MonthlyBilling::assertCoverageReady($db,901042,$history);
-    $plan=InvoiceBatch::row($db,$lease,'2027-01',[],$history);
-    expectBatch(!$plan['existing'] && !isset($plan['unconfirmed_history']) && !isset($plan['token']),
-        'A January with no original clears history while the other billing checks continue to apply.');
+    $plan=InvoiceBatch::row($db,$lease,'2027-01',[],$history,'2026-12-18');
+    $quote=$plan['documents'][0]['quote']??[];
+    expectBatch(!$plan['existing'] && isset($plan['token']) && count($plan['documents'])===1
+        && $quote['amount']==='300000.00' && $quote['vat_amount']==='14285.71' && $quote['due']==='2026-12-23'
+        && $quote['billing']['coverage'][0]['start_date']==='2027-01-01'
+        && $quote['billing']['coverage'][0]['end_date']==='2027-01-31',
+        'The verified ERP and 1C sources allow one January bill with three following working days.');
+    $db->exec('SAVEPOINT short_january');
+    $db->exec("UPDATE contracts SET end_date='2027-01-10',amount=24000.00 WHERE id=901042");
+    $db->exec("UPDATE contract_terms SET end_date='2027-01-10',amount=24000.00 WHERE contract_id=901042");
+    $short=$db->query('SELECT * FROM contracts WHERE id=901042')->fetch();
+    $shortQuote=JanuaryRentBilling::quote($db,$short,'2026-12-30',$history,LeasePaymentTerms::facts($db,901042));
+    expectBatch($shortQuote['amount']==='7741.94' && $shortQuote['due']==='2027-01-13'
+        && $shortQuote['billing']['coverage'][0]['end_date']==='2027-01-10',
+        'An early end is inclusive and the deadline skips the New Year holidays.');
+    $db->exec('ROLLBACK TO SAVEPOINT short_january');
+    expectBatch(PaymentDayCalendar::januaryRentDue('2027-01-31')['date']==='2027-02-03',
+        'The last January day still has a calculable three-day deadline.');
+    expectBatch(!InvoiceBatch::canSave($plan),'A January quote cannot be saved as an ERP-only substitute for 1C release.');
+    $current=InvoiceBatch::row($db,$lease,'2027-01',[],$history);
+    if (isset($current['token'])) {
+        try {
+            InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901042=>$current['token']]]);
+            throw new LogicException('Expected an unavailable external release to reject an ERP-only save.');
+        } catch (RuntimeException $error) {
+            expectBatch($error->getCode()===409 && $error->getMessage()===JanuaryRentBilling::RELEASE_UNAVAILABLE,
+                'The server must refuse a January save without the external release path.');
+        }
+        expectBatch((int)$db->query("SELECT COUNT(*) FROM invoices WHERE contract_id=901042 AND period='2027-01'")
+            ->fetchColumn()===0,'Refusing the release leaves no January invoice.');
+    }
     FixedRentInvoiceHistory::assertAvailableInRecords($live,$rentRef,$partyRef,['2027-01']);
     $january=$record('УЧ-ЯНВАРЬ','2026-12-16','январь 2027 г.',false);
     try {
@@ -211,10 +241,11 @@ try {
     $removed=$january;
     $removed['fields']['record']['DeletionMark']=true;
     FixedRentInvoiceHistory::assertAvailableInRecords([...$live,$removed],$rentRef,$partyRef,['2027-01']);
+    $db->exec('SAVEPOINT january_duplicate');
     $january['fields']['record']['Posted']=true;
     $saveOriginal($january);
     try {
-        InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901042=>str_repeat('a',64)]]);
+        InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901042=>$plan['token']]]);
         throw new LogicException('Expected a block after the next archive snapshot.');
     } catch (RuntimeException $error) {
         expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'уже покрыт'),
@@ -224,6 +255,7 @@ try {
     expectBatch(!FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history),
         'A conflicting stored period does not clear the imported history check.');
     if (($argv[1] ?? '') === '--browser-fixture') {
+        $db->exec('ROLLBACK TO SAVEPOINT january_duplicate');
         $db->commit();
         file_put_contents(APP_ROOT.'/.local/rent-batch-test-login.json',Support::json($accounts));
     }
