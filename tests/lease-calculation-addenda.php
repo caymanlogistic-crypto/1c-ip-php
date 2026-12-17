@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{Importer,LeaseCalculationAddenda};
+use Modules\Rental\{AddendumController,Importer,LeaseCalculationAddenda,LeaseRegistry};
 
 $db=DB::pdo();
 $schema=(string)$db->query('SELECT DATABASE()')->fetchColumn();
@@ -65,6 +65,25 @@ try {
     $record['source_json']=Importer::json(['imported'=>true,'sourceLegalMapping'=>['party1CRef_Key'=>'tenant']]);
     $assertMap('2026-03-31',['ДС3'],$record);
     $assertMap('2026-04-01',[],$record);
+    $db->prepare("UPDATE contracts SET end_date='2026-12-31' WHERE id=?")->execute([$id]);
+    $future=$documentId+5;
+    $create->execute([$future,$id,'12','signed','2027-01-01',0]);
+    $db->prepare("UPDATE rental_documents SET end_date='2027-12-31',version=2 WHERE id=?")->execute([$future]);
+    $forecast=LeaseRegistry::expiryProgress($db,'2026-12-17')[$id];
+    if ($forecast['label']!=='ДС12 подписано · новые условия с 01.01.2027') {
+        throw new RuntimeException('Signed future addendum should have its own number and effective date.');
+    }
+    $assertMap('2026-12-17',['ДС7'],$record);
+    $file=bin2hex(random_bytes(16));
+    $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
+        VALUES(?,'document',?,1,'signed-addendum','Тестовое ДС.pdf','test.pdf',REPEAT('0',64),'application/pdf')")
+        ->execute([$file,$future]);
+    $actor=$db->query("SELECT id,auth_version FROM users WHERE role='accountant' AND active=1 LIMIT 1")->fetch();
+    $_SESSION=['user_id'=>$actor['id'],'auth_version'=>$actor['auth_version']];
+    $_GET=['contract_id'=>$id];
+    if (!str_contains(AddendumController::listing(),'href="/rental/download?id='.$file.'">Скачать подписанный файл</a>')) {
+        throw new RuntimeException('An accountant must see a real link to the signed file in the contract history.');
+    }
     echo 'PASS: current applied or sourced addendum only, object-specific match, expired, future, cancelled and unapproved excluded.',PHP_EOL;
 } finally {
     $db->rollBack();

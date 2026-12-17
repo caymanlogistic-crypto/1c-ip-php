@@ -43,10 +43,7 @@ final class LeaseRegistry
     public static function expiryProgress(PDO $db,string $today): array
     {
         $read=$db->prepare("SELECT c.id,c.end_date,notice.fact_json notice_json,successor.status successor_status,
-            (SELECT d.status FROM rental_documents d WHERE d.contract_id=c.id AND d.applied=0
-                AND (d.status='sent' OR (d.status='signed' AND d.end_date>c.end_date))
-                AND ".WorkspaceReset::visibleSql('d')."
-                ORDER BY d.id DESC LIMIT 1) addendum_status,
+            pending.status addendum_status,pending.number addendum_number,pending.effective_date addendum_date,
             EXISTS(SELECT 1 FROM rental_documents d WHERE d.contract_id=c.id AND d.kind='renewal' AND d.applied=0
                 AND d.status<>'cancelled' AND d.end_date>c.end_date AND ".WorkspaceReset::visibleSql('d')."
                 AND (d.status IN ('sent','signed')
@@ -54,6 +51,11 @@ final class LeaseRegistry
             EXISTS(SELECT 1 FROM rental_documents d WHERE d.contract_id=c.id AND d.kind='renewal' AND d.applied=1
                 AND d.end_date=c.end_date AND d.source_json->>'$.change_baseline.end_date'<c.end_date) renewed
             FROM contracts c
+            LEFT JOIN rental_documents pending ON pending.id=(
+                SELECT d.id FROM rental_documents d WHERE d.contract_id=c.id AND d.applied=0
+                    AND (d.status='sent' OR (d.status='signed' AND d.end_date>c.end_date))
+                    AND ".WorkspaceReset::visibleSql('d')."
+                    ORDER BY d.id DESC LIMIT 1)
             LEFT JOIN rental_facts notice ON notice.namespace=? AND notice.operative=1
                 AND notice.source_key=CONCAT(c.id,':',c.end_date)
             LEFT JOIN rental_facts continuation ON continuation.namespace=? AND continuation.operative=1
@@ -70,10 +72,13 @@ final class LeaseRegistry
             $notified=isset($notice['sent']) && in_array($notice['state'],['sent','replied'],true);
             $successorSent=in_array($row['successor_status'],['sent','signed','active'],true);
             $ending=$severity!=='' && !$row['planned'] && !$successorSent;
+            $addendum=$row['addendum_number']!==null ? LeaseCalculationAddenda::label($row['addendum_number']) : '';
             [$color,$label]=match (true) {
                 in_array($row['successor_status'],['signed','active'],true) => ['gray','Новый договор оформлен'],
                 $row['successor_status']==='sent' => ['green','Новый договор направлен на подпись'],
-                $row['addendum_status']==='signed' => ['blue','ДС подписано, ожидает вступления в силу'],
+                $row['addendum_status']==='signed' => ['blue',($addendum ?: 'ДС').' подписано'
+                    .($row['addendum_date'] ? ' · новые условия с '.RegistryState::date($row['addendum_date'])
+                        : ', ожидает вступления в силу')],
                 $row['addendum_status']==='sent' => ['green','ДС направлено на подпись'],
                 $notified => ['blue','Уведомление об окончании направлено'],
                 $ending => [$severity,$row['end_date']<$today?'Срок аренды закончился':'Приближается окончание срока'],
