@@ -347,9 +347,9 @@ try {
                 static fn(array $line): bool=>$line['provider']==='mosenergo'))[0];
             $mesQuote=VariableExpensePartTwo::pricing([404=>[$mes]],['electricity'=>['item'=>'fixture']],[],'0.00',$month);
             expectPartTwo($mes['source_amount']==='59943.49' && $mes['source_amount_without_supplier_vat']==='49134.01'
-                && $mes['rate']==='8.042960' && $mes['quantity']==='6108.946' && $mes['amount']==='3548.14'
-                && $mes['vat']==='177.41' && $mesQuote['lines'][0]['tariff']==='9.81'
-                && $mesQuote['total']==='3725.55' && $mesQuote['rounding']['allowed'],
+                && $mes['rate']==='8.042960' && $mes['quantity']==='6108.946' && $mes['amount']==='3547.27' && $mes['allocated_quantity']==='361.597'
+                && $mes['vat']==='177.36' && $mesQuote['lines'][0]['tariff']==='9.81'
+                && $mesQuote['total']==='3724.63' && $mesQuote['rounding']['allowed'],
                 'The source with 22% supplier VAT follows the office share, and invoicing uses 9.81 with separate 5% VAT.');
             $_SESSION=['user_id'=>$admin,'auth_version'=>1];
             $wasteRule=array_key_first(array_filter($rules404,static fn(array $rule): bool=>$rule['kind']==='waste'));

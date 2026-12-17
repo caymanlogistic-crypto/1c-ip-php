@@ -23,15 +23,20 @@ $charge=static fn(string $provider,string $service,string $account,string $amoun
     'provider'=>$provider,'service'=>$service,'account'=>$account,'amount'=>$amount,'rate'=>$rate,
     'correction'=>'0.00','gross'=>OnecMapping::expenseGrossFromNet($amount),
 ];
+$mesRule=['provider'=>'mosenergo','key'=>'77660001012162','kind'=>'electricity','numerator'=>'84.7','denominator'=>'1314.2'];
+$mesSource=['account'=>$mesRule['key'],'pdf'=>null,'rows'=>[
+    ['service'=>'electricity','quantity'=>'7173.36','rate'=>'8.042970','amount'=>'70388.05',
+        'amount_without_supplier_vat'=>'57695.12','correction'=>'0.00'],
+]];
+[$mesLine]=array_values(VariableExpensePartTwo::allocate([$mesRule],
+    [VariableExpensePartTwo::sourceId($mesRule)=>$mesSource],0,30,30)['lines']);
 $primary=[
     $charge('pik','maintenance','110505600192','5377.60','63.49'),
     $charge('pik','maintenance','110505600182','901.04','63.49'),
     $charge('mosvodokanal','sewer','НП18','36.14','60.24'),
     $charge('mosvodokanal','sewer','НП19','38.10','63.50'),
     $charge('pik','sewer','110505600192','12.30','61.50'),
-    $charge('mosenergo','electricity','77660001012162','464.83','8.042970')+[
-        'source_amount'=>'70388.05','source_amount_without_supplier_vat'=>'57695.12','quantity'=>'7173.36',
-    ],
+    $mesLine,
 ];
 $quote=VariableExpensePartTwo::pricing(['304'=>$primary],$templates,[],'5.00','2026-11');
 [$pik,$water,$pikSewer]=$quote['lines'];
@@ -42,7 +47,7 @@ expectGrouped($water['quantity']==='1.200' && $water['tariff']==='61.87' && $wat
     && count($water['expense_parts'])===2 && !isset($pikSewer['expense_parts'])
     && $water['print_label']==='Водоотведение · Мосводоканал' && $pikSewer['print_label']==='Водоотведение · ПИК Комфорт',
     'Sewerage with differing rates is combined within Mosvodokanal, with the PIK sewerage kept separate.');
-expectGrouped($quote['total']==='7171.53' && $quote['rounding']['difference']==='0.01',
+expectGrouped($quote['total']==='11445.61' && $quote['rounding']['difference']==='0.01',
     'Consolidation preserves the sum of the previous invoice lines and the existing reconciliation.');
 
 $invoice=Support::uuid();
@@ -123,7 +128,7 @@ $readback=$transport->updSource($job);
 expectGrouped(count($readback['Товары'])===4 && $readback['Товары'][0]['Сумма']==='6278.65'
     && $readback['Товары'][0]['СуммаНДС']==='313.93' && $readback['Товары'][1]['Сумма']==='74.24'
     && $readback['Товары'][1]['СуммаНДС']==='3.72' && $readback['Товары'][3]['Цена']==='9.81'
-    && $readback['Товары'][3]['Сумма']==='464.83' && $readback['Товары'][3]['СуммаНДС']==='23.24',
+    && $readback['Товары'][3]['Количество']==='462.322' && $readback['Товары'][3]['Сумма']==='4535.38' && $readback['Товары'][3]['СуммаНДС']==='226.77',
     'The grouped quantities and exact sums, including summed VAT, reach the posted payment invoice.');
 expectGrouped($transport->issue($job)===$job['invoice'] && $creates===1 && $posts===1,
     'A retry reads the same invoice without duplicate writes.');
@@ -154,7 +159,7 @@ $sample['Услуги']=array_map(static fn(string $id): array=>['Номенкл
 $sale=Support::decode(OnecMapping::json(YakovlevClosingSale::body($intent,$updBasis,$readback,[$maintenance=>$sample,$sewer=>$sample,$electricity=>$sample])));
 expectGrouped(count($sale['Услуги'])===4 && $sale['Услуги'][0]['Количество']==='98.892'
     && $sale['Услуги'][1]['Сумма']==='74.24' && $sale['Услуги'][1]['СуммаНДС']==='3.72'
-    && $sale['Услуги'][3]['Цена']==='9.81' && $sale['Услуги'][3]['СуммаНДС']==='23.24'
+    && $sale['Услуги'][3]['Цена']==='9.81' && $sale['Услуги'][3]['СуммаНДС']==='226.77'
     && $sale[YakovlevClosingSale::ADVANCE_METHOD]===YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES,
     'The closing document uses the same grouped lines as the payment invoice.');
 
@@ -178,9 +183,10 @@ expectGrouped($xp->evaluate('count(//СведТов)')===4.0
     && $xp->evaluate('string(//СведТов[2]/@КолТов)')==='1.2'
     && $xp->evaluate('string(//СведТов[2]/@СтТовБезНДС)')==='74.24'
     && $xp->evaluate('string(//СведТов[2]/СумНал/СумНал)')==='3.72'
+    && $xp->evaluate('string(//СведТов[4]/@КолТов)')==='462.322'
     && $xp->evaluate('string(//СведТов[4]/@ЦенаТов)')==='9.81'
-    && $xp->evaluate('string(//СведТов[4]/СумНал/СумНал)')==='23.24'
-    && $xp->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')==='7171.53',
+    && $xp->evaluate('string(//СведТов[4]/СумНал/СумНал)')==='226.77'
+    && $xp->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')==='11445.61',
     'UPD XML has the same grouped quantity, sum and VAT as the posted invoice.');
 
 $remote['Posted']=false;
