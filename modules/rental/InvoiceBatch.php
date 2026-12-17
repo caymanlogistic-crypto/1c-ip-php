@@ -78,7 +78,7 @@ final class InvoiceBatch
         return $index;
     }
 
-    public static function row(PDO $db, array $contract, string $period, array $archived): array
+    public static function row(PDO $db, array $contract, string $period, array $archived, ?array $history = null): array
     {
         $id = (int)$contract['id'];
         $cycle = InvoiceCycle::read($db,$id,$period);
@@ -88,7 +88,8 @@ final class InvoiceBatch
         $row = ['contract'=>$contract,'cycle'=>$cycle,'mode'=>$mode,'months'=>$months,'documents'=>[],
             'existing'=>[],'question'=>null,'preparation'=>null,'estimate'=>null];
 
-        [$existing,$review,$unresolved] = self::history($db,$contract,$months);
+        $history ??= self::archiveHistory($db,[$contract])[$id] ?? [];
+        [$existing,$review,$unresolved] = self::history($db,$contract,$months,$history);
         $monthKeys = array_fill_keys($months,true);
         $archivedForPeriod = [];
         foreach ($archived as $invoice) {
@@ -106,8 +107,14 @@ final class InvoiceBatch
         $existing = array_values($existing);
         array_push($existing,...$archivedForPeriod);
         $row['existing'] = $existing;
-        if ($review) return array_replace($row,['question'=>$review.' '.self::REVIEW,'unconfirmed_history'=>$unresolved]);
         if ($existing) return array_replace($row,['question'=>'Выбранный период уже покрыт полностью или частично. Откройте выставленный счёт.']);
+        if ($review) return array_replace($row,['question'=>$review.' '.self::REVIEW,'unconfirmed_history'=>$unresolved]);
+        try {
+            FixedRentInvoiceHistory::assertArchiveAvailable($history,$months);
+        } catch (RuntimeException $error) {
+            if ($error->getCode()!==409) throw $error;
+            return array_replace($row,['question'=>$error->getMessage()]);
+        }
         $last = (new DateTimeImmutable($months[count($months)-1].'-01'))->format('Y-m-t');
         if (($contract['start_date'] && $contract['start_date'] > $last)
             || ($contract['end_date'] && $contract['end_date'] < $months[0].'-01'))
@@ -128,7 +135,7 @@ final class InvoiceBatch
             foreach ($document['periods'] as $month) {
                 try {
                     InitialInvoice::assertBeyondInitial($db,$contract,$month,$facts);
-                    $quote = RegularInvoice::preview($db,$contract,$month,$issued,0,true,$document['due']);
+                    $quote = RegularInvoice::preview($db,$contract,$month,$issued,0,true,$document['due'],$history);
                 } catch (RuntimeException $error) {
                     if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
                     $pending[] = $error->getMessage();
@@ -164,7 +171,7 @@ final class InvoiceBatch
         return $row;
     }
 
-    private static function history(PDO $db, array $contract, array $months): array
+    private static function history(PDO $db, array $contract, array $months, array $archive): array
     {
         $id = (int)$contract['id'];
         $first = $months[0].'-01';
@@ -176,7 +183,7 @@ final class InvoiceBatch
         $review = null;
         $unresolved = [];
         try {
-            MonthlyBilling::assertCoverageReady($db,$id);
+            MonthlyBilling::assertCoverageReady($db,$id,$archive);
         } catch (RuntimeException $error) {
             if ($error->getMessage() !== 'IMPORTED_COVERAGE_REVIEW_REQUIRED') throw $error;
             $review = 'По импортированному договору покрытие не подтверждено.';
@@ -261,16 +268,18 @@ final class InvoiceBatch
             RegularInvoice::contract($id);
             $contracts[$id] = Service::get($db,'contracts',$id);
         }
-        $archived = self::archivedInvoices($db,$contracts,$period);
+        $history = self::archiveHistory($db,$contracts);
+        $archived = self::archivedInvoices($db,$contracts,$period,$history);
         $plan = [];
         foreach ($contracts as $id=>$contract) {
-            $row = self::row($db,$contract,$period,$archived[$id] ?? []);
+            $row = self::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
             $token = $choices[$id];
             if (!isset($row['token']) || !hash_equals($row['token'],$token))
                 throw new RuntimeException('Договор № '.$contract['number'].': '.($row['question'] ?? 'изменились условия расчёта.')
                     .' Обновите предпросмотр. Пакет не сохранён.',409);
             $plan[] = $row;
         }
+        FixedRentInvoiceHistory::assertCurrentBatch($db,$plan);
         $ids = [];
         $total = '0.00';
         foreach ($plan as $row) {

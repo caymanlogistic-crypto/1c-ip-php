@@ -50,7 +50,7 @@ final class InvoiceBatchRegister
             $imports=$archive[$id]??[];
             $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
             if (!array_key_exists($number,$plans) && !$posted) continue;
-            $row=InvoiceBatch::row($db,$contract,$period,$imports);
+            $row=InvoiceBatch::row($db,$contract,$period,$imports,$contractHistory);
             $plan=$plans[$number]??null;
             $status=$posted?'issued':(isset($row['token'])?'ready':'review');
             $counts['all']++;

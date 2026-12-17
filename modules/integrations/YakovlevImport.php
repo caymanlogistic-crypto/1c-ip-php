@@ -153,7 +153,14 @@ final class YakovlevImport
         return $rows;
     }
 
-    private static function collect(\NativeOnec\Reader $reader, string $kind, string $from, string $to): array
+    public static function contractInvoices(array $contracts): array
+    {
+        if (!$contracts || count($contracts)>20) throw new \InvalidArgumentException('INVALID_YAKOVLEV_CONTRACT_BATCH');
+        $filters=array_map(static fn(string $contract): string=>"ДоговорКонтрагента_Key eq guid'".OnecMapping::guid($contract)."'",$contracts);
+        return self::collect(self::reader(),'invoices',self::FIRST_DAY,'2099-12-31',implode(' or ',$filters));
+    }
+
+    private static function collect(\NativeOnec\Reader $reader, string $kind, string $from, string $to, ?string $contractsFilter = null): array
     {
         $pageSize = $kind === 'parties' ? 50 : self::PAGE;
         $until = '';
@@ -163,6 +170,7 @@ final class YakovlevImport
             $until = (new \DateTimeImmutable($to))->modify('+1 day')->format('Y-m-d');
             $filter = "Организация_Key eq guid'".self::ORGANIZATION
                 ."' and Date ge datetime'".$from."T00:00:00' and Date lt datetime'".$until."T00:00:00'";
+            if ($contractsFilter!==null) $filter .= ' and ('.$contractsFilter.')';
         }
         $records = [];
         $expectedTotal = null;

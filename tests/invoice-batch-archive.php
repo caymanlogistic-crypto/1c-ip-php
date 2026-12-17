@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{DocumentSchedulePage,InvoiceBatch,InvoiceBatchCard};
+use Modules\Rental\{DocumentSchedulePage,FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,MonthlyBilling};
 
 function expectBatch(bool $condition, string $message): void
 {
@@ -145,6 +145,84 @@ try {
     } catch (RuntimeException $error) {
         expectBatch($error->getCode()===403,'Manager must not be able to open the finance preview.');
     }
+    $_SESSION=['user_id'=>$adminId,'auth_version'=>(int)Auth::activeUser($adminId)['auth_version']];
+    $rentRef=Support::uuid();
+    $mapping->execute([$rentRef,901042,str_repeat('c',64)]);
+    $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
+        VALUES(901042,'УЧ-142',901001,'2025-01-01','2027-12-31','active','office','{\"imported\":true}')");
+    $db->exec("INSERT INTO rental_objects(id,name,type,source_json) VALUES(901414,'Учебный офис 414','Офис','{}')");
+    $db->exec('INSERT INTO contract_objects(contract_id,object_id) VALUES(901042,901414)');
+    $db->exec("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,effective_date,source_json)
+        VALUES(901042,901414,'2025-01-01','2027-12-31',300000.00,'2025-01-01','{}')");
+    $record = static function(string $number,string $date,string $serviceMonth,bool $posted=true)
+        use($rentRef,$partyRef): array {
+        return ['kind'=>'invoices','fields'=>['record'=>[
+            'Ref_Key'=>Support::uuid(),'Организация_Key'=>YakovlevImport::ORGANIZATION,
+            'Контрагент_Key'=>$partyRef,'ДоговорКонтрагента_Key'=>$rentRef,
+            'НомерДоговора'=>'УЧ-142','Number'=>$number,'Date'=>$date.'T12:00:00',
+            'Posted'=>$posted,'DeletionMark'=>false,'СуммаДокумента'=>'300000.00','СуммаВключаетНДС'=>true,
+            'Услуги'=>[['Содержание'=>'Аренда офиса № 414 по договору № УЧ-142 за '.$serviceMonth,'Сумма'=>'300000.00']],
+        ]]];
+    };
+    $saveOriginal = static function(array $row) use($db): void {
+        $document=YakovlevImport::normalize($row);
+        $raw=Support::json($row);
+        $path=Config::store()->put('invoice-fixture',$raw);
+        $db->prepare("INSERT INTO external_documents
+            (id,provider,source_id,account_id,document_date,number,title,amount,status,raw_sha256,raw_path,batch_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")->execute([Support::uuid(),YakovlevImport::PROVIDER,$document['source_id'],'invoices',
+                $document['document_date'],$document['number'],'Учебный счёт',$document['amount'],$document['status'],
+                hash('sha256',$raw),$path,Support::uuid()]);
+    };
+    $historical = [
+        ['УЧ-ОКТЯБРЬ','2026-09-24','октябрь 2026 г.','2026-10','2026-10-31'],
+        ['УЧ-НОЯБРЬ','2026-10-24','ноябрь 2026 г.','2026-11','2026-11-30'],
+        ['УЧ-БАЗА-ДЕКАБРЬ','2026-11-24','декабрь 2026 г.','2026-12','2026-12-31'],
+    ];
+    $live = [];
+    foreach ($historical as $index=>[$number,$date,$serviceMonth,$month,$end]) {
+        $row = $record($number,$date,$serviceMonth);
+        $live[]=$row;
+        $saveOriginal($row);
+        $invoiceId=901043+$index;
+        $source=$index===2 ? Support::json(['Ref_Key'=>$row['fields']['record']['Ref_Key']]) : '{}';
+        $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,issued,status,source_json)
+            VALUES(?,?,901042,'Аренда',?,300000,?,'active',?)")->execute([$invoiceId,$number,$month,$date,$source]);
+        $db->prepare('INSERT INTO invoice_coverage(invoice_id,object_id,start_date,end_date) VALUES(?,901414,?,?)')
+            ->execute([$invoiceId,$month.'-01',$end]);
+    }
+    $lease=$db->query('SELECT * FROM contracts WHERE id=901042')->fetch();
+    $history=InvoiceBatch::archiveHistory($db,[$lease])[901042];
+    expectBatch(count($history)===3 && FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history),
+        'The three exact October–December originals prove the stored intervals for an imported lease.');
+    MonthlyBilling::assertCoverageReady($db,901042,$history);
+    $plan=InvoiceBatch::row($db,$lease,'2027-01',[],$history);
+    expectBatch(!$plan['existing'] && !isset($plan['unconfirmed_history']) && !isset($plan['token']),
+        'A January with no original clears history while the other billing checks continue to apply.');
+    FixedRentInvoiceHistory::assertAvailableInRecords($live,$rentRef,$partyRef,['2027-01']);
+    $january=$record('УЧ-ЯНВАРЬ','2026-12-16','январь 2027 г.',false);
+    try {
+        FixedRentInvoiceHistory::assertAvailableInRecords([...$live,$january],$rentRef,$partyRef,['2027-01']);
+        throw new LogicException('Expected to find the unposted 1C invoice before the archive refresh.');
+    } catch (RuntimeException $error) {
+        expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'УЧ-ЯНВАРЬ'),
+            'A not-yet-imported, unposted 1C January invoice prevents another invoice.');
+    }
+    $removed=$january;
+    $removed['fields']['record']['DeletionMark']=true;
+    FixedRentInvoiceHistory::assertAvailableInRecords([...$live,$removed],$rentRef,$partyRef,['2027-01']);
+    $january['fields']['record']['Posted']=true;
+    $saveOriginal($january);
+    try {
+        InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901042=>str_repeat('a',64)]]);
+        throw new LogicException('Expected a block after the next archive snapshot.');
+    } catch (RuntimeException $error) {
+        expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'уже покрыт'),
+            'Refreshing the archive after preview blocks a duplicate on save.');
+    }
+    $db->exec("UPDATE invoice_coverage SET end_date='2026-10-30' WHERE invoice_id=901043");
+    expectBatch(!FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history),
+        'A conflicting stored period does not clear the imported history check.');
     if (($argv[1] ?? '') === '--browser-fixture') {
         $db->commit();
         file_put_contents(APP_ROOT.'/.local/rent-batch-test-login.json',Support::json($accounts));

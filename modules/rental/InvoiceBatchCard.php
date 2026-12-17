@@ -82,9 +82,11 @@ final class InvoiceBatchCard
             .'<th scope="col">Счёт</th><th scope="col">Причина исключения</th></tr></thead><tbody>';
         $eligible = false;
         $contracts = InvoiceBatch::contracts($db);
-        $archived = InvoiceBatch::archivedInvoices($db,$contracts,$period);
+        $history = InvoiceBatch::archiveHistory($db,$contracts);
+        $archived = InvoiceBatch::archivedInvoices($db,$contracts,$period,$history);
         foreach ($contracts as $contract) {
-            $row = InvoiceBatch::row($db,$contract,$period,$archived[(int)$contract['id']] ?? []);
+            $id = (int)$contract['id'];
+            $row = InvoiceBatch::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
             $eligible = $eligible || isset($row['token']);
             $body .= self::rows($row,$period);
         }

@@ -6,7 +6,7 @@ use RuntimeException;
 /** C workflow-v2.js 51–71: whole object segments, explicit coverage before month fallback. */
 final class MonthlyBilling {
     /** Imported DTOs may omit their archive; origin is always read from the current SQL row. */
-    public static function assertCoverageReady(PDO $p,int $contractId): void
+    public static function assertCoverageReady(PDO $p,int $contractId,?array $fixedRentArchive=null): void
     {
         $query=$p->prepare('SELECT source_json FROM contracts WHERE id=?');
         $query->execute([$contractId]);
@@ -14,7 +14,10 @@ final class MonthlyBilling {
         if ($json===false) throw new RuntimeException('Договор не найден.',404);
         $source=json_decode($json,true) ?: [];
         if (empty($source['imported'])) return;
-        if (!\App\InvoiceScope::enabled()) throw new RuntimeException('IMPORTED_COVERAGE_REVIEW_REQUIRED');
+        if (!\App\InvoiceScope::enabled()) {
+            if ($fixedRentArchive!==null && FixedRentInvoiceHistory::matchesStoredCoverage($p,$contractId,$fixedRentArchive)) return;
+            throw new RuntimeException('IMPORTED_COVERAGE_REVIEW_REQUIRED');
+        }
         $query=$p->prepare("SELECT id FROM invoices WHERE contract_id=? AND status<>'revoked' ORDER BY id");
         $query->execute([$contractId]);
         $ids=$query->fetchAll(PDO::FETCH_COLUMN);
@@ -88,9 +91,9 @@ final class MonthlyBilling {
         }
         return $result;
     }
-    public static function plan(PDO $p, array $c, string $period):array {
+    public static function plan(PDO $p, array $c, string $period, ?array $fixedRentArchive=null):array {
         HandoverQuestion::assertBillingReady($p, (int)$c['id'], $period);
-        self::assertCoverageReady($p,(int)$c['id']);
+        self::assertCoverageReady($p,(int)$c['id'],$fixedRentArchive);
         if (\App\BillingPartAdmission::selected()!==null && \App\BillingParts::terms($p,'contract',(int)$c['id'])) {
             return self::billablePlan($p,$c,$period);
         }
