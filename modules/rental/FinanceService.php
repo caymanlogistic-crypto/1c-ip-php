@@ -140,6 +140,7 @@ final class FinanceService {
                     throw new RuntimeException('Укажите документ и подтвердите основание суммы и срока оплаты.',422);
                 if (($in['intent'] ?? '') === 'send')
                     throw new RuntimeException('Ручное внесение счёта доступно только для сохранения.',422);
+                FixedRentInvoiceHistory::assertCurrent($p,$c,[$period]);
             }
             $due = Service::date($in['due'] ?? ($i ? InvoiceDueDate::automatic($issued,$period,$initial) : ''));
             if ($i) {

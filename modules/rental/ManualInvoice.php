@@ -33,8 +33,10 @@ final class ManualInvoice
         $to = min($last,$contract['end_date']);
         if ($from > $to) throw new RuntimeException('В выбранном месяце нет действующего периода аренды.',409);
 
+        $archive=InvoiceBatch::archiveHistory($db,[$contract])[$id] ?? [];
+        FixedRentInvoiceHistory::assertArchiveAvailable($archive,[$period]);
         try {
-            MonthlyBilling::assertCoverageReady($db,$id);
+            MonthlyBilling::assertCoverageReady($db,$id,$archive);
         } catch (RuntimeException $error) {
             if ($error->getMessage() !== 'IMPORTED_COVERAGE_REVIEW_REQUIRED') throw $error;
             throw new RuntimeException('Сверьте покрытие ранее выставленных счетов по договору.',409);

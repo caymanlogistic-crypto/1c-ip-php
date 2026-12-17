@@ -96,7 +96,7 @@ final class RegularInvoice
         return ['question'=>'Уточните договорный срок оплаты аренды.'];
     }
 
-    public static function preview(PDO $db,array $contract,string $period,string $issued,int $paymentId,bool $batch = false,?string $quarterDue = null): array
+    public static function preview(PDO $db,array $contract,string $period,string $issued,int $paymentId,bool $batch = false,?string $quarterDue = null,?array $archive = null): array
     {
         $id = (int)$contract['id'];
         $period = self::period($period);
@@ -109,6 +109,14 @@ final class RegularInvoice
         $quote['existing'] = $q->fetchAll();
         if ($receipt = self::result($db,$id,$period)) $quote['previously_issued'] = $receipt['invoice_id'];
         if ($quote['existing'] || isset($quote['previously_issued'])) return $quote;
+        $archive ??= InvoiceBatch::archiveHistory($db,[$contract])[$id] ?? [];
+        try {
+            FixedRentInvoiceHistory::assertArchiveAvailable($archive,[$period]);
+        } catch (RuntimeException $error) {
+            if ($error->getCode()!==409) throw $error;
+            $quote['questions'][]=$error->getMessage();
+            return $quote;
+        }
         if (!$batch) {
             try {
                 InvoiceCycle::assertIndividual($db,$id,$period);
@@ -173,7 +181,7 @@ final class RegularInvoice
         if (!$quote['due']) $quote['questions'][] = $deadline['question'] ?? 'Подтвердите срок платежа.';
         $quote['number'] = 'Д-'.BusinessIds::next($db,'invoices',900000);
         try {
-            $billing = MonthlyBilling::plan($db,$contract,$period);
+            $billing = MonthlyBilling::plan($db,$contract,$period,$archive);
         } catch (RuntimeException $error) {
             if ($error instanceof \PDOException) throw $error;
             $quote['questions'][] = match ($error->getMessage()) {
@@ -266,6 +274,7 @@ final class RegularInvoice
                 throw new RuntimeException('Подтвердите основание для даты счёта до полученной оплаты.',422);
             $payment['reason'] = $reason;
         }
+        FixedRentInvoiceHistory::assertCurrent($db,$contract,[$period]);
         $invoice = self::issue($db,$actor,$contract,$quote,[$period],$input['command_key'],$payment);
         return ['invoice_id'=>$invoice,'message'=>'Счёт сохранён. Отправка не подтверждена.'];
     }
