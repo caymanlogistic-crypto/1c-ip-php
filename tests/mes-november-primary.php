@@ -49,19 +49,39 @@ try {
 }
 
 $templates=['electricity'=>['item'=>'fixture']];
-$electricity=['provider'=>'mosenergo','amount'=>'464.83','correction'=>'0.00','quantity'=>'2295.621',
-    'rate'=>'8.042970','source_amount'=>'22525.60','source_amount_without_supplier_vat'=>'18463.61',
-    'gross'=>'488.07','service'=>'electricity'];
-$november=['206'=>[$electricity]];
+$rule=['provider'=>'mosenergo','key'=>'77660001012119','kind'=>'electricity','numerator'=>'62.9','denominator'=>'1311'];
+$sourceId=VariableExpensePartTwo::sourceId($rule);
+$sourceRow=['service'=>'electricity','quantity'=>'6108.938','rate'=>'8.042970',
+    'amount_without_supplier_vat'=>'49134.01','amount'=>'59943.49','correction'=>'0.00'];
+$allocate=static fn(array $rule,array $row,int $before=0,int $days=30): array=>array_values(
+    VariableExpensePartTwo::allocate([$rule],[$sourceId=>['rows'=>[$row],'pdf'=>null,'account'=>$rule['key']]],$before,$days,30)['lines']);
+[$electricity]=$allocate($rule,$sourceRow);
+$november=['414'=>[$electricity]];
 $invoice=VariableExpensePartTwo::pricing($november,$templates,[],'0.00','2026-11');
-expectMesNovember($invoice['lines'][0]['tariff']==='9.81' && $invoice['lines'][0]['quantity']==='47.383'
-    && $invoice['total']==='488.07' && $invoice['rounding']['allowed']
+expectMesNovember($electricity['quantity']==='6108.938' && $electricity['allocated_quantity']==='293.099'
+    && $electricity['amount']==='2875.30' && $electricity['vat']==='143.77'
+    && $invoice['lines'][0]['tariff']==='9.81' && $invoice['lines'][0]['quantity']==='293.099'
+    && $invoice['total']==='3019.07' && $invoice['rounding']['allowed']
     && VariableExpensePartTwo::invoiceTariffProblem($november,'2026-11')===null,
-    'The invoice rate uses the supplier amount including its VAT and the original volume. Own VAT is added once.');
-$alternate=['206'=>[array_replace($electricity,['source_amount'=>'22956.21'])]];
+    'The November contract uses the physical volume times its area share and calculates separate 5% VAT.');
+$alternate=['414'=>$allocate($rule,array_replace($sourceRow,['amount'=>'61089.38']))];
 expectMesNovember(VariableExpensePartTwo::pricing($alternate,$templates,[],'0.00','2026-11')['lines'][0]['tariff']==='10.00',
     'The source amount and volume determine the invoice rate without a fixed override.');
-$withDifference=['206'=>[array_replace($electricity,['gross'=>'488.08'])]];
+$splitRule=array_replace($rule,['numerator'=>'73.7']);
+[$firstTen]=$allocate($splitRule,$sourceRow,0,10);
+[$lastTwenty]=$allocate($splitRule,$sourceRow,10,20);
+[$fullMonth]=$allocate($splitRule,$sourceRow);
+expectMesNovember($firstTen['allocated_quantity']==='114.475' && $lastTwenty['allocated_quantity']==='228.949'
+    && bcadd($firstTen['allocated_quantity'],$lastTwenty['allocated_quantity'],3)===$fullMonth['allocated_quantity'],
+    'Successive contracts split the physical volume by days without losing a rounding remainder.');
+$excluded=array_replace($rule,['mode'=>'excluded']);
+expectMesNovember($allocate($excluded,$sourceRow)===[],'An excluded office still has no MES volume.');
+[$corrected]=$allocate($rule,array_replace($sourceRow,['correction'=>'10.22']));
+$correctedQuote=VariableExpensePartTwo::pricing(['414'=>[$corrected]],$templates,[],'0.00','2026-11');
+expectMesNovember($corrected['allocated_quantity']==='293.099' && $corrected['correction']==='0.49'
+    && $correctedQuote['lines'][0]['quantity']==='293.149' && $correctedQuote['total']==='3019.58',
+    'A positive source adjustment retains its existing billing treatment in addition to the measured volume.');
+$withDifference=['414'=>[array_replace($electricity,['gross'=>'3019.08'])]];
 expectMesNovember(!VariableExpensePartTwo::pricing($withDifference,$templates,[],'0.00','2026-11')['rounding']['allowed']
     && VariableExpensePartTwo::pricing($withDifference,$templates,[],'2.00','2026-11')['rounding']['allowed'],
     'The same difference keeps the exact-match contract blocked and passes the general tolerance.');
