@@ -127,13 +127,39 @@ final class OnecMapping {
         $total = '0.00';
         foreach ($lines as $line) {
             if (!is_array($line)) throw new \InvalidArgumentException('ONEC_LINE_INVALID');
-            $qty = self::expenseQuantity($line['quantity'] ?? null);
-            $price = self::decimal($line['tariff'] ?? null, 2);
-            [, , $gross] = self::invoiceLineAmounts($qty, $price, $rate, false);
+            $parts = $line['expense_parts'] ?? null;
+            if ($parts === null) {
+                $qty = self::expenseQuantity($line['quantity'] ?? null);
+                $price = self::decimal($line['tariff'] ?? null, 2);
+                [, , $gross] = self::invoiceLineAmounts($qty, $price, $rate, false);
+            } else {
+                $gross = self::consolidatedExpenseLine($parts)['gross'];
+            }
             $total = bcadd($total, $gross, 2);
             if (bccomp($total, '999999999999.99', 2) > 0) throw new \InvalidArgumentException('ONEC_AMOUNT_POLICY');
         }
         return $total;
+    }
+
+    /** Sum the issued quantities, net and VAT without rounding the same charge a second time. */
+    public static function consolidatedExpenseLine(array $parts): array {
+        if (!array_is_list($parts) || count($parts)<2) throw new \InvalidArgumentException('ONEC_EXPENSE_PARTS');
+        $rate = self::profile()['vat_rates']['НДС5']['rate'];
+        $quantity = '0.000';
+        $net = $vat = '0.00';
+        $prices = [];
+        foreach ($parts as $part) {
+            self::fields($part,['quantity','tariff']);
+            $qty = self::decimal($part['quantity'] ?? null, self::QUANTITY_SCALE, true);
+            $price = bcadd(self::decimal($part['tariff'] ?? null, 2), '0', 2);
+            [$partNet,$partVat] = self::invoiceLineAmounts($qty,$price,$rate,false);
+            $quantity = bcadd($quantity,$qty,self::QUANTITY_SCALE);
+            $net = bcadd($net,$partNet,2);
+            $vat = bcadd($vat,$partVat,2);
+            $prices[$price] = $price;
+        }
+        $tariff = count($prices)===1 ? reset($prices) : self::round(bcdiv($net,$quantity,30));
+        return ['quantity'=>$quantity,'tariff'=>$tariff,'net'=>$net,'vat'=>$vat,'gross'=>bcadd($net,$vat,2)];
     }
 
     public static function expenseGrossFromNet(string $amount): string {
@@ -155,7 +181,8 @@ final class OnecMapping {
     public static function build(string $kind,
         array $data,
         string $key,
-        array $profile): array {
+        array $profile,
+        bool $allowExpenseConsolidation = false): array {
         self::guid($key);
         self::checkProfile($profile);
         if ($kind === 'counterparty'){
@@ -247,7 +274,8 @@ final class OnecMapping {
                     'price',
                     'vat_code',
                     'amount',
-                    'vat_amount']);
+                    'vat_amount',
+                    ...($allowExpenseConsolidation ? ['expense_parts'] : [])]);
             $qty = self::decimal($line['quantity']??null,
                 self::QUANTITY_SCALE,
                 true);
@@ -255,7 +283,16 @@ final class OnecMapping {
                 2);
             $tax = $profile['vat_rates'][$line['vat_code']??'']??null;
             if (!is_array($tax))throw new \InvalidArgumentException('ONEC_VAT_MAPPING');
-            [$base, $vat, $gross] = self::invoiceLineAmounts($qty, $price, $tax['rate'], $data['prices_include_vat']);
+            if (isset($line['expense_parts'])) {
+                $combined = self::consolidatedExpenseLine($line['expense_parts']);
+                if ($line['vat_code'] !== 'НДС5' || $data['prices_include_vat']
+                    || bccomp($qty,$combined['quantity'],self::QUANTITY_SCALE)!==0 || bccomp($price,$combined['tariff'],2)!==0) {
+                    throw new \InvalidArgumentException('ONEC_LINE_TOTAL_MISMATCH');
+                }
+                [$base,$vat,$gross] = [$combined['net'],$combined['vat'],$combined['gross']];
+            } else {
+                [$base, $vat, $gross] = self::invoiceLineAmounts($qty, $price, $tax['rate'], $data['prices_include_vat']);
+            }
             foreach (['amount' => $gross,
                     'vat_amount' => $vat] as $field => $derived)if (isset($line[$field]) && bccomp(self::decimal($line[$field],
                 30),
