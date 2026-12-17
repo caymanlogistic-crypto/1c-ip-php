@@ -321,8 +321,8 @@ try {
             $officeId=$byContract['133'];
             $current404=$revisionFive['groups'][$officeId];
             expectPartTwo($revisionFive['ruleState']['version']===5 && $current404['ready'] && $current404['rule_review']
-                && !empty($current404['invoice_format_problem']),
-                'Five old-style area exceptions affect the 404 calculation and retain its separate tariff hold.');
+                && $current404['invoice_format_problem']===null,
+                'Five old-style area exceptions affect the 404 calculation. Its supplier VAT tariff fits the invoice format.');
             foreach ($revisionFive['groups'] as $id=>$group) {
                 if ($id===$officeId) continue;
                 expectPartTwo(empty($group['rule_review']) && ($group['calculated_gross'] ?? null)===($initial['groups'][$id]['calculated_gross'] ?? null),
@@ -333,9 +333,9 @@ try {
                 'basis'=>$current404['basis'],'version'=>'0','command_key'=>Support::uuid()]);
             $accepted404=VariableExpenses::registry($db,$month,$scope)['groups'][$officeId];
             expectPartTwo(!$accepted404['rule_review'] && $accepted404['saved']['review_basis']===$current404['basis']
-                && !empty($accepted404['invoice_format_problem'])
+                && $accepted404['invoice_format_problem']===null
                 && array_keys(VariableExpenseIssue::selection(array_intersect_key($revisionFive['groups'],$controls),[],'mass'))===array_keys($controls),
-                'The existing review fingerprint and tariff guard coexist with the two eligible office 201 contracts.');
+                'The existing review fingerprint coexists with the two eligible office 201 contracts.');
             $reviewNamespace=$scope->namespace('rental_variable_expenses_part_one');
             $legacyReview=$accepted404['saved'];
             unset($legacyReview['effective_review_basis']);
@@ -343,14 +343,14 @@ try {
             expectPartTwo(!VariableExpenses::registry($db,$month,$scope)['groups'][$officeId]['rule_review'],
                 'An approval from before the new fingerprint still matches the unchanged original basis.');
             $fact->execute([$reviewNamespace,$month.':'.$officeId,Importer::json($accepted404['saved'])]);
-            $_GET=[];
-            $registryView=VariableExpensesPage::page($month,$scope);
-            $_GET=['contract'=>(string)$officeId];
-            $detailsView=VariableExpensesPage::page($month,$scope);
-            expectPartTwo(str_contains($registryView,VariableExpensePartTwo::TARIFF_HOLD)
-                && !str_contains($registryView,'8,04296') && str_contains($detailsView,'8,04296'),
-                'The registry shows the short tariff hold while the existing details identify the exact rate.');
-            $_GET=[];
+            $mes=array_values(array_filter($accepted404['rooms'][404]['line_allocations'],
+                static fn(array $line): bool=>$line['provider']==='mosenergo'))[0];
+            $mesQuote=VariableExpensePartTwo::pricing([404=>[$mes]],['electricity'=>['item'=>'fixture']],[],'0.00',$month);
+            expectPartTwo($mes['source_amount']==='59943.49' && $mes['source_amount_without_supplier_vat']==='49134.01'
+                && $mes['rate']==='8.042960' && $mes['quantity']==='6108.946' && $mes['amount']==='3548.14'
+                && $mes['vat']==='177.41' && $mesQuote['lines'][0]['tariff']==='9.81'
+                && $mesQuote['total']==='3725.55' && $mesQuote['rounding']['allowed'],
+                'The source with 22% supplier VAT follows the office share, and invoicing uses 9.81 with separate 5% VAT.');
             $_SESSION=['user_id'=>$admin,'auth_version'=>1];
             $wasteRule=array_key_first(array_filter($rules404,static fn(array $rule): bool=>$rule['kind']==='waste'));
             $saveArea($wasteRule,'413','70');
@@ -635,8 +635,9 @@ try {
     $_SESSION=['user_id'=>$admin,'auth_version'=>1];
     Service::command(VariableExpensePrimary::SAVE,$primary);
     $fromArchive=VariableExpenses::registry($db,$month,$scope)['supplierSources']['mosenergo:77660001012119'];
-    expectPartTwo(count($fromArchive['rows'])===2 && $fromArchive['amount']==='300.00'
-        && $fromArchive['pdf']===$primary['pdf'],'Primary confirmation stores the exact archived original and preserves source rows.');
+    expectPartTwo(count($fromArchive['rows'])===2 && $fromArchive['amount']==='366.00'
+        && array_column($fromArchive['rows'],'amount_without_supplier_vat')===['200.00','100.00']
+        && $fromArchive['pdf']===$primary['pdf'],'Primary confirmation retains source rows and projects the amount with supplier VAT.');
 
     $current=\Modules\Rental\UpdEvidence::fact($db,VariableExpensePrimary::FACT,$month);
     unset($current['documents'][VariableExpenseWasteDocument::SOURCE]);

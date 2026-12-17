@@ -334,14 +334,16 @@ final class VariableExpensePartTwoExcel
                     $number!=='' && $number!==$account ? ((!empty($source['original'])?'УПД № ':'№ ').$number) : '',
                     preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D',$date) ? implode('.',array_reverse(explode('-',$date))) : $date,
                 ]));
-                $origin = self::decimal($line['source_amount'],true).' ₽ исходно';
+                $withSupplierVat = isset($line['source_amount_without_supplier_vat']);
+                $origin = self::decimal($line['source_amount'],true).($withSupplierVat?' ₽ с НДС поставщика 22%':' ₽ исходно');
                 if (bccomp($line['source_correction'],self::ZERO,2)!==0) {
                     $correction = $line['source_correction'];
                     $origin .= ' · корр. '.(bccomp($correction,self::ZERO,2)>0?'+':'').self::decimal($correction,true).' ₽';
                 }
                 $foundation = 'ЛС '.$account.($document!==''?"\n".$document:'')."\n".$origin;
                 if ($rule['provider']==='mosenergo') {
-                    $foundation .= "\n".self::decimal($line['quantity']).' кВт·ч × '.self::decimal($line['rate']).' ₽';
+                    $foundation .= "\n".self::decimal($line['quantity']).' кВт·ч × '.self::decimal($line['rate'])
+                        .($withSupplierVat?' ₽ без НДС поставщика':' ₽');
                 }
                 $rows[] = [$office,$contract,$provider."\n".$service,$foundation,$share,
                     bcadd($line['amount'],$line['correction'],2),$owner?null:$line['vat'],$owner?null:$line['gross']];
