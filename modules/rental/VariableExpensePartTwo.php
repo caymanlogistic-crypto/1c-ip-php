@@ -305,7 +305,7 @@ final class VariableExpensePartTwo
     public static function pricing(array $rowsByRoom,array $templates,array $catalog,string $limit,string $month): array
     {
         $expected='0.00';
-        $lines=[];
+        $services=$providers=[];
         foreach ($rowsByRoom as $room=>$rows) foreach ($rows as $row) {
             $net=bcadd($row['amount'],$row['correction'],2);
             if (bccomp($net,'0',2)<=0) continue;
@@ -318,9 +318,29 @@ final class VariableExpensePartTwo
             if (bccomp($quantity,'0',3)<=0) continue;
             $template=$templates[$row['service']] ?? $catalog[$row['service']] ?? null;
             if (!$template) throw new RuntimeException('Для услуги из квитанции надо сверить наименование в 1С.',409);
-            $lines[]=$template+['room'=>(string)$room,'quantity'=>$quantity,'tariff'=>$rate];
+            $key=$row['provider'].':'.$row['service'];
+            $providers[$row['service']][$row['provider']]=true;
+            $services[$key] ??= ['template'=>$template,'provider'=>$row['provider'],'service'=>$row['service']];
+            $services[$key]['rooms'][(string)$room]=true;
+            $services[$key]['parts'][]=['quantity'=>$quantity,'tariff'=>$rate];
         }
-        if (!$lines) throw new RuntimeException('Начисления слишком малы для количества с тремя знаками в 1С.',409);
+        if (!$services) throw new RuntimeException('Начисления слишком малы для количества с тремя знаками в 1С.',409);
+        $lines=[];
+        foreach ($services as $service) {
+            $template=$service['template'];
+            if (count($providers[$service['service']])>1) {
+                $template['print_label']=($template['print_label'] ?? $template['item_name']).' · '.self::PROVIDERS[$service['provider']];
+            }
+            $rooms=array_map('strval',array_keys($service['rooms']));
+            $parts=$service['parts'];
+            if (count($parts)===1) {
+                $lines[]=$template+['room'=>$rooms[0]]+$parts[0];
+                continue;
+            }
+            $combined=OnecMapping::consolidatedExpenseLine($parts);
+            $lines[]=$template+['rooms'=>$rooms,'quantity'=>$combined['quantity'],
+                'tariff'=>$combined['tariff'],'expense_parts'=>$parts];
+        }
         $total=OnecMapping::expenseInvoiceTotal($lines);
         return ['lines'=>$lines,'total'=>$total,'rounding'=>VariableExpenseInvoiceLines::assessRounding($expected,$total,$limit)];
     }

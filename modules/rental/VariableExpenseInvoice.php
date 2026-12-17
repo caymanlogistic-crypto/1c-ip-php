@@ -240,12 +240,10 @@ class VariableExpenseInvoice
         $coveredRooms=[];
         $contractReference='договору'.substr($basis,strlen('Договор'));
         foreach ($entries as $entry) {
-            $room=$entry['room'] ?? '';
-            $days=$roomDays[$room] ?? [];
             $item=$items[$entry['item']] ?? [];
             $name=$item['Description'] ?? '';
             $unit=trim((string)($entry['unit'] ?? ''));
-            if (!$days || $days!==range($days[0],end($days)) || $name===''
+            if ($name===''
                 || (($sampleRows===null || isset($entry['item_name'])) && $name!==($entry['item_name'] ?? null))
                 || ($item['Услуга'] ?? null)!==true || $unit==='') {
                 throw new RuntimeException('Услуга в 1С, единица измерения или период аренды не совпали с расчётом.',409);
@@ -259,15 +257,25 @@ class VariableExpenseInvoice
                 $name=$label[1];
             }
             $name=$entry['print_label'] ?? $name;
-            $period=$days===range(1,30) ? 'за ноябрь 2026 г.'
-                : sprintf('за период с %02d.11.2026 по %02d.11.2026',$days[0],end($days));
+            $periods=[];
+            foreach ($entry['rooms'] ?? [$entry['room'] ?? ''] as $room) {
+                $days=$roomDays[$room] ?? [];
+                if (!$days || $days!==range($days[0],end($days))) {
+                    throw new RuntimeException('Период аренды в строке счёта не совпал с расчётом.',409);
+                }
+                $period=$days===range(1,30) ? 'за ноябрь 2026 г.'
+                    : sprintf('за период с %02d.11.2026 по %02d.11.2026',$days[0],end($days));
+                $periods[$period][]=$room;
+                $coveredRooms[$room]=true;
+            }
+            $roomPeriods=[];
+            foreach ($periods as $period=>$rooms) $roomPeriods[]='('.implode(', ',$rooms).') '.$period;
             $description=$individual ? 'Возмещение расходов по жилищно-коммунальным и иным услугам за ноябрь 2026 г.'
-                : "$name по $contractReference ($room) $period";
+                : "$name по $contractReference ".implode('; ',$roomPeriods);
             $lines[]=['item'=>self::reference('item',$item),'description'=>$description,
                 'quantity'=>OnecMapping::expenseQuantity($entry['quantity'] ?? null),
-                'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5'];
+                'price'=>$entry['tariff'] ?? null,'vat_code'=>'НДС5']+array_intersect_key($entry,['expense_parts'=>true]);
             $units[]=$unit;
-            $coveredRooms[$room]=true;
         }
         if (array_diff_key($roomDays,$coveredRooms)) {
             throw new RuntimeException('В счёте отсутствуют услуги по одному из помещений договора.',409);
@@ -313,7 +321,8 @@ class VariableExpenseInvoice
     {
         $currency=$job['data']['currency']['key'];
         $body=OnecMapping::build('customer_invoice',$job['data'],$job['key'],
-            OnecMapping::profile([$currency=>['rate'=>'1','multiplicity'=>'1']]))+[
+            OnecMapping::profile([$currency=>['rate'=>'1','multiplicity'=>'1']]),
+            allowExpenseConsolidation:VariableExpenseScope::fromInput($this->settings['type'] ?? null)===VariableExpenseScope::Second)+[
                 'ЗаголовокСчета_Key'=>$job['header'],
             ];
         if (isset($job['payment_account'])) {
