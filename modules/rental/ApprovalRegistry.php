@@ -65,7 +65,15 @@ final class ApprovalRegistry
                 ]];
             }
         }
-        foreach ($entries as $entry) $stages[$entry['filter']]=($entry['kind']==='termination'?'Расторжение · ':'').$entry['view']['stage'];
+        $archivedStages=[];
+        foreach ($entries as $entry) {
+            if ($flag==='all' && self::archivedContract($entry)) {
+                $archivedStages[$entry['filter']]=true;
+                continue;
+            }
+            $stages[$entry['filter']]=($entry['kind']==='termination'?'Расторжение · ':'').$entry['view']['stage'];
+        }
+        if (isset($archivedStages[$filter]) && !isset($stages[$filter])) $filter='all';
         $searched=[];
         foreach ($entries as $entry) {
             if ($filter!=='all' && $filter!==$entry['filter']) continue;
@@ -88,14 +96,16 @@ final class ApprovalRegistry
                 $entry['objects'],$view['stage'],$view['comment'],$record['amount'],$view['responsible']?\App\People::workflowName($view['responsible']):''])) continue;
             $searched[]=$entry;
         }
-        $tabs=['all'=>['Все',count($searched)],'mine'=>['Моё действие',count(array_filter($searched,fn($entry)=>$entry['view']['actionNeeded']))],
+        $archivedContracts=count(array_filter($searched,self::archivedContract(...)));
+        $tabs=['all'=>['Все',count($searched)-$archivedContracts],'mine'=>['Моё действие',count(array_filter($searched,fn($entry)=>$entry['view']['actionNeeded']))],
             'termination'=>['Расторжения',count(array_filter($searched,fn($entry)=>$entry['kind']==='termination'))],
             'returned'=>['Возвращённые',count(array_filter($searched,self::isReturned(...)))],
             'cancelled'=>['Аннулированные',count(array_filter($searched,fn($entry)=>$entry['view']['cancelled']))]];
         $rows=[];
         foreach ($searched as $entry) {
             $record=$entry['record'];$view=$entry['view'];$kind=$entry['kind'];
-            if ($flag==='mine' && !$view['actionNeeded'] || $flag==='returned' && !self::isReturned($entry)
+            if ($flag==='all' && self::archivedContract($entry)
+                || $flag==='mine' && !$view['actionNeeded'] || $flag==='returned' && !self::isReturned($entry)
                 || $flag==='cancelled' && !$view['cancelled'] || $flag==='termination' && $kind!=='termination') continue;
             if ($kind==='party') {
                 $rows[]=['_attrs'=>'class="'.RegistryState::rowClass($view['severity']).'" data-rental-url="/rental/party?id='.(int)$record['id'].'" tabindex="0"',
@@ -150,6 +160,11 @@ final class ApprovalRegistry
     {
         return $entry['filter']==='termination:returned' || ($entry['record']['status']==='returned' && !ManagerPacketReview::pending($entry['record']))
             || !empty($entry['view']['dateCorrectionPending']);
+    }
+
+    private static function archivedContract(array $entry): bool
+    {
+        return $entry['kind']==='contract' && $entry['view']['cancelled'];
     }
 
     private static function entry(string $kind,array $record,array $contract,string $role,array $tasks,?array $correction=null): array

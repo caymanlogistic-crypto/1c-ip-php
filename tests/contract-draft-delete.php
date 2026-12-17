@@ -48,6 +48,15 @@ try{
  $oldId=(int)$replacement['id'];$old=record($oldId);
  $p->prepare("UPDATE contracts SET status='cancelled' WHERE id=?")->execute([$oldId]);
  verify(!ContractDraft::deletable($p,record($oldId)),'Cancelled contract without proof accepted');
+ $saved=record($oldId);
+ $url='/rental/contract?id='.$oldId.'"';
+ $_GET=['q'=>$number];
+ $registry=ApprovalRegistry::page();
+ verify(!str_contains($registry,$url)&&str_contains($registry,'>Все <b>0</b>')
+     && str_contains($registry,'>Аннулированные <b>1</b>'),'Annulled contract does not count in the general list');
+ $_GET=['flag'=>'cancelled','q'=>$number];
+ verify(str_contains(ApprovalRegistry::page(),$url),'Annulled contract is still listed in its own tab');
+ verify(Access::contract($oldId)===$saved,'Filtering does not change or remove an annulled contract');
  Audit::record('contract.cancel','contract',$oldId,$old,['status'=>'cancelled']);
  verify(ContractDraft::deletable($p,record($oldId)),'Legacy draft proof ignored');
  Service::command('contract.delete',['id'=>$oldId,'version'=>$old['version'],'command_key'=>keyForTest()]);
