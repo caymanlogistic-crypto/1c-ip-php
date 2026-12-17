@@ -31,31 +31,33 @@ try {
 
     $partyRef = Support::uuid();
     $contractRef = Support::uuid();
+    $previousContractRef = Support::uuid();
     $party = $db->prepare('INSERT INTO parties(id,name,source_json) VALUES(901001,?,?)');
     $party->execute(['Учебный арендатор',Support::json(['source_party_guid'=>$partyRef])]);
     $contract = $db->prepare("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
         VALUES(901002,'УЧ-52',901001,'2026-01-01','2027-12-31','active','parking','{}')");
     $contract->execute();
     $db->exec("INSERT INTO contracts(id,number,party_id,start_date,end_date,status,template_type,source_json)
-        VALUES(901004,'УЧ-54',901001,'2026-01-01','2027-12-31','active','parking','{}')");
+        VALUES(901004,'УЧ-54',901001,'2026-01-01','2027-12-31','active','parking','{\"imported\":true}')");
     $db->exec("INSERT INTO rental_objects(id,name,type,source_json) VALUES(901005,'Учебное место 2.19','Машиноместо','{}')");
     $db->exec("INSERT INTO contract_objects(contract_id,object_id) VALUES(901004,901005)");
     $db->exec("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,effective_date,source_json)
         VALUES(901004,901005,'2026-01-01','2027-12-31',45000.00,'2026-01-01','{}')");
     $mapping = $db->prepare("INSERT INTO rental_source_bindings
         (namespace,collection,source_id,entity_type,entity_id,relation_kind,evidence_json,mapping_hash)
-        VALUES('batch-fixture','Catalog_ДоговорыКонтрагентов',?,'contract',901002,'rental_contract','{}',?)");
-    $mapping->execute([$contractRef,str_repeat('a',64)]);
+        VALUES('batch-fixture','Catalog_ДоговорыКонтрагентов',?,'contract',?,'rental_contract','{}',?)");
+    $mapping->execute([$contractRef,901002,str_repeat('a',64)]);
+    $mapping->execute([$previousContractRef,901004,str_repeat('b',64)]);
 
     $archive = $db->prepare("INSERT INTO external_documents
         (id,provider,source_id,account_id,document_date,number,title,amount,status,raw_sha256,raw_path,batch_id)
         VALUES(?,?,?,'invoices','2026-12-04',?,'Учебный счёт','126000.00',?,?,?,?)");
-    $original = static function(string $number,string $status,string $party,string $month) use($archive,$contractRef): string {
+    $original = static function(string $number,string $status,string $party,string $period,?string $lease=null) use($archive,$contractRef): string {
         $ref = Support::uuid();
         $raw = Support::json(['fields'=>['record'=>[
-            'Ref_Key'=>$ref,'Контрагент_Key'=>$party,'ДоговорКонтрагента_Key'=>$contractRef,
+            'Ref_Key'=>$ref,'Контрагент_Key'=>$party,'ДоговорКонтрагента_Key'=>$lease??$contractRef,
             'СуммаВключаетНДС'=>true,'Услуги'=>[[
-                'Содержание'=>'Арендная плата за парковочное машино-место 1.7 за '.$month.' 2027 г.',
+                'Содержание'=>'Арендная плата за парковочное машино-место 1.7 за '.$period,
                 'Сумма'=>'126000.00','СуммаНДС'=>'6000.00',
             ]],
         ]]]);
@@ -64,10 +66,11 @@ try {
             hash('sha256',$raw),$path,Support::uuid()]);
         return $ref;
     };
-    $ref = $original('УЧ-СЧ-52','Проведён',$partyRef,'январь');
-    $original('УЧ-ОТМЕНЁН','Не проведён',$partyRef,'январь');
-    $original('УЧ-ЧУЖОЙ','Проведён',Support::uuid(),'январь');
-    $original('УЧ-ФЕВРАЛЬ','Проведён',$partyRef,'февраль');
+    $ref = $original('УЧ-СЧ-52','Проведён',$partyRef,'январь 2027 г.');
+    $original('УЧ-ОТМЕНЁН','Не проведён',$partyRef,'январь 2027 г.');
+    $original('УЧ-ЧУЖОЙ','Проведён',Support::uuid(),'январь 2027 г.');
+    $original('УЧ-ФЕВРАЛЬ','Проведён',$partyRef,'февраль 2027 г.');
+    $original('УЧ-ДЕКАБРЬ','Проведён',$partyRef,'декабрь 2026 г.',$previousContractRef);
 
     $adminId=$actorIds['admin'];
     $managerId=$actorIds['manager'];
@@ -83,6 +86,24 @@ try {
         && !str_contains($html,'УЧ-ЧУЖОЙ') && !str_contains($html,'УЧ-ФЕВРАЛЬ'),'Preview must show only the matching January bill.');
     expectBatch(str_contains($html,'За январь 2027') && str_contains($html,'registry-ui-card--full-width')
         && str_contains($html,'45 000,00 ₽') && str_contains($html,'Требуют сверки'),'January uses the standard full-page register with the contract calculation.');
+    expectBatch(str_contains($html,'В архиве 1С счёт за январь не найден')
+        && str_contains($html,'Подготовка заблокирована проверкой истории в ERP.')
+        && !str_contains($html,'Нужны оригинал прежнего счёта'),
+        'The register distinguishes the archive result from the ERP block without requiring duplicate evidence.');
+    $original('УЧ-МЕСЯЦ-НЕИЗВЕСТЕН','Проведён',$partyRef,'расчётный период',$previousContractRef);
+    $_GET=['period'=>'2027-01','tab'=>'review','contract'=>'901004'];
+    $review=InvoiceBatchCard::page();
+    expectBatch(str_contains($review,'УЧ-ДЕКАБРЬ') && str_contains($review,'Декабрь 2026')
+        && str_contains($review,'УЧ-МЕСЯЦ-НЕИЗВЕСТЕН')
+        && str_contains($review,'В архиве 1С есть счета с неизвестным месяцем аренды'),
+        'Details show the verified previous period and identify invoices whose period is unknown.');
+    try {
+        InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901004=>str_repeat('a',64)]]);
+        throw new LogicException('Expected historical coverage block.');
+    } catch (RuntimeException $error) {
+        expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'покрытие не подтверждено'),
+            'Archive evidence in the UI does not alter the payment authorization guard.');
+    }
     $_GET=['period'=>'2027-01','schedule'=>'2026-11','tab'=>'issued'];
     $issued=InvoiceBatchCard::page();
     expectBatch(str_contains($issued,'УЧ-СЧ-52') && !str_contains($issued,'Учебное место 2.19'),

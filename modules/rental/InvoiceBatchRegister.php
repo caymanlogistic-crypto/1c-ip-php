@@ -33,7 +33,8 @@ final class InvoiceBatchRegister
         $menu=$schedule?DocumentSchedulePage::MENU_KEY:'invoice-list';
         $report=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$period,'last'=>$period]);
         $contracts=InvoiceBatch::contracts($db);
-        $archive=InvoiceBatch::archivedInvoices($db,$contracts,$period);
+        $history=InvoiceBatch::archiveHistory($db,$contracts);
+        $archive=InvoiceBatch::archivedInvoices($db,$contracts,$period,$history);
         $plans=[];
         foreach ((new MonthlyRentReconciliation($db,Config::store()))->capture([$period],reviewOnly:true)['months'][$period] as $entry) {
             $plans+=$entry['planned'];
@@ -45,6 +46,7 @@ final class InvoiceBatchRegister
         foreach ($contracts as $contract) {
             $id=(int)$contract['id'];
             $number=(string)$contract['number'];
+            $contractHistory=$history[$id]??[];
             $imports=$archive[$id]??[];
             $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
             if (!array_key_exists($number,$plans) && !$posted) continue;
@@ -69,11 +71,14 @@ final class InvoiceBatchRegister
                 $documents[]=$label.'<div class="registry-ui-reason">'.Controller::money($amount)
                     .' · '.View::e(Documents::dateText($invoice['issued'])).'</div>';
             }
-            $question=match ($status) {
-                'issued'=>$plan!==null && bccomp($contractTotal,$plan,2)!==0?'Сверьте сумму и покрытие счёта.'
+            $unconfirmed=$row['unconfirmed_history']??null;
+            $question=match (true) {
+                $status==='issued'=>$plan!==null && bccomp($contractTotal,$plan,2)!==0?'Сверьте сумму и покрытие счёта.'
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
-                'ready'=>'',
-                default=>$plan===null?'Нужны подтверждённые сроки и цены аренды.':($row['question']??'Сверьте покрытие аренды за январь.'),
+                $status==='ready'=>'',
+                $plan===null=>'Нужны подтверждённые сроки и цены аренды.',
+                $unconfirmed!==null=>'Подготовка заблокирована проверкой истории в ERP.',
+                default=>$row['question']??'Сверьте покрытие аренды за январь.',
             };
             if ($detail!==$id && ($detail || !in_array($tab,['all',$status],true))) continue;
             $rooms=array_column(Occupancy::objects($db,$id,true),'name');
@@ -84,10 +89,16 @@ final class InvoiceBatchRegister
                 'issued'=>'Проведён в 1С', 'ready'=>'Готов к подготовке', default=>'Нужна сверка',
             };
             $state='<strong>'.View::e($statusText).'</strong>'.($question!==''?'<div class="registry-ui-reason">'.View::e($question).'</div>':'');
-            $invoices=implode('<br>',$documents)?:'—';
+            $invoices=implode('<br>',$documents);
+            if ($invoices==='') {
+                $unknownMonth=array_filter($contractHistory,static fn(array $invoice): bool=>$invoice['periods']===null);
+                $invoices=$unknownMonth?'В архиве 1С есть счета с неизвестным месяцем аренды':'В архиве 1С счёт за январь не найден';
+            }
             if ($detail) {
-                $body=RentalUI::pairs([['Арендатор',$name],['Помещения',$roomsText],['Дни аренды',$days],
-                    ['Расчёт за январь',Controller::money($plan)]])
+                $facts=[['Арендатор',$name],['Помещения',$roomsText],['Дни аренды',$days],['Расчёт за январь',Controller::money($plan)]];
+                array_push($facts,...self::previousInvoiceFacts($contractHistory));
+                if ($unconfirmed) $facts[]=['Счета с неизвестными интервалами в ERP',implode(', ',$unconfirmed)];
+                $body=RentalUI::pairs($facts)
                     .'<div class="panel-section">'.$state.'<div>'.$invoices.'</div></div>';
                 return RentalUI::reviewModal('Договор № '.$number,$body,
                     self::link('/rental/contract?id='.$id,'Договор').self::link($report,'Помесячная сверка'),
@@ -120,6 +131,27 @@ final class InvoiceBatchRegister
             .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'.$summary.'</div></div>'
             .$table.'</section>';
         return View::page($heading,$body,$menu);
+    }
+
+    private static function previousInvoiceFacts(array $history): array
+    {
+        $facts=[];
+        $previous=null;
+        $unknown=[];
+        foreach ($history as $invoice) {
+            if ($invoice['periods']===null) {
+                $unknown[]=$invoice['number'];
+                continue;
+            }
+            foreach ($invoice['periods'] as $month=>$amount) {
+                if ($month>=self::PERIOD || ($previous!==null && $month<$previous['month'])) continue;
+                $previous=['month'=>$month,'number'=>$invoice['number'],'amount'=>$amount];
+            }
+        }
+        if ($previous!==null) $facts[]=['Последнее начисление в 1С',
+            $previous['number'].' · '.MonthlyRentReconciliationPage::monthLabel($previous['month']).' · '.Controller::money($previous['amount'])];
+        if ($unknown) $facts[]=['Счета 1С с неизвестным месяцем аренды',implode(', ',$unknown)];
+        return $facts;
     }
 
     private static function rentalDays(array $contract): string
