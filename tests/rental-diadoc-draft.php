@@ -68,6 +68,22 @@ try {
     check(YakovlevRentalDraft::message($outgoingWithApproval,$seller,$buyer,$files,false)===$out
         && YakovlevRentalDraft::signatureEntity($outgoingWithApproval,$files)===$main,
         'An internal approval request on the approved PDF does not count as a second document.');
+    $rejectionId='00000000-0000-0000-0000-000000000010';
+    $rejection=$technical+['EntityId'=>$rejectionId,'AttachmentType'=>'XmlSignatureRejection'];
+    $rejectionReceipt=array_replace($confirmation,['ParentEntityId'=>$rejectionId]);
+    $universal=$technical+['AttachmentType'=>'UniversalMessage'];
+    $withRejection=array_replace($outgoing,['Entities'=>[$rejectionReceipt,$universal,...$entities,$rejection]]);
+    check(YakovlevRentalDraft::message($withRejection,$seller,$buyer,$files,false)===$out
+        && YakovlevRentalDraft::signatureEntity($withRejection,$files)===$main,
+        'A refusal and its operator confirmation stay attached to the verified original PDF.');
+    rejected(fn()=>YakovlevRentalDraft::message(array_replace($withRejection,
+        ['Entities'=>[$rejectionReceipt,...$entities,array_replace($rejection,['ParentEntityId'=>$other])]]),$seller,$buyer,$files,false));
+    rejected(fn()=>YakovlevRentalDraft::message(array_replace($withRejection,
+        ['Entities'=>[$rejectionReceipt,...$entities,array_replace($rejection,['ParentEntityId'=>$rejectionId])]]),$seller,$buyer,$files,false));
+    rejected(fn()=>YakovlevRentalDraft::message(array_replace($withRejection,
+        ['Entities'=>[$rejectionReceipt,...$changed,$rejection]]),$seller,$buyer,$files,false));
+    rejected(fn()=>YakovlevRentalDraft::message(array_replace($message,
+        ['Entities'=>[...$entities,$rejection]]),$seller,$buyer,$files,true));
     $wrongParent=array_replace($confirmation,['ParentEntityId'=>$other]);
     $extraFile=$technical+['AttachmentType'=>'Nonformalized','FileName'=>'extra.pdf','Content'=>['Data'=>base64_encode('%PDF-1.4 extra')]];
     $changedSignature=array_replace($entities[0],['NeedRecipientSignature'=>false]);
