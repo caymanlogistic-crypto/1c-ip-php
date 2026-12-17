@@ -12,6 +12,13 @@ final class YakovlevRentalDraft
         'InvoiceReceipt',
         'ResolutionRequest',
     ];
+    private const OUTGOING_SERVICE_ATTACHMENTS = [
+        'XmlSignatureRejection',
+        'SignatureRequestRejection',
+        'RevocationRequest',
+        'Receipt',
+        'UniversalMessage',
+    ];
 
     public static function box(mixed $value): ?string
     {
@@ -83,11 +90,16 @@ final class YakovlevRentalDraft
         }
         $matchedIds=[];
         $serviceParents=[];
+        $serviceIds=[];
+        $serviceTypes=$draft?self::SERVICE_ATTACHMENTS:[...self::SERVICE_ATTACHMENTS,...self::OUTGOING_SERVICE_ATTACHMENTS];
         foreach ($message['Entities'] ?? [] as $entity) {
             if (($entity['EntityType'] ?? null)!=='Attachment') continue;
-            if (in_array($entity['AttachmentType']??null,self::SERVICE_ATTACHMENTS,true)
+            if (in_array($entity['AttachmentType']??null,$serviceTypes,true)
                 && empty($entity['DocumentInfo']) && empty($entity['NeedRecipientSignature'])) {
-                $serviceParents[]=self::box($entity['ParentEntityId']??null);
+                $parent=self::box($entity['ParentEntityId']??null);
+                $serviceParents[]=$parent;
+                $serviceId=self::box($entity['EntityId']??null);
+                if (!$draft && $serviceId!==null) $serviceIds[$serviceId]=$parent;
                 continue;
             }
             $body=base64_decode((string)($entity['Content']['Data'] ?? ''),true);
@@ -104,11 +116,22 @@ final class YakovlevRentalDraft
         }
         if ($expected) throw new RuntimeException('В Диадоке найдены не все файлы пакета.',409);
         foreach ($serviceParents as $parent) {
-            if ($parent===null || !isset($matchedIds[$parent])) {
+            if (!self::belongsToPackage($parent,$matchedIds,$serviceIds)) {
                 throw new RuntimeException('Состав вложений в Диадоке отличается от согласованного пакета.',409);
             }
         }
         return $id;
+    }
+
+    private static function belongsToPackage(?string $parent,array $matchedIds,array $serviceIds): bool
+    {
+        $seen=[];
+        while ($parent!==null && !isset($seen[$parent])) {
+            if (isset($matchedIds[$parent])) return true;
+            $seen[$parent]=true;
+            $parent=$serviceIds[$parent]??null;
+        }
+        return false;
     }
 
     public static function signatureEntity(array $message,array $files): string
