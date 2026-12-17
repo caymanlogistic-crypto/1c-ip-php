@@ -12,8 +12,14 @@ final class ApartmentLease
 
     public static function marked(?array $contract): bool
     {
+        return self::form($contract) ?? false;
+    }
+
+    public static function form(?array $contract): ?bool
+    {
         $source=Importer::decodeExact($contract['source_json'] ?? '{}');
-        return (bool)($source['draft_input'][self::FIELD] ?? $source[self::FIELD] ?? false);
+        $form=$source['draft_input'][self::FIELD] ?? $source[self::FIELD] ?? null;
+        return $form===null ? null : (bool)$form;
     }
 
     public static function applies(array $contract,array $types): bool
