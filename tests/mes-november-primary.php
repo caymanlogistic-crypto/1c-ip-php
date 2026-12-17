@@ -32,10 +32,14 @@ expectMesNovember($normalized['source_id']===Support::json([$account,'fixture-in
     'The archive identity is independent from the display register.');
 
 $rows=new ReflectionMethod(VariableExpensePrimary::class,'rows');
-foreach (['2295,621'=>'18463,61','7173,36'=>'57695,12','6108,938'=>'49134,01'] as $quantity=>$amount) {
+$withSupplierVat=new ReflectionMethod(VariableExpensePartTwo::class,'mesWithSupplierVat');
+foreach (['2295,621'=>['18463,61','22525.60'],'7173,36'=>['57695,12','70388.05'],
+    '6108,938'=>['49134,01','59943.49']] as $quantity=>[$amount,$gross]) {
     $result=$rows->invoke(null,"$quantity 8,04297 $amount 0",6)[0];
     expectMesNovember($result['rate']==='8.042970' && $result['amount']===str_replace(',','.',$amount),
         'November tariff and supplier amount retain their source precision.');
+    expectMesNovember($withSupplierVat->invoke(null,$result['amount'])===$gross,
+        'The source charge including supplier VAT matches each confirmed November document.');
 }
 try {
     $rows->invoke(null,'6108,938 8,04297 49134,00 0',6);
@@ -45,22 +49,26 @@ try {
 }
 
 $templates=['electricity'=>['item'=>'fixture']];
-$electricity=['provider'=>'mosenergo','amount'=>'381.01','correction'=>'0.00','quantity'=>'47.372',
-    'rate'=>'8.042970','gross'=>'400.06','service'=>'electricity'];
+$electricity=['provider'=>'mosenergo','amount'=>'464.83','correction'=>'0.00','quantity'=>'2295.621',
+    'rate'=>'8.042970','source_amount'=>'22525.60','source_amount_without_supplier_vat'=>'18463.61',
+    'gross'=>'488.07','service'=>'electricity'];
 $november=['206'=>[$electricity]];
 $invoice=VariableExpensePartTwo::pricing($november,$templates,[],'0.00','2026-11');
-expectMesNovember($invoice['lines'][0]['tariff']==='8.05' && $invoice['lines'][0]['quantity']==='47.330'
-    && $invoice['total']==='400.06' && $invoice['rounding']['allowed']
+expectMesNovember($invoice['lines'][0]['tariff']==='9.81' && $invoice['lines'][0]['quantity']==='47.383'
+    && $invoice['total']==='488.07' && $invoice['rounding']['allowed']
     && VariableExpensePartTwo::invoiceTariffProblem($november,'2026-11')===null,
-    'The approved invoice price uses allocated net and leaves the supplier tariff and physical quantity intact.');
-$withDifference=['206'=>[array_replace($electricity,['gross'=>'400.07'])]];
+    'The invoice rate uses the supplier amount including its VAT and the original volume. Own VAT is added once.');
+$alternate=['206'=>[array_replace($electricity,['source_amount'=>'22956.21'])]];
+expectMesNovember(VariableExpensePartTwo::pricing($alternate,$templates,[],'0.00','2026-11')['lines'][0]['tariff']==='10.00',
+    'The source amount and volume determine the invoice rate without a fixed override.');
+$withDifference=['206'=>[array_replace($electricity,['gross'=>'488.08'])]];
 expectMesNovember(!VariableExpensePartTwo::pricing($withDifference,$templates,[],'0.00','2026-11')['rounding']['allowed']
     && VariableExpensePartTwo::pricing($withDifference,$templates,[],'2.00','2026-11')['rounding']['allowed'],
     'The same difference keeps the exact-match contract blocked and passes the general tolerance.');
-foreach (['2026-12'=>$electricity,'2026-11'=>array_replace($electricity,['rate'=>'8.042960'])] as $month=>$row) {
+foreach (['2026-12'=>$electricity,'2026-11'=>array_diff_key($electricity,['source_amount_without_supplier_vat'=>true])] as $month=>$row) {
     $unsupported=['206'=>[$row]];
     expectMesNovember(VariableExpensePartTwo::invoiceTariffProblem($unsupported,$month)!==null,
-        'The precision guard still applies outside the approved source tariff and month.');
+        'The precision guard still applies without confirmed supplier VAT or outside the approved month.');
     try {
         VariableExpensePartTwo::pricing($unsupported,$templates,[],'2.00',$month);
         throw new RuntimeException('An unapproved tariff was allowed.');
