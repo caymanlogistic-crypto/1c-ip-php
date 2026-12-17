@@ -35,13 +35,11 @@ $sample=$december['reference'];
 $partyId=(int)$lease['party_id'];
 $identity=['inn'=>'7700000010','kpp'=>'770001001','edo_id'=>'2BM-7700000010-770001001-20261101000000000'];
 $db->prepare("UPDATE parties SET inn=?,kpp=?,edo_id=?,edo='Диадок' WHERE id=?")->execute([...array_values($identity),$partyId]);
-$db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES('rental_document_delivery',?,?,1)")
-    ->execute([$partyId.':rent-invoice',Support::json(['mode'=>'edo','edo'=>$identity['edo_id']])]);
 $db->exec("INSERT INTO organization(id,name,inn,vat,source_json) VALUES(1,'ИП Учебный','390613939405',5,'{}')");
 $db->exec("INSERT INTO organization_bank_accounts(id,organization_id,bank,account,bik,correspondent_account,is_primary,source_json)
     VALUES(901001,1,'Учебный банк','40802810000000000001','044525593','30101810200000000593',1,'{}')");
 
-[$item,$currency,$bank,$bankDirectory,$header]=array_map(static fn()=>Support::uuid(),range(1,5));
+[$item,$currency,$bank,$oldBank,$bankDirectory,$header]=array_map(static fn()=>Support::uuid(),range(1,6));
 $org=OnecMapping::ORGANIZATION;
 $make=static fn(string $ref,array $fields): array=>$fields+['Ref_Key'=>$ref,'DeletionMark'=>false,'DataVersion'=>'AA==','IsFolder'=>false];
 $rows=[
@@ -56,7 +54,7 @@ $rows=[
     $contractRef=>$make($contractRef,['Owner_Key'=>$partyRef,'Организация_Key'=>$org,'ВалютаВзаиморасчетов_Key'=>$currency,
         'ВидДоговора'=>'СПокупателем','Номер'=>$lease['number'],'Дата'=>$lease['document_date'].'T00:00:00']),
     $sample=>$make($sample,['Posted'=>true,'ДоговорКонтрагента_Key'=>$contractRef,'Контрагент_Key'=>$partyRef,
-        'Организация_Key'=>$org,'ВалютаДокумента_Key'=>$currency,'СтруктурнаяЕдиница_Key'=>$bank,
+        'Организация_Key'=>$org,'ВалютаДокумента_Key'=>$currency,'СтруктурнаяЕдиница_Key'=>$oldBank,
         'ЗаголовокСчета_Key'=>$header,'ОрганизацияПолучатель_Key'=>$org,
         'Услуги'=>[['Номенклатура_Key'=>$item,'СтавкаНДС'=>'НДС5','Содержание'=>'Аренда офиса за декабрь 2026 г.']]]),
 ];
@@ -64,7 +62,7 @@ $created=0;
 $posted=0;
 $createdKey=null;
 $exchange=static function(string $method,string $url,array $headers,?array $body) use
-    (&$rows,&$created,&$posted,&$createdKey,$make): array {
+    (&$rows,&$created,&$posted,&$createdKey,$make,$bank): array {
     $path=rawurldecode(parse_url($url,PHP_URL_PATH));
     preg_match("/\(guid'([a-f0-9-]+)'\)/",$path,$matches);
     $key=$matches[1]??'';
@@ -78,10 +76,10 @@ $exchange=static function(string $method,string $url,array $headers,?array $body
         return [503,[]]; // The posting completed despite the lost response.
     }
     $line=$body['Товары'][0];
-    expectRelease($body['СуммаДокумента']->decimal==='300000.00'
+    expectRelease($body['СтруктурнаяЕдиница_Key']===$bank && $body['СуммаДокумента']->decimal==='300000.00'
         && $line['Сумма']->decimal==='285714.29' && $line['СуммаНДС']->decimal==='14285.71'
         && YakovlevInvoiceCoverage::period($line['Содержание'],'2026-12-18')===['2027-01','2027-01-01','2027-01-31'],
-        '1C must receive the January coverage, net, VAT and gross without changing a kopeck.');
+        '1C must receive the current bank and the January coverage, net, VAT and gross without changing a kopeck.');
     $createdKey=$body['Ref_Key'];
     $rows[$createdKey]=Support::decode(OnecMapping::json($body))+$make($createdKey,['Posted'=>false,'Number'=>'АЯИП-009142']);
     $created++;
@@ -146,7 +144,7 @@ $checks=0;
 $competingInvoice=true;
 $release=new RentInvoiceRelease($db,[
     'issued'=>'2026-12-18',
-    'settings'=>['contracts'=>[$id=>['sample'=>$sample,'item'=>$item,'contract'=>$contractRef]]],
+    'settings'=>['bank_account'=>$bank,'contracts'=>[$id=>['sample'=>$sample,'item'=>$item,'contract'=>$contractRef]]],
     'onec'=>static fn(int $id,string $key,int $actor): RentInvoiceOnec=>new RentInvoiceOnec(new YakovlevSandbox(
         [],$item,$actor,exchange:$exchange,closing:['invoice'=>$key,'rent_invoice'=>true])),
     'diadoc'=>$diadoc,
@@ -158,7 +156,7 @@ $release=new RentInvoiceRelease($db,[
 ]);
 $period=JanuaryRentBilling::PERIOD;
 $plan=InvoiceBatch::row($db,$lease,$period,[],$history,$release->issued());
-expectRelease($release->question($plan)===null,'The №142 release profile and recipient must be ready.');
+expectRelease($release->question($plan)===null,'The existing verified EDI identity must be sufficient for the January draft.');
 $input=['period'=>$period,'confirmed'=>'1','choices'=>[$id=>$plan['token']],'command_key'=>Support::uuid()];
 $result=DB::transaction(static fn(PDO $db): array=>InvoiceBatch::save($db,$actor,$input,$release));
 expectRelease($result['release_contracts']===[$id] && $result['invoice_ids']===[],'Reservation must not create an ERP-only invoice.');

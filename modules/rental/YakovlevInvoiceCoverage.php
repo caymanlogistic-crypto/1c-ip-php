@@ -158,7 +158,8 @@ final class YakovlevInvoiceCoverage
 
     public static function period(string $text, ?string $issued = null): array
     {
-        if ($issued !== null && preg_match('/\bс\s+(\d{2}\.\d{2}\.\d{2,4})(?:\s*г\.)?\s+по\s+(\d{2}\.\d{2}\.\d{2,4})(?:\s*г\.?)?\s*$/iu',$text,$range)) {
+        $text=preg_replace('/\s*\(\s*ДС\s*№\s*[\w-]+\s+от\s+\d{2}\.\d{2}\.(?:20\d{2}|\d{2})\s*г\.?\s*\)\s*$/iu','',$text);
+        if ($issued !== null && preg_match('/\bс\s+(\d{2}\.\d{2}\.\d{2,4})(?:\s*г\.)?\s+(?:по|[-–—])\s+(\d{2}\.\d{2}\.\d{2,4})(?:\s*г\.?)?\s*$/iu',$text,$range)) {
             $dates=[];
             foreach (array_slice($range,1) as $value) {
                 [$day,$month,$year]=explode('.',$value);

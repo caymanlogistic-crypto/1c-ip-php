@@ -40,7 +40,7 @@ final class JanuaryRentBilling
             if (!empty($contract['signed']) && isset($facts['base']['form'])) {
                 throw new RuntimeException($regular['questions'][0] ?? 'Условия договора не подтверждают расчёт за январь.',409);
             }
-            $quote = self::fromPreviousInvoice($contract,$history,$amount,$first,$last);
+            $quote = self::fromPreviousInvoice($db,$contract,$history,$amount,$first,$last);
             $quote['delivery'] = $regular['delivery'];
         }
         unset($quote['token'],$quote['number']);
@@ -52,12 +52,24 @@ final class JanuaryRentBilling
         return $quote;
     }
 
-    private static function fromPreviousInvoice(array $contract,array $history,string $amount,string $first,string $last): array
+    public static function decemberSample(PDO $db,array $contract,array $history): ?array
     {
         $december = array_filter($history,static fn(array $invoice): bool =>
-            isset($invoice['periods']['2026-12']) && count($invoice['periods']) === 1
+            isset($invoice['periods']['2026-12'])
             && $invoice['rent_amount'] !== null && bccomp($invoice['rent_amount'],$invoice['amount'],2) === 0);
-        $original = count($december) === 1 ? reset($december) : null;
+        if (count($december) === 1) return reset($december);
+        $codes=array_unique(array_merge(...array_column($december,'rent_vat_codes')));
+        if (count($codes)!==1 || reset($codes)==='') return null;
+        $amount=MonthlyRentReconciliation::contractAmount($db,$contract,'2026-12');
+        if ($amount===null) return null;
+        $matches=array_filter($december,static fn(array $invoice): bool =>
+            bccomp($invoice['periods']['2026-12'],$amount,2)===0);
+        return count($matches)===1 ? reset($matches) : null;
+    }
+
+    private static function fromPreviousInvoice(PDO $db,array $contract,array $history,string $amount,string $first,string $last): array
+    {
+        $original = self::decemberSample($db,$contract,$history);
         $codes = $original['rent_vat_codes'] ?? [];
         $tax = count($codes) === 1 ? (OnecMapping::profile()['vat_rates'][$codes[0]] ?? []) : [];
         $rate = $tax['rate'] ?? null;

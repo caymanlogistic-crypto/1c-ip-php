@@ -61,7 +61,8 @@ final class InvoiceBatchRegister
             $plan=$plans[$number]??null;
             $status=$posted?'issued':(isset($row['token'])?'ready':'review');
             $releaseQuestion=$status==='ready' && !$job ? $release->question($row) : null;
-            if ($status==='ready' && !$job && $releaseQuestion===null) $releaseCount++;
+            $canRelease=$status==='ready' && !$job && $releaseQuestion===null;
+            if ($canRelease) $releaseCount++;
             $counts['all']++;
             $counts[$status]++;
             if ($plan!==null) {
@@ -121,10 +122,12 @@ final class InvoiceBatchRegister
                     self::link('/rental/contract?id='.$id,'Договор').self::link($report,'Помесячная сверка').$continue,
                     $menu,returnUrl:$return,fullWidth:true);
             }
+            $action=$canRelease ? self::link($return.'&issue=1&target='.$id,'Выпуск счёта',modal:true,green:true)
+                : self::link($return.'&contract='.$id,'Подробнее',modal:true);
             $rows[]=['<strong>'.View::e($roomsText).'</strong>',View::e($name)
                 .'<div class="registry-ui-reason">Договор № '.View::e($number).'</div>',View::e($days),
                 '<strong>'.Controller::money($plan).'</strong>',$invoices,$state,
-                self::link($return.'&contract='.$id,'Подробнее',modal:true),'_attrs'=>'data-contract-id="'.$id.'"'];
+                $action,'_attrs'=>'data-contract-id="'.$id.'"'];
         }
         if ($detail) throw new RuntimeException('Расчёт по договору не найден.',404);
 

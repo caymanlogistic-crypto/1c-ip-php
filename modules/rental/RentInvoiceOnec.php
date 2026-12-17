@@ -19,37 +19,48 @@ final class RentInvoiceOnec
         $buyer=$get('party',$contract['Owner_Key'] ?? null);
         $currency=$get('currency',$sample['ВалютаДокумента_Key'] ?? null);
         $item=$get('item',$rule['item'] ?? null);
-        $bank=$get('bank_account',$sample['СтруктурнаяЕдиница_Key'] ?? null);
+        $bank=$get('bank_account',$rule['bank_account'] ?? $sample['СтруктурнаяЕдиница_Key'] ?? null);
         $bankDirectory=$get('bank',$bank['Банк_Key'] ?? null);
         $header=$get('invoice_header',$sample['ЗаголовокСчета_Key'] ?? null);
         $recipient=$get('organization',$sample['ОрганизацияПолучатель_Key'] ?? null);
         $sampleLines=PhysicalRentScope::lines($sample);
         $sampleLine=$sampleLines[0] ?? [];
-        if (($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
-            || ($sample['ДоговорКонтрагента_Key'] ?? null)!==$contract['Ref_Key']
-            || ($sample['Контрагент_Key'] ?? null)!==$job['party_ref'] || $buyer['Ref_Key']!==$job['party_ref']
-            || ($sample['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION
-            || !$sampleLines || count($sampleLines)!==count($sample['Товары'] ?? [])+count($sample['Услуги'] ?? [])
-            || array_filter($sampleLines,static fn(array $line): bool =>
+        $contractNumber=trim((string)($contract['Номер'] ?? ''));
+        $contractNumber=preg_replace('/\AДоговор аренды машино-места\s*№\s*/u','',$contractNumber);
+        $problem=match (true) {
+            ($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
+                || ($sample['ДоговорКонтрагента_Key'] ?? null)!==$contract['Ref_Key']
+                || ($sample['Контрагент_Key'] ?? null)!==$job['party_ref'] || $buyer['Ref_Key']!==$job['party_ref']
+                || ($sample['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION
+                => 'Счёт-образец не подтверждён для того же договора и контрагента в 1С.',
+            !$sampleLines || count($sampleLines)!==count($sample['Товары'] ?? [])+count($sample['Услуги'] ?? [])
+                || array_filter($sampleLines,static fn(array $line): bool =>
                 ($line['Номенклатура'] ?? $line['Номенклатура_Key'] ?? null)!==$item['Ref_Key']
                 || ($line['СтавкаНДС'] ?? '')!==($sampleLine['СтавкаНДС'] ?? ''))
-            || ($item['Услуга'] ?? null)!==true || ($currency['Code'] ?? null)!=='643'
-            || !OnecMapping::customerContract($contract,OnecMapping::ORGANIZATION,$buyer['Ref_Key'],$currency['Ref_Key'])
-            || ($contract['Номер'] ?? null)!==$job['contract_number']
-            || substr((string)($contract['Дата'] ?? ''),0,10)!==$job['contract_date']
-            || ($buyer['ИНН'] ?? null)!==$job['identity']['inn'] || (string)($buyer['КПП'] ?? '')!==$job['identity']['kpp']
-            || ($recipient['Ref_Key'] ?? null)!==OnecMapping::ORGANIZATION
-            || ($recipient['ИНН'] ?? null)!==($print['payee']['inn'] ?? null)
-            || ($bank['Owner'] ?? null)!==OnecMapping::ORGANIZATION
-            || ($bank['Owner_Type'] ?? null)!=='StandardODATA.Catalog_Организации'
-            || ($bank['Валютный'] ?? null)!==false || ($bank['ВалютаДенежныхСредств_Key'] ?? null)!==$currency['Ref_Key']
-            || !in_array(substr((string)($bank['ДатаЗакрытия'] ?? ''),0,10),['','0001-01-01'],true)
-            || ($bank['НомерСчета'] ?? null)!==$print['bank']['account'] || ($bank['DeletionMark'] ?? null)!==false
-            || ($bankDirectory['DeletionMark'] ?? null)!==false || ($bankDirectory['Code'] ?? null)!==$print['bank']['bik']
-            || ($bankDirectory['КоррСчет'] ?? null)!==$print['bank']['correspondent_account']
-            || ($header['DeletionMark'] ?? null)!==false || count($print['lines'])!==1) {
-            throw new RuntimeException('Сверьте договор, контрагента, услугу и реквизиты с согласованным счётом аренды в 1С.',409);
-        }
+                || ($item['Услуга'] ?? null)!==true => 'В декабрьском счёте несколько видов начислений или ставок НДС.',
+            ($currency['Code'] ?? null)!=='643'
+                || !OnecMapping::customerContract($contract,OnecMapping::ORGANIZATION,$buyer['Ref_Key'],$currency['Ref_Key'])
+                => 'В 1С не подтверждена связь договора с покупателем, продавцом и расчётом в рублях.',
+            $contractNumber!==$job['contract_number']
+                || substr((string)($contract['Дата'] ?? ''),0,10)!==$job['contract_date']
+                => 'Номер или дата договора различаются в ERP и 1С.',
+            ($buyer['ИНН'] ?? null)!==$job['identity']['inn'] || (string)($buyer['КПП'] ?? '')!==$job['identity']['kpp']
+                => 'ИНН или КПП покупателя различаются в ERP и 1С.',
+            ($recipient['Ref_Key'] ?? null)!==OnecMapping::ORGANIZATION || ($recipient['ИНН'] ?? null)!==($print['payee']['inn'] ?? null)
+                => 'Получатель платежа из счёта 1С отличается от получателя в ERP.',
+            ($bank['Owner'] ?? null)!==OnecMapping::ORGANIZATION
+                || ($bank['Owner_Type'] ?? null)!=='StandardODATA.Catalog_Организации'
+                || ($bank['Валютный'] ?? null)!==false || ($bank['ВалютаДенежныхСредств_Key'] ?? null)!==$currency['Ref_Key']
+                || !in_array(substr((string)($bank['ДатаЗакрытия'] ?? ''),0,10),['','0001-01-01'],true)
+                || ($bank['НомерСчета'] ?? null)!==$print['bank']['account'] || ($bank['DeletionMark'] ?? null)!==false
+                || ($bankDirectory['DeletionMark'] ?? null)!==false || ($bankDirectory['Code'] ?? null)!==$print['bank']['bik']
+                || ($bankDirectory['КоррСчет'] ?? null)!==$print['bank']['correspondent_account']
+                => 'Для текущего расчётного счёта ERP не подтверждены банковские реквизиты в 1С.',
+            ($header['DeletionMark'] ?? null)!==false || count($print['lines'])!==1
+                => 'В 1С не подтверждён заголовок счёта или состав печатной формы.',
+            default=>null,
+        };
+        if ($problem!==null) throw new RuntimeException($problem,409);
         $sourceLine=$print['lines'][0];
         $description='Арендная плата по договору № '.$job['contract_number'].' от '.Documents::dateText($job['contract_date'])
             .' за период с '.Documents::dateText($job['coverage']['start_date'])

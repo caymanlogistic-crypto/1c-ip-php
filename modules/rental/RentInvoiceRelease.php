@@ -34,8 +34,10 @@ final class RentInvoiceRelease
         $settings=$this->settings();
         if (!$settings) throw new RuntimeException(JanuaryRentBilling::RELEASE_UNAVAILABLE,409);
         $rule=$settings['contracts'][$contract['id']] ?? [];
+        if (isset($settings['bank_account'])) $rule['bank_account']=$settings['bank_account'];
         try {
             foreach (['sample','item','contract'] as $name) OnecMapping::guid($rule[$name] ?? null);
+            if (isset($rule['bank_account'])) OnecMapping::guid($rule['bank_account']);
         } catch (\InvalidArgumentException $error) {
             throw new RuntimeException('Для договора не настроен образец счёта аренды в 1С.',409,$error);
         }
@@ -51,9 +53,10 @@ final class RentInvoiceRelease
         $partyRef=InvoiceContractAssignment::partyRef(['party_source'=>$party['source_json']]);
         $identity=PartyDeliveryChannel::edoRecipient($party);
         $delivery=InvoiceDeliveryPreference::read($this->db,$party);
-        if (!$partyRef || !in_array($delivery['mode'],['edo','both'],true)
-            || strcasecmp($delivery['edo'],$identity['edo_id'])!==0) {
-            throw new RuntimeException('Для счетов аренды этого договора не подтверждён получатель Диадока.',409);
+        if (!$partyRef) throw new RuntimeException('У контрагента отсутствует связь с 1С.',409);
+        if ($delivery['mode']!=='' && (!in_array($delivery['mode'],['edo','both'],true)
+            || strcasecmp($delivery['edo'],$identity['edo_id'])!==0)) {
+            throw new RuntimeException('Настройка доставки счетов указывает другой канал или другого получателя.',409);
         }
         $coverage=$quote['billing']['coverage'];
         $first=$coverage[0] ?? [];

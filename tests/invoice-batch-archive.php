@@ -6,12 +6,21 @@ require dirname(__DIR__).'/app/bootstrap.php';
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
 use Modules\Rental\{DocumentSchedulePage,FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,JanuaryRentBilling,
-    LeasePaymentTerms,MonthlyBilling,PaymentDayCalendar};
+    LeasePaymentTerms,MonthlyBilling,PaymentDayCalendar,YakovlevInvoiceCoverage};
 
 function expectBatch(bool $condition, string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
 }
+
+expectBatch(YakovlevInvoiceCoverage::period(
+    'Аренда офиса по Договору аренды нежилых помещений №120 от 07.10.2025г. доплата за ноябрь 2025г. (ДС№1 от 14.11.25г.)',
+    '2025-11-18')===['2025-11','2025-11-01','2025-11-30'],
+    'A trailing addendum date must not obscure the explicitly written rent month.');
+expectBatch(YakovlevInvoiceCoverage::period(
+    'Арендная плата за парковочные машино-места № 1.35, 1.36 за период с 07.07.22г. - 31.07.22г.',
+    '2022-07-08')===['2022-07','2022-07-07','2022-07-31'],
+    'A hyphen between two dates still identifies the service month and its exact bounds.');
 
 $db = DB::pdo();
 expectBatch(PHP_SAPI === 'cli' && !getenv('APP_STAND')
@@ -197,6 +206,14 @@ try {
     $history=InvoiceBatch::archiveHistory($db,[$lease])[901042];
     expectBatch(count($history)===3 && FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history),
         'The three exact October–December originals prove the stored intervals for an imported lease.');
+    $december=array_values(array_filter($history,static fn(array $original): bool=>isset($original['periods']['2026-12'])))[0];
+    $supplement=array_replace($december,['reference'=>Support::uuid(),'amount'=>'14032.25','rent_amount'=>'14032.25',
+        'periods'=>['2026-12'=>'14032.25']]);
+    $combined=array_replace($december,['periods'=>['2026-11'=>'150000.00','2026-12'=>'300000.00'],
+        'amount'=>'450000.00','rent_amount'=>'450000.00']);
+    expectBatch(JanuaryRentBilling::decemberSample($db,$lease,[...$history,$supplement])['reference']===$december['reference']
+        && JanuaryRentBilling::decemberSample($db,$lease,[$combined])['reference']===$december['reference'],
+        'The full December rate selects the base invoice over a supplemental bill and allows a pure rent invoice covering two months.');
     MonthlyBilling::assertCoverageReady($db,901042,$history);
     $plan=InvoiceBatch::row($db,$lease,'2027-01',[],$history,'2026-12-18');
     $quote=$plan['documents'][0]['quote']??[];
@@ -205,6 +222,16 @@ try {
         && $quote['billing']['coverage'][0]['start_date']==='2027-01-01'
         && $quote['billing']['coverage'][0]['end_date']==='2027-01-31',
         'The verified ERP and 1C sources allow one January bill with three following working days.');
+    $_GET=['period'=>'2027-01','issue'=>'1'];
+    $issuePreview=InvoiceBatchCard::page();
+    expectBatch(str_contains($issuePreview,'Расчёт счетов за январь')
+        && str_contains($issuePreview,'period=2027-01&amp;cycle=901042'),
+        'The January calculation opens with its real billing period in the contract links.');
+    $_GET['target']='901042';
+    $targetPreview=InvoiceBatchCard::page();
+    expectBatch(str_contains($targetPreview,'УЧ-142') && !str_contains($targetPreview,'УЧ-52'),
+        'The individual action presents the selected contract only.');
+    $_GET=['period'=>'2027-01'];
     $db->exec('SAVEPOINT short_january');
     $db->exec("UPDATE contracts SET end_date='2027-01-10',amount=24000.00 WHERE id=901042");
     $db->exec("UPDATE contract_terms SET end_date='2027-01-10',amount=24000.00 WHERE contract_id=901042");
