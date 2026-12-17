@@ -46,6 +46,7 @@ final class ActiveLeaseCard
         if ($canManage && $managed && !$contract['signed'] && PagePolicy::level(PagePolicy::commandPage('contract.sign'),$user)>=2) {
             $documents.=RentalUI::button('Загрузить подписанный договор','/rental/action-form?id='.$id.'&action=contract.sign');
         }
+        $documents.=ContractRevision::activeCard(DB::pdo(),$contract);
         if ($documents!=='') $body.=RentalUI::reviewSection('Документы',$documents);
         if ($id===RusSteelLeaseLink::ID && RusSteelD20::entry(DB::pdo())) {
             $body.=RentalUI::reviewSection('Зачёт по договору №133',SecurityDepositCard::section($contract));

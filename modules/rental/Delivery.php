@@ -54,6 +54,8 @@ final class Delivery
         else throw new RuntimeException('Неизвестный вид пакета.',403);
         if (!$includeSelection && PacketEdoDelivery::mode($db,$kind,$record)==='edo') {
             $draft=PacketEdoDelivery::latest($db,$kind,$id);
+            if ($draft && PacketEdoDelivery::activeUnsignedContract($kind,$record)
+                && (int)$draft['entity_version']!==(int)$record['version']) return null;
             return $draft ? ['id'=>$draft['id'],'status'=>$draft['status'],'raw_status'=>$draft['status'],
                 'manual_marked'=>false,'message'=>PacketEdoDelivery::notice($draft),'error'=>false] : null;
         }

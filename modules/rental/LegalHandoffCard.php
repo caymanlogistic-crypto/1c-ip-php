@@ -18,7 +18,7 @@ final class LegalHandoffCard
         $files=LegalHandoff::files($db,$contract);
         $ready=$review['party'] && $review['terms'];
         $multiple=InitialInvoice::legalSecurityMultiple($db,$contract);
-        $body=RentalUI::notice().ContractDraft::managerNoteSection($contract);
+        $body=RentalUI::notice().ContractDraft::managerNoteSection($contract).ContractRevision::presentation($contract);
         if ($contract['status']==='returned') {
             $body.=RentalUI::alert('Замечание к согласованию',(string)$contract['reason'],'warning');
         }
