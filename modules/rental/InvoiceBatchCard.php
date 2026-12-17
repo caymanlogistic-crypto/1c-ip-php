@@ -17,11 +17,14 @@ final class InvoiceBatchCard
             $input = $_POST;
             unset($input['_csrf']);
             $action = (string)($input['action'] ?? '');
-            if (!in_array($action,[InvoiceBatch::SAVE,InvoiceCycle::SAVE],true))
+            if (!in_array($action,[InvoiceBatch::SAVE,InvoiceCycle::SAVE,RentInvoiceRelease::RESUME],true))
                 throw new RuntimeException('Неизвестное действие.',422);
             $period = RegularInvoice::period((string)($input['period'] ?? ''));
             try {
                 $result = Service::command($action,$input);
+                if (!empty($result['release_contracts']) && !DB::pdo()->inTransaction()) {
+                    RentInvoiceRelease::launch($input['command_key']);
+                }
             } catch (RuntimeException $error) {
                 if (($error instanceof \PDOException) || !in_array($error->getCode(),[409,422],true)) throw $error;
                 if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'ERP-Fetch') {
@@ -30,7 +33,7 @@ final class InvoiceBatchCard
                 }
                 $result = ['message'=>$error->getMessage()];
             }
-            $_SESSION['rental_notice'] = $result['message'];
+            if ($result['message']!=='') $_SESSION['rental_notice'] = $result['message'];
             if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'ERP-Fetch')
                 Http::redirect(self::route($period));
             return self::preview($period,$result['invoice_ids'] ?? []);
@@ -84,11 +87,18 @@ final class InvoiceBatchCard
         $contracts = InvoiceBatch::contracts($db);
         $history = InvoiceBatch::archiveHistory($db,$contracts);
         $archived = InvoiceBatch::archivedInvoices($db,$contracts,$period,$history);
+        $january = $period===JanuaryRentBilling::PERIOD;
+        $release = new RentInvoiceRelease($db);
+        $jobs = $january ? RentInvoiceRelease::jobs($db) : [];
         foreach ($contracts as $contract) {
             $id = (int)$contract['id'];
             $row = InvoiceBatch::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
-            $eligible = $eligible || InvoiceBatch::canSave($row);
-            $body .= self::rows($row,$period);
+            $job=$jobs[$id] ?? null;
+            $selectable=$january ? ($job===null && InvoiceBatch::januaryRelease($row)
+                && ($row['question']=$release->question($row))===null) : InvoiceBatch::canSave($row);
+            if ($job) $row['question']=RentInvoiceRelease::status($job).' '.($job['question'] ?? '');
+            $eligible=$eligible || $selectable;
+            $body .= self::rows($row,$selectable);
         }
         foreach (RentalServices::monthRows($db,$period) as $service) {
             try {
@@ -100,19 +110,21 @@ final class InvoiceBatchCard
             $body .= self::serviceRow($service,$lease,$period);
         }
         $body .= '</tbody></table></div>';
-        if ($eligible) $body .= self::confirm('Подтверждаю сохранение выбранных счетов');
+        if ($eligible) $body .= self::confirm($january
+            ? 'Подтверждаю выпуск выбранных счетов' : 'Подтверждаю сохранение выбранных счетов');
         $body .= '</form>';
-        $title = $period === JanuaryRentBilling::PERIOD ? 'Расчёт счетов за январь' : 'Сформировать за месяц';
-        return RentalUI::modal($title,$body,$eligible ? self::action($form,'Сохранить выбранные') : '',
-            'invoice-list',wide:true,extractForms:false);
+        $title = $january ? ($eligible ? 'Выпуск счетов за январь' : 'Расчёт счетов за январь') : 'Сформировать за месяц';
+        return RentalUI::modal($title,$body,$eligible
+            ? self::action($form,$january ? 'Выставить счета и сохранить черновики' : 'Сохранить выбранные') : '',
+            'invoice-list',wide:true,extractForms:false,returnUrl:$january ? InvoiceBatchRegister::route() : null);
     }
 
-    private static function rows(array $row,string $period): string
+    private static function rows(array $row,bool $selectable): string
     {
         $contract = $row['contract'];
         $id = (int)$contract['id'];
         $number = $contract['number'];
-        $choices = InvoiceBatch::canSave($row) ? '<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
+        $choices = $selectable ? '<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
             .View::e($row['token']).'" aria-label="'.View::e('Выбрать договор '.$number).'"></label>' : '—';
         $contractCell = RentalUI::button($number,'/rental/contract?id='.$id)
             .'<div>'.RentalUI::button('График',self::route($period,$id)).'</div>';
@@ -141,6 +153,13 @@ final class InvoiceBatchCard
                 .'</td><td>'.($invoices ?: '—').'</td><td class="registry-column-text">'.View::e($row['question'] ?? '—').'</td></tr>';
         }
         return $output;
+    }
+
+    public static function resumeRelease(int $id): string
+    {
+        $form='january-release-'.$id;
+        return self::form($form,RentInvoiceRelease::RESUME,JanuaryRentBilling::PERIOD)
+            .PremisesActsCard::hidden('contract_id',(string)$id).self::action($form,'Продолжить выпуск').'</form>';
     }
 
     private static function serviceRow(array $service,array $lease,string $period): string

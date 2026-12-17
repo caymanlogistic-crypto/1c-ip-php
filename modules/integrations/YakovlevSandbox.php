@@ -240,6 +240,32 @@ final class YakovlevSandbox
             closing:['invoice'=>OnecMapping::guid($key)],variableExpense:true);
     }
 
+    public static function rentInvoiceSettings(string $period): array
+    {
+        if (getenv('APP_STAND')!=='ui' || $period!==\Modules\Rental\JanuaryRentBilling::PERIOD) return [];
+        $path=APP_ROOT.'/.local/onec-yakovlev-rent-invoices-'.$period.'.json';
+        if (!is_file($path) || is_link($path) || filesize($path)>65536) return [];
+        $json=file_get_contents($path);
+        $settings=$json===false ? null : json_decode($json,true,12);
+        if (($settings['scope'] ?? null)!=='yakovlev-fixed-rent-invoice-draft'
+            || ($settings['period'] ?? null)!==$period || ($settings['base'] ?? null)!==self::PRODUCTION_BASE
+            || !is_string($settings['profile'] ?? null) || !is_array($settings['contracts'] ?? null)) return [];
+        return $settings;
+    }
+
+    public static function configuredRentInvoice(string $period,int $contract,string $key,int $actor): self
+    {
+        $settings=self::rentInvoiceSettings($period);
+        $entry=$settings['contracts'][$contract] ?? [];
+        if (!$entry) throw new \RuntimeException('Для договора не настроен выпуск счетов фиксированной аренды в 1С.',409);
+        $profile=Config::profile('onec',Config::reference($settings['profile']));
+        if (empty($profile['username']) || empty($profile['password'])) {
+            throw new \RuntimeException('Подключение для выставления счетов за аренду не настроено.',409);
+        }
+        return new self($profile,OnecMapping::guid($entry['item'] ?? null),$actor,production:true,
+            closing:['invoice'=>OnecMapping::guid($key),'rent_invoice'=>true]);
+    }
+
     public static function configuredExpensePreview(array $settings,string $key,int $actor): self
     {
         if (!$settings || ($settings!==self::expensePreviewSettings(\Modules\Rental\VariableExpenseScope::fromInput($settings['type'] ?? null)) && $settings!==self::expenseSettings(\Modules\Rental\VariableExpenseScope::fromInput($settings['type'] ?? null)))) {
@@ -406,6 +432,11 @@ final class YakovlevSandbox
         if ($this->readOnly && $method!=='GET') throw new \RuntimeException('ONEC_PREVIEW_READ_ONLY');
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
         $closing=$this->closing!==[];
+        $rentInvoice=($this->closing['rent_invoice'] ?? false)===true;
+        if ($rentInvoice && $method!=='GET'
+            && ($group!=='invoice' || $method!=='POST' || $posting===false || ($id!==null && $posting!==true))) {
+            throw new \RuntimeException('ONEC_RENT_INVOICE_SCOPE');
+        }
         if ($closing && $method!=='GET' && (!isset($this->closing[$group]) || ($id ?? $body['Ref_Key'] ?? null)!==$this->closing[$group])) {
             throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
         }
@@ -446,7 +477,7 @@ final class YakovlevSandbox
         $label = self::stepLabel($method,$group,$id,$posting);
         $timeout=match (true) {
             $method==='GET'=>90,
-            $this->variableExpense && isset($this->closing[$group])=>120,
+            ($this->variableExpense || $rentInvoice) && isset($this->closing[$group])=>120,
             default=>24,
         };
         $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting,$timeout);

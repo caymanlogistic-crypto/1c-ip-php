@@ -18,6 +18,11 @@ final class InvoiceBatch
         return isset($row['token']) && ($row['documents'][0]['quote']['cycle']['policy'] ?? '') !== JanuaryRentBilling::POLICY;
     }
 
+    public static function januaryRelease(array $row): bool
+    {
+        return isset($row['token']) && ($row['documents'][0]['quote']['cycle']['policy'] ?? '') === JanuaryRentBilling::POLICY;
+    }
+
     public static function contracts(PDO $db): array
     {
         $rows = $db->query("SELECT c.* FROM contracts c WHERE c.status IN ('active','reconciling') AND "
@@ -274,7 +279,7 @@ final class InvoiceBatch
         return $first;
     }
 
-    public static function save(PDO $db, array $actor, array $input): array
+    public static function save(PDO $db, array $actor, array $input,?RentInvoiceRelease $release=null): array
     {
         RegularInvoice::requireAccess(2);
         $period = RegularInvoice::period((string)($input['period'] ?? ''));
@@ -293,7 +298,7 @@ final class InvoiceBatch
         $archived = self::archivedInvoices($db,$contracts,$period,$history);
         $plan = [];
         foreach ($contracts as $id=>$contract) {
-            $row = self::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
+            $row = self::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? [],$release?->issued());
             $token = $choices[$id];
             if (!isset($row['token']) || !hash_equals($row['token'],$token))
                 throw new RuntimeException('Договор № '.$contract['number'].': '.($row['question'] ?? 'изменились условия расчёта.')
@@ -301,10 +306,13 @@ final class InvoiceBatch
             $plan[] = $row;
         }
         FixedRentInvoiceHistory::assertCurrentBatch($db,$plan);
-        foreach ($plan as $row) {
-            if (!self::canSave($row)) {
-                throw new RuntimeException(JanuaryRentBilling::RELEASE_UNAVAILABLE,409);
-            }
+        $january=array_filter($plan,self::januaryRelease(...));
+        if ($january) {
+            if (count($january)!==count($plan)) throw new RuntimeException('Выберите только позиции выпуска январских счетов.',409);
+            $release ??= new RentInvoiceRelease($db);
+            $ids=[];
+            foreach ($plan as $row) $ids[]=$release->reserve($row);
+            return RentInvoiceRelease::commandResult($ids,$actor);
         }
         $ids = [];
         $total = '0.00';

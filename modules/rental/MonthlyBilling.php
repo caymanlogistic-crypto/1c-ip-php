@@ -213,17 +213,19 @@ final class MonthlyBilling {
         if (isset($plan['invoice_targets'])) \App\BillingInvoiceTargets::assertSelection($p,(int)$c['id'],$plan['invoice_targets']);
         $id = \App\BusinessIds::next($p,'invoices',900000);
         $creation=NativeOperatingWriter::begin($p,'invoice',$id,'native-c-monthly','monthly.invoice.create',$date,$plan['key']);
+        $source=$single ? ['regular_invoice'=>$single['source']] : [];
+        $verified=$single['source']['verified_onec'] ?? null;
+        if ($verified) $source['Ref_Key']=$verified['reference'];
         $p->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,coverage_key,source_json,purpose) VALUES(?,?,?,'Аренда',?,?,0,?,?,'active',?,?,?)")->execute([
             $id,
-            'Д-'
-            . $id,
+            $verified['number'] ?? 'Д-'.$id,
             $c['id'],
             $plan['period'],
             $plan['amount'],
             $date,
             $single['due'] ?? InvoiceDueDate::monthlyRent($plan['period']),
             $plan['key'],
-            $single ? Importer::json(['regular_invoice'=>$single['source']]) : '{}',
+            $source ? Importer::json($source) : '{}',
             $single['purpose'] ?? null,
         ]);
         if (isset($plan['invoice_targets'])) foreach($plan['objects'] as $object) {

@@ -41,7 +41,9 @@ final class InvoiceBatchRegister
         }
         $partyNames=$db->query('SELECT id,name FROM parties')->fetchAll(\PDO::FETCH_KEY_PAIR);
         $counts=array_fill_keys(array_keys(self::TABS),0);
-        $planned=0; $plannedTotal='0.00'; $issued=0; $issuedTotal='0.00'; $rows=[];
+        $planned=0; $plannedTotal='0.00'; $issued=0; $issuedTotal='0.00'; $releaseCount=0; $rows=[];
+        $release=new RentInvoiceRelease($db);
+        $jobs=RentInvoiceRelease::jobs($db);
         $detail=(int)($_GET['contract']??0);
         foreach ($contracts as $contract) {
             $id=(int)$contract['id'];
@@ -49,10 +51,17 @@ final class InvoiceBatchRegister
             $contractHistory=$history[$id]??[];
             $imports=$archive[$id]??[];
             $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
-            if (!array_key_exists($number,$plans) && !$posted) continue;
+            $job=$jobs[$id]??null;
+            if (!array_key_exists($number,$plans) && !$posted && !$job) continue;
             $row=InvoiceBatch::row($db,$contract,$period,$imports,$contractHistory);
+            if ($job && !empty($job['invoice_id']) && !$posted) {
+                $posted=[$job['key']=>['id'=>$job['invoice_id'],'number'=>$job['onec']['number'],
+                    'issued'=>$job['quote']['issued'],'periods'=>[self::PERIOD=>$job['quote']['amount']]]];
+            }
             $plan=$plans[$number]??null;
             $status=$posted?'issued':(isset($row['token'])?'ready':'review');
+            $releaseQuestion=$status==='ready' && !$job ? $release->question($row) : null;
+            if ($status==='ready' && !$job && $releaseQuestion===null) $releaseCount++;
             $counts['all']++;
             $counts[$status]++;
             if ($plan!==null) {
@@ -70,9 +79,10 @@ final class InvoiceBatchRegister
             }
             $unconfirmed=$row['unconfirmed_history']??null;
             $question=match (true) {
+                $job!==null=>trim(RentInvoiceRelease::status($job).' '.($job['question'] ?? '')),
                 $status==='issued'=>$plan!==null && bccomp($contractTotal,$plan,2)!==0?'Сверьте сумму и покрытие счёта.'
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
-                $status==='ready'=>'',
+                $status==='ready'=>$releaseQuestion ?? '',
                 $plan===null=>'Нужны подтверждённые сроки и цены аренды.',
                 $unconfirmed!==null=>'ERP не подтвердила, за какие месяцы выставлены прежние счета.',
                 default=>$row['question']??'Сверьте покрытие аренды за январь.',
@@ -84,6 +94,7 @@ final class InvoiceBatchRegister
             $days=self::rentalDays($contract);
             $statusText=match(true) {
                 $status==='issued'=>'Проведён в 1С',
+                $job!==null=>'Выпуск счёта',
                 $status==='ready'=>'Расчёт готов',
                 $plan!==null && $unconfirmed!==null=>'Создание счёта остановлено',
                 default=>'Нужна сверка',
@@ -105,8 +116,9 @@ final class InvoiceBatchRegister
                 if ($unconfirmed) $facts[]=['Счета с неизвестными интервалами в ERP',implode(', ',$unconfirmed)];
                 $body=RentalUI::pairs($facts)
                     .'<div class="panel-section">'.$state.'<div>'.$invoices.'</div></div>';
+                $continue=$job && !in_array($job['state'],['draft','sent'],true) ? InvoiceBatchCard::resumeRelease($id) : '';
                 return RentalUI::reviewModal('Договор № '.$number,$body,
-                    self::link('/rental/contract?id='.$id,'Договор').self::link($report,'Помесячная сверка'),
+                    self::link('/rental/contract?id='.$id,'Договор').self::link($report,'Помесячная сверка').$continue,
                     $menu,returnUrl:$return,fullWidth:true);
             }
             $rows[]=['<strong>'.View::e($roomsText).'</strong>',View::e($name)
@@ -122,7 +134,9 @@ final class InvoiceBatchRegister
         foreach (self::TABS as $key=>$label) $tabs[$key]=[$label,$counts[$key]];
         $context=array_filter(compact('period','schedule'));
         $toolbar=self::link($report,'Помесячная сверка');
-        if ($counts['ready']) $toolbar=self::link($return.'&issue=1','Проверить расчёт',modal:true).$toolbar;
+        if ($counts['ready']) {
+            $toolbar=self::link($return.'&issue=1',$releaseCount ? 'Выпуск счетов' : 'Проверить расчёт',modal:true,green:$releaseCount>0).$toolbar;
+        }
         $summary='<span>Рассчитано <strong>'.$planned.'</strong> на <strong>'.Controller::money($plannedTotal).'</strong></span>'
             .'<span>Проведено в 1С <strong>'.$issued.'</strong> на <strong>'.Controller::money($issuedTotal).'</strong></span>'
             .'<span>Расчёт готов <strong>'.$counts['ready'].'</strong></span>';

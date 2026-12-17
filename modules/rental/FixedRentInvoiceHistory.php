@@ -57,13 +57,21 @@ final class FixedRentInvoiceHistory
     }
 
     /** Read 1C again at confirmation, including invoices which have not reached the archive. */
-    public static function assertCurrent(PDO $db,array $contract,array $months): void
+    public static function assertCurrent(PDO $db,array $contract,array $months,?string $ownKey=null): void
     {
-        self::assertCurrentBatch($db,[['contract'=>$contract,'months'=>$months]]);
+        self::assertCurrentBatch($db,[['contract'=>$contract,'months'=>$months]],$ownKey);
     }
 
-    public static function assertCurrentBatch(PDO $db,array $plan): void
+    public static function assertCurrentBatch(PDO $db,array $plan,?string $ownKey=null): void
     {
+        $release=new RentInvoiceRelease($db);
+        foreach ($plan as $row) {
+            if (!in_array(JanuaryRentBilling::PERIOD,$row['months'],true)) continue;
+            $job=$release->job((int)$row['contract']['id']);
+            if ($job && $job['key']!==$ownKey) {
+                throw new RuntimeException('По договору уже есть операция выпуска январского счёта.',409);
+            }
+        }
         if (getenv('APP_STAND')!=='ui') return;
         $bindings=InvoiceContractAssignment::contractBindings($db);
         $party=$db->prepare('SELECT source_json FROM parties WHERE id=?');
@@ -93,6 +101,7 @@ final class FixedRentInvoiceHistory
             foreach ($records as $record) {
                 $ref=$record['fields']['record']['ДоговорКонтрагента_Key']??'';
                 if (!isset($chunk[$ref])) throw new RuntimeException('1С вернула счёт вне выбранных договоров.',409);
+                if ($ownKey!==null && ($record['fields']['record']['Ref_Key'] ?? null)===$ownKey) continue;
                 $byContract[$ref][]=$record;
             }
             foreach ($chunk as $ref=>$item) {

@@ -81,12 +81,14 @@ final class YakovlevDiadocApi
         },null);
     }
 
-    public function createRentalDraft(string $key,array $identity,array $files,Closure $beforePost,Closure $onDraft): array
+    public function createRentalDraft(string $key,array $identity,array $files,Closure $beforePost,Closure $onDraft,
+        ?string $expectedRecipient=null): array
     {
         $sender=$this->rentalDraftSender();
-        $recipient=YakovlevRentalDraft::recipient($this->closingCounteragents([
-            'myBoxId'=>$sender,'counteragentStatus'=>'IsMyCounteragent','query'=>$identity['inn'],
-        ]),$identity,$sender);
+        $recipient=$this->rentalDraftRecipient($identity);
+        if ($expectedRecipient!==null && $recipient!==$expectedRecipient) {
+            throw new RuntimeException('Ящик получателя в Диадоке изменился.',409);
+        }
         $attachments=YakovlevRentalDraft::attachments($files);
         $beforePost();
         $result=$this->request('POST','/V3/PostMessage',['operationId'=>$key],[
@@ -103,6 +105,14 @@ final class YakovlevDiadocApi
             throw new RuntimeException('Не удалось перечитать созданный черновик.',409);
         }
         return $receipt;
+    }
+
+    public function rentalDraftRecipient(array $identity): string
+    {
+        $sender=$this->rentalDraftSender();
+        return YakovlevRentalDraft::recipient($this->closingCounteragents([
+            'myBoxId'=>$sender,'counteragentStatus'=>'IsMyCounteragent','query'=>$identity['inn'],
+        ]),$identity,$sender);
     }
 
     public function rentalDraftStatus(array $receipt,array $files,?string $signatureKind=null): ?array

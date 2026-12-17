@@ -219,6 +219,8 @@ try {
     expectBatch(!InvoiceBatch::canSave($plan),'A January quote cannot be saved as an ERP-only substitute for 1C release.');
     $current=InvoiceBatch::row($db,$lease,'2027-01',[],$history);
     if (isset($current['token'])) {
+        $accountant=$actorIds['accountant'];
+        $_SESSION=['user_id'=>$accountant,'auth_version'=>(int)Auth::activeUser($accountant)['auth_version']];
         try {
             InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901042=>$current['token']]]);
             throw new LogicException('Expected an unavailable external release to reject an ERP-only save.');
@@ -228,6 +230,7 @@ try {
         }
         expectBatch((int)$db->query("SELECT COUNT(*) FROM invoices WHERE contract_id=901042 AND period='2027-01'")
             ->fetchColumn()===0,'Refusing the release leaves no January invoice.');
+        $_SESSION=['user_id'=>$adminId,'auth_version'=>(int)Auth::activeUser($adminId)['auth_version']];
     }
     FixedRentInvoiceHistory::assertAvailableInRecords($live,$rentRef,$partyRef,['2027-01']);
     $january=$record('УЧ-ЯНВАРЬ','2026-12-16','январь 2027 г.',false);
