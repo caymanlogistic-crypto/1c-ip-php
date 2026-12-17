@@ -46,14 +46,33 @@ final class VariableExpensesPage
     {
         $flag = $_GET['flag'] ?? 'all';
         if (!is_string($flag) || !isset(self::TABS[$flag])) $flag = 'all';
-        if ($this->scope===VariableExpenseScope::Second && ($_GET['settings'] ?? null)==='1') {
+        $export = ($_GET['export'] ?? null)==='xlsx';
+        if ($export && ($this->scope!==VariableExpenseScope::Second || $month!==VariableExpenses::MONTH)) {
+            throw new RuntimeException('Расчёт для выгрузки не найден.',404);
+        }
+        if (!$export && $this->scope===VariableExpenseScope::Second && ($_GET['settings'] ?? null)==='1') {
             return VariableExpenseRulesPage::page($month,$flag);
         }
         $registry = VariableExpenses::registry(DB::pdo(),$month,$this->scope);
-        if (($_GET['report'] ?? null)==='1') return VariableExpenseReportPage::page($month,$registry,$this->scope);
         $batch=$month===VariableExpenses::MONTH ? VariableExpenseIssue::current(DB::pdo(),$this->scope) : [];
-        $busy=in_array($batch['state'] ?? '',['starting','running'],true) && VariableExpenseIssue::busy(DB::pdo(),$batch);
         $jobs=$batch['jobs'] ?? [];
+        $settings=$month===VariableExpenses::MONTH ? YakovlevSandbox::expenseSettings($this->scope) : [];
+        $ready=$settings ? VariableExpenseIssue::selection(
+            array_intersect_key($registry['groups'],$settings['billing']),$jobs,'mass') : [];
+        if ($export) {
+            if (!$registry['summary']['expected']) {
+                throw new RuntimeException('Расчёт для выгрузки не найден.',404);
+            }
+            $workbook=VariableExpensePartTwoExcel::build($registry,$month,$batch,$ready);
+            $filename='Переменные расходы, часть 2 — '.$month.'.xlsx';
+            header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+            header("Content-Disposition: attachment; filename=variable-expenses-part-2-".$month.".xlsx; filename*=UTF-8''".rawurlencode($filename));
+            header('Cache-Control: private, no-store');
+            header('X-Content-Type-Options: nosniff');
+            return $workbook;
+        }
+        if (($_GET['report'] ?? null)==='1') return VariableExpenseReportPage::page($month,$registry,$this->scope);
+        $busy=in_array($batch['state'] ?? '',['starting','running'],true) && VariableExpenseIssue::busy(DB::pdo(),$batch);
         $targets=$batch['targets'] ?? [];
         $rollingBack=($batch['rollback'] ?? false) ? array_fill_keys($targets,true) : [];
         $displayJobs=$jobs;
@@ -64,7 +83,6 @@ final class VariableExpensesPage
                 }
             }
         }
-        $settings=$month===VariableExpenses::MONTH ? YakovlevSandbox::expenseSettings($this->scope) : [];
         $previewSettings=$month===VariableExpenses::MONTH ? YakovlevSandbox::expensePreviewSettings($this->scope) : [];
         $issueEnabled=(bool)$settings;
         $trialContract=$settings['trial_contract'] ?? null;
@@ -73,8 +91,6 @@ final class VariableExpensesPage
         $updBatch=$canManage && $month===VariableExpenses::MONTH ? VariableExpenseUpd::current(DB::pdo(),$this->scope) : [];
         $updBusy=in_array($updBatch['state'] ?? '',['starting','running'],true) && VariableExpenseIssue::busy(DB::pdo(),$updBatch);
         $canUseIssueProfile=static fn(int $id): bool => isset($settings['billing'][$id]) && ($trialContract===null || $trialContract===$id);
-        $ready=$issueEnabled ? VariableExpenseIssue::selection(
-            array_intersect_key($registry['groups'],$settings['billing']),$jobs,'mass') : [];
         $controlJobs=$trialContract===null ? $displayJobs : array_intersect_key($displayJobs,[$trialContract=>true]);
         if ($this->scope===VariableExpenseScope::Second && isset($_GET['explain'])) {
             $id=(int)($_GET['contract'] ?? 0);
@@ -187,7 +203,10 @@ final class VariableExpensesPage
         }
 
         $summary = $registry['summary'];
-        $back = '<a class="btn btn-secondary" href="'.View::e(VariableExpenseReportPage::route($month,$this->scope)).'">Отчёт</a>'
+        $download = $this->scope===VariableExpenseScope::Second && $summary['expected']
+            ? '<a class="btn btn-secondary" href="'.View::e(self::route($month,scope:$this->scope).'&export=xlsx').'" download>Скачать Excel</a>'
+            : '';
+        $back = $download.'<a class="btn btn-secondary" href="'.View::e(VariableExpenseReportPage::route($month,$this->scope)).'">Отчёт</a>'
             .($this->scope===VariableExpenseScope::Second && RoleService::canAdmin(Auth::user())?'<a class="btn btn-secondary" href="'
                 .View::e(VariableExpenseRulesPage::route($month,$flag)).'">Настройки расчёта</a>':'')
             .'<a class="btn btn-secondary" href="'.View::e(DocumentSchedulePage::route($month)).'">Вернуться к графику</a>';

@@ -221,7 +221,52 @@ try {
     } catch (RuntimeException $error) {
         expectPartTwo($error->getCode()===403,'Manager receives a server-side refusal.');
     }
+    $_GET=['export'=>'xlsx'];
+    try {
+        VariableExpensesPage::page($month,$scope);
+        throw new LogicException('Manager downloaded the calculation.');
+    } catch (RuntimeException $error) {
+        expectPartTwo($error->getCode()===403,'The direct workbook route enforces finance access.');
+    }
     $_SESSION=['user_id'=>$accountant,'auth_version'=>1];
+    foreach ([[$month,VariableExpenseScope::First],['2026-12',$scope]] as [$exportMonth,$exportScope]) {
+        try {
+            VariableExpensesPage::page($exportMonth,$exportScope);
+            throw new LogicException('Downloaded an unsupported calculation workbook.');
+        } catch (RuntimeException $error) {
+            expectPartTwo($error->getCode()===404,'The export is limited to the configured part-two period.');
+        }
+    }
+    $workbook=VariableExpensesPage::page($month,$scope);
+    expectPartTwo(str_starts_with($workbook,"PK\x03\x04"),'An accountant can download an XLSX package.');
+    $workbookPath=tempnam(sys_get_temp_dir(),'variable-expense-excel-test-');
+    try {
+        file_put_contents($workbookPath,$workbook);
+        $zip=new ZipArchive();
+        expectPartTwo($zip->open($workbookPath)===true,'Verify the workbook views in the original package.');
+        try {
+            $book=new DOMDocument();
+            expectPartTwo($book->loadXML($zip->getFromName('xl/workbook.xml'),LIBXML_NONET),'Workbook XML is readable.');
+            $tabs=iterator_to_array($book->getElementsByTagName('sheet'));
+            $view=$book->getElementsByTagName('workbookView')->item(0);
+            expectPartTwo(array_map(static fn(DOMElement $tab): string=>$tab->getAttribute('name'),$tabs)
+                ===['Распределение','Строки расчёта']
+                && in_array($tabs[0]->getAttribute('state'),['','visible'],true)
+                && $view?->getAttribute('showSheetTabs')==='1'
+                && $view->getAttribute('activeTab')==='0',
+                'The workbook opens on the visible allocation sheet.');
+        } finally {
+            $zip->close();
+        }
+    } finally {
+        unlink($workbookPath);
+    }
+    $_GET=[];
+    $exportButton='export=xlsx';
+    expectPartTwo(str_contains(VariableExpensesPage::page($month,$scope),$exportButton)
+        && !str_contains(VariableExpensesPage::page($month,VariableExpenseScope::First),$exportButton)
+        && !str_contains(VariableExpensesPage::page('2026-12',$scope),$exportButton),
+        'The export button appears only on the configured part-two registry.');
     $templates=[];
     foreach ([
         'Переменная часть арендной платы (содержание помещения)',
