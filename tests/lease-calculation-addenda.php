@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\DB;
-use Modules\Rental\{AddendumController,Importer,LeaseCalculationAddenda,LeaseRegistry};
+use Modules\Rental\{AddendumController,ArchivedAddendumFile,Importer,LeaseCalculationAddenda,LeaseRegistry};
 
 $db=DB::pdo();
 $schema=(string)$db->query('SELECT DATABASE()')->fetchColumn();
@@ -83,6 +83,15 @@ try {
     $_GET=['contract_id'=>$id];
     if (!str_contains(AddendumController::listing(),'href="/rental/download?id='.$file.'">Скачать подписанный файл</a>')) {
         throw new RuntimeException('An accountant must see a real link to the signed file in the contract history.');
+    }
+    $archive=bin2hex(random_bytes(16));
+    $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
+        VALUES(?,'contract',?,1,?,'Архивное ДС.pdf','test.pdf',REPEAT('0',64),'application/pdf')")
+        ->execute([$archive,$id,ArchivedAddendumFile::KIND]);
+    ArchivedAddendumFile::pin($db,$id,'ДС3',$archive);
+    if (!str_contains(AddendumController::listing(),'href="/rental/download?id='.$archive.'">Скачать архивный PDF</a>')
+        || ArchivedAddendumFile::all($db,$id+1)!==[]) {
+        throw new RuntimeException('Archived evidence remains visible in its contract only, even after the terms change.');
     }
     echo 'PASS: current applied or sourced addendum only, object-specific match, expired, future, cancelled and unapproved excluded.',PHP_EOL;
 } finally {

@@ -153,6 +153,8 @@ final class Documents {
         $guarantee=$kind===DebtFollowUp::FILE;
         $expiry=$kind===ExpiryNotice::FILE;
         $closingAgreement=$kind===FinalSettlement::AGREEMENT_FILE;
+        $archiveAddendum=$kind===ArchivedAddendumFile::KIND
+            ?DirectoryDetails::text($_POST,'archive_addendum',80):null;
         $archivePredecessor=(int)($_POST['archive_predecessor'] ?? 0);
         $archiveLegalBasis=($_POST['archive_legal_basis'] ?? '')==='1';
         $archiveSigned=$archivePredecessor!==0 || $archiveLegalBasis;
@@ -172,7 +174,7 @@ final class Documents {
         elseif($type==='object' && $photo) PremisesInventory::object($id,2);
         else throw new RuntimeException('Неизвестный контекст документа.', 403);
         if (($type==='party')!==($kind===PartyLegalReview::FILE) ||
-            (isset(ContractRevision::KINDS[$kind]) && $type!=='contract') ||
+            ((isset(ContractRevision::KINDS[$kind]) || $archiveAddendum!==null) && $type!=='contract') ||
             (($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn) && $type!=='contract') || ($photo && $type!=='object'))
             throw new RuntimeException('Вид файла не соответствует карточке.',422);
         if (!in_array($kind, [
@@ -181,6 +183,7 @@ final class Documents {
             'lawyer-file',
             'signed-addendum',
             'removed-return-act',
+            ArchivedAddendumFile::KIND,
             PartyLegalReview::FILE,
             ...array_values(PremisesActs::FILE_KINDS),
             PremisesInventory::PHOTO,
@@ -221,6 +224,9 @@ final class Documents {
         }
         $isReturnAct = $kind === ReturnAct::KIND;
         $ext = strtolower(pathinfo($f['name'], PATHINFO_EXTENSION));
+        if ($archiveAddendum!==null && $ext!=='pdf') {
+            throw new RuntimeException('Для истории допсоглашений выберите подписанный PDF.',422);
+        }
         if (!in_array($ext,['doc','docx','pdf'],true)) {
             throw new RuntimeException($isReturnAct?'Поддерживаются файлы PDF, DOC и DOCX.':'Поддерживаются Word и PDF.', $isReturnAct?422:0);
         }
@@ -246,7 +252,7 @@ final class Documents {
         . '.'
         . $ext;
         try {
-            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $agreementDraft, $replaceAgreementDraft, $u, $oneReturn, $archiveSigned, $archivePredecessor, $archiveLegalBasis, &$state) {
+            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $agreementDraft, $replaceAgreementDraft, $u, $oneReturn, $archiveSigned, $archivePredecessor, $archiveLegalBasis, $archiveAddendum, &$state) {
                 $state['stage']='row_lock';
                 if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn || $archiveSigned) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
                 FileOrder::lock($p);
@@ -288,9 +294,10 @@ final class Documents {
                     throw new RuntimeException('Физический возврат не применяется.',409);
                 }
                 $state['stage']='baseline';
-                $baseline = $type === 'contract' && !$serviceDoc && !$guarantee && !$expiry?Evidence::signature($p, $id):null;
+                $baseline = $type === 'contract' && !$serviceDoc && !$guarantee && !$expiry && $archiveAddendum===null?Evidence::signature($p, $id):null;
                 $filename = mb_substr(basename($f['name']), 0, 250);
                 $sha=hash_file('sha256',$f['tmp_name']);
+                if ($archiveAddendum!==null && !ArchivedAddendumFile::accept($p,$r,$archiveAddendum,$sha)) return;
                 if ($archiveSigned) {
                     $previous=Evidence::findLatest($p,'contract',$id,'signed-contract');
                     if ($previous && hash_equals($previous['sha256'],$sha)) {
@@ -378,6 +385,7 @@ final class Documents {
                 ]);
                 $state['stage']='file_order';
                 FileOrder::assign($p, $fid);
+                if ($archiveAddendum!==null) ArchivedAddendumFile::pin($p,$id,$archiveAddendum,$fid);
                 if ($replaceAgreementDraft) FinalSettlement::replaceDraft($p,$u,$r,$fid,$sha);
                 if ($actKind!==false) PremisesActs::pinUpload($p,$fid,$objectId);
                 if ($serviceDoc) RentalServices::pinUpload($p,$fid,$serviceKey);
@@ -400,6 +408,7 @@ final class Documents {
             throw $e;
         }
         $state['stage']='redirect';
+        if ($archiveAddendum!==null) Http::redirect('/rental/documents?contract_id='.$id);
         if ($kind==='lawyer-file' && $type==='document') Http::redirect('/rental/addendum-action?id='.$id.'&action=document.legal');
         if ($kind==='signed-addendum' && $type==='document') Http::redirect('/rental/addendum-action?id='.$id.'&action=document.sign');
         if ($serviceDoc) Http::redirect('/rental/service?id='.$serviceKey);
