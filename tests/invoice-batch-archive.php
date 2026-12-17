@@ -87,7 +87,8 @@ try {
     expectBatch(str_contains($html,'За январь 2027') && str_contains($html,'registry-ui-card--full-width')
         && str_contains($html,'45 000,00 ₽') && str_contains($html,'Требуют сверки'),'January uses the standard full-page register with the contract calculation.');
     expectBatch(str_contains($html,'В архиве 1С счёт за январь не найден')
-        && str_contains($html,'Подготовка заблокирована проверкой истории в ERP.')
+        && str_contains($html,'Создание счёта остановлено')
+        && str_contains($html,'ERP не подтвердила, за какие месяцы выставлены прежние счета.')
         && !str_contains($html,'Нужны оригинал прежнего счёта'),
         'The register distinguishes the archive result from the ERP block without requiring duplicate evidence.');
     $original('УЧ-МЕСЯЦ-НЕИЗВЕСТЕН','Проведён',$partyRef,'расчётный период',$previousContractRef);
@@ -131,6 +132,11 @@ try {
     $row = InvoiceBatch::row($db,$contracts[0],'2027-01',$known[901002]);
     expectBatch(count($row['existing'])===1 && $row['existing'][0]['id']===901003,
         'An archived original and its ERP card must be shown as one bill.');
+    $_GET=['period'=>'2027-01','tab'=>'issued'];
+    $html=InvoiceBatchCard::page();
+    expectBatch(str_contains($html,'Выставлен счёт УЧ-СЧ-52 от 04.12.2026')
+        && !str_contains($html,'/rental/invoice?id=901003'),
+        'The issued invoice number and date remain plain text when it has an ERP card.');
 
     $_SESSION=['user_id'=>$managerId,'auth_version'=>(int)Auth::activeUser($managerId)['auth_version']];
     try {
