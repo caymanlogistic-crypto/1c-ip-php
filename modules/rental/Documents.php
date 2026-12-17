@@ -4,6 +4,18 @@ namespace Modules\Rental;
 use App\{Auth, DB, Http, Audit};
 use RuntimeException;
 final class Documents {
+    public static function approvedContractWord(\PDO $db,int $contractId): ?string
+    {
+        $query=$db->prepare("SELECT f.id,f.filename
+            FROM rental_approvals a JOIN rental_files f ON f.id=a.file_id
+            AND f.entity_type=a.entity_type AND f.entity_id=a.entity_id AND f.kind='lawyer-file'
+            WHERE a.entity_type='contract' AND a.entity_id=? AND a.role='lawyer'");
+        $query->execute([$contractId]);
+        $file=$query->fetch();
+        return $file && in_array(strtolower(pathinfo($file['filename'],PATHINFO_EXTENSION)),['doc','docx'],true)
+            ? $file['id'] : null;
+    }
+
     public static function signedContractLinks(int $contractId,string $label=''): array
     {
         $files=Controller::query("SELECT id,version FROM rental_files WHERE entity_type='contract' AND entity_id=? AND kind='signed-contract' ORDER BY upload_order DESC,id DESC",[$contractId]);
