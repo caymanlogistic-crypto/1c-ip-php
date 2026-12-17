@@ -13,9 +13,11 @@ function expectGrouped(bool $ok,string $why): void
 
 $maintenance=Support::uuid();
 $sewer=Support::uuid();
+$electricity=Support::uuid();
 $templates=[
     'maintenance'=>['item'=>$maintenance,'item_name'=>'Содержание помещения','unit'=>'м²'],
     'sewer'=>['item'=>$sewer,'item_name'=>'Водоотведение','unit'=>'м³'],
+    'electricity'=>['item'=>$electricity,'item_name'=>'Электроэнергия','unit'=>'кВт·ч'],
 ];
 $charge=static fn(string $provider,string $service,string $account,string $amount,string $rate): array=>[
     'provider'=>$provider,'service'=>$service,'account'=>$account,'amount'=>$amount,'rate'=>$rate,
@@ -27,17 +29,20 @@ $primary=[
     $charge('mosvodokanal','sewer','НП18','36.14','60.24'),
     $charge('mosvodokanal','sewer','НП19','38.10','63.50'),
     $charge('pik','sewer','110505600192','12.30','61.50'),
+    $charge('mosenergo','electricity','77660001012162','464.83','8.042970')+[
+        'source_amount'=>'70388.05','source_amount_without_supplier_vat'=>'57695.12','quantity'=>'7173.36',
+    ],
 ];
 $quote=VariableExpensePartTwo::pricing(['304'=>$primary],$templates,[],'5.00','2026-11');
 [$pik,$water,$pikSewer]=$quote['lines'];
-expectGrouped(count($quote['lines'])===3 && $pik['quantity']==='98.892' && $pik['tariff']==='63.49'
+expectGrouped(count($quote['lines'])===4 && $pik['quantity']==='98.892' && $pik['tariff']==='63.49'
     && array_column($pik['expense_parts'],'quantity')===['84.700','14.192'],
     'PIK maintenance from two receipts has one line with the exact sum of quantities.');
 expectGrouped($water['quantity']==='1.200' && $water['tariff']==='61.87' && $water['rooms']===['304']
     && count($water['expense_parts'])===2 && !isset($pikSewer['expense_parts'])
     && $water['print_label']==='Водоотведение · Мосводоканал' && $pikSewer['print_label']==='Водоотведение · ПИК Комфорт',
     'Sewerage with differing rates is combined within Mosvodokanal, with the PIK sewerage kept separate.');
-expectGrouped($quote['total']==='6683.46' && $quote['rounding']['difference']==='0.01',
+expectGrouped($quote['total']==='7171.53' && $quote['rounding']['difference']==='0.01',
     'Consolidation preserves the sum of the previous invoice lines and the existing reconciliation.');
 
 $invoice=Support::uuid();
@@ -48,6 +53,7 @@ $ref=static fn(string $type,string $id): array=>['key'=>$id,'version'=>'TEST','t
 $items=[
     $maintenance=>['Ref_Key'=>$maintenance,'Description'=>'Содержание помещения','Услуга'=>true],
     $sewer=>['Ref_Key'=>$sewer,'Description'=>'Водоотведение','Услуга'=>true],
+    $electricity=>['Ref_Key'=>$electricity,'Description'=>'Электроэнергия','Услуга'=>true],
 ];
 foreach ($items as &$item) $item+=['DataVersion'=>'TEST','IsFolder'=>false,'DeletionMark'=>false];
 unset($item);
@@ -114,9 +120,10 @@ $transport=new class($db,$client) extends VariableExpenseInvoice {
 };
 $job['invoice']=$transport->issue($job);
 $readback=$transport->updSource($job);
-expectGrouped(count($readback['Товары'])===3 && $readback['Товары'][0]['Сумма']==='6278.65'
+expectGrouped(count($readback['Товары'])===4 && $readback['Товары'][0]['Сумма']==='6278.65'
     && $readback['Товары'][0]['СуммаНДС']==='313.93' && $readback['Товары'][1]['Сумма']==='74.24'
-    && $readback['Товары'][1]['СуммаНДС']==='3.72',
+    && $readback['Товары'][1]['СуммаНДС']==='3.72' && $readback['Товары'][3]['Цена']==='9.81'
+    && $readback['Товары'][3]['Сумма']==='464.83' && $readback['Товары'][3]['СуммаНДС']==='23.24',
     'The grouped quantities and exact sums, including summed VAT, reach the posted payment invoice.');
 expectGrouped($transport->issue($job)===$job['invoice'] && $creates===1 && $posts===1,
     'A retry reads the same invoice without duplicate writes.');
@@ -129,7 +136,7 @@ $body=(new ReflectionMethod(VariableExpenseInvoice::class,'body'))->invoke($tran
 $print=(new ReflectionMethod(VariableExpenseInvoice::class,'printData'))->invoke(null,$printJob,$body,$job['invoice']['number']);
 $invoiceHtml=VariableExpensePrint::html($db,$print);
 expectGrouped(str_contains($invoiceHtml,'98,892') && str_contains($invoiceHtml,'74,24')
-    && str_contains($invoiceHtml,'Всего наименований 3'),
+    && str_contains($invoiceHtml,'Всего наименований 4') && str_contains($invoiceHtml,'9,81'),
     'The invoice PDF template prints the grouped lines and the confirmed amounts.');
 if (class_exists(\Dompdf\Dompdf::class)) {
     expectGrouped(str_starts_with(Documents::renderPdf($invoiceHtml),'%PDF-'),'The grouped invoice can be rendered as a PDF.');
@@ -143,10 +150,11 @@ $sample=['Posted'=>true,'DeletionMark'=>false,'Организация_Key'=>Onec
     'СчетУчетаРасчетовПоАвансам_Key'=>Support::uuid()];
 $accounts=['Субконто_Type'=>'StandardODATA.Catalog_НоменклатурныеГруппы','СчетДоходов_Key'=>Support::uuid(),
     'СчетРасходов_Key'=>Support::uuid(),'Субконто'=>Support::uuid(),'СчетУчетаНДСПоРеализации_Key'=>Support::uuid()];
-$sample['Услуги']=array_map(static fn(string $id): array=>['Номенклатура_Key'=>$id,'СтавкаНДС'=>'НДС5']+$accounts,[$maintenance,$sewer]);
-$sale=Support::decode(OnecMapping::json(YakovlevClosingSale::body($intent,$updBasis,$readback,[$maintenance=>$sample,$sewer=>$sample])));
-expectGrouped(count($sale['Услуги'])===3 && $sale['Услуги'][0]['Количество']==='98.892'
+$sample['Услуги']=array_map(static fn(string $id): array=>['Номенклатура_Key'=>$id,'СтавкаНДС'=>'НДС5']+$accounts,[$maintenance,$sewer,$electricity]);
+$sale=Support::decode(OnecMapping::json(YakovlevClosingSale::body($intent,$updBasis,$readback,[$maintenance=>$sample,$sewer=>$sample,$electricity=>$sample])));
+expectGrouped(count($sale['Услуги'])===4 && $sale['Услуги'][0]['Количество']==='98.892'
     && $sale['Услуги'][1]['Сумма']==='74.24' && $sale['Услуги'][1]['СуммаНДС']==='3.72'
+    && $sale['Услуги'][3]['Цена']==='9.81' && $sale['Услуги'][3]['СуммаНДС']==='23.24'
     && $sale[YakovlevClosingSale::ADVANCE_METHOD]===YakovlevClosingSale::DO_NOT_OFFSET_ADVANCES,
     'The closing document uses the same grouped lines as the payment invoice.');
 
@@ -156,21 +164,23 @@ $seller=['name'=>'ИП Пример','inn'=>'390613939405','surname'=>'Прим�
 $buyer=['name'=>'ООО Учебное','inn'=>'1234567890','kpp'=>'123456789','address'=>'Учебный адрес',
     'edo'=>'2BM-1234567890-123456789-202601110000000000001'];
 $xmlLines=$updBasis['lines'];
-foreach ($xmlLines as $index=>&$line) $line['unit']=$index===0?'055':'113';
+foreach ($xmlLines as $index=>&$line) $line['unit']=['055','113','113','245'][$index];
 unset($line);
 $xml=YakovlevReferenceDocuments::closingUpd($intent,['Number'=>'TEST-UPD'],['Number'=>'TEST-SALE'],[
     'lines'=>$xmlLines,'reference'=>['contract_number'=>'143','contract_date'=>'2026-01-15','rent'=>compact('seller','buyer'),
-        'lines'=>[['code'=>'1'],['code'=>'2'],['code'=>'2']]],
+        'lines'=>[['code'=>'1'],['code'=>'2'],['code'=>'2'],['code'=>'3']]],
 ]);
 $doc=new DOMDocument();
 expectGrouped($doc->loadXML($xml,LIBXML_NONET),'The UPD XML opens.');
 $xp=new DOMXPath($doc);
-expectGrouped($xp->evaluate('count(//СведТов)')===3.0
+expectGrouped($xp->evaluate('count(//СведТов)')===4.0
     && $xp->evaluate('string(//СведТов[1]/@КолТов)')==='98.892'
     && $xp->evaluate('string(//СведТов[2]/@КолТов)')==='1.2'
     && $xp->evaluate('string(//СведТов[2]/@СтТовБезНДС)')==='74.24'
     && $xp->evaluate('string(//СведТов[2]/СумНал/СумНал)')==='3.72'
-    && $xp->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')==='6683.46',
+    && $xp->evaluate('string(//СведТов[4]/@ЦенаТов)')==='9.81'
+    && $xp->evaluate('string(//СведТов[4]/СумНал/СумНал)')==='23.24'
+    && $xp->evaluate('string(//ВсегоОпл/@СтТовУчНалВсего)')==='7171.53',
     'UPD XML has the same grouped quantity, sum and VAT as the posted invoice.');
 
 $remote['Posted']=false;
