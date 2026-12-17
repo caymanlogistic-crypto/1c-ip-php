@@ -347,8 +347,10 @@ final class VariableExpenseRulesPage
                     $charges=self::amount($line['source_amount']);
                     if ($rule['provider']==='mosenergo') {
                         $decimal=static fn(string $number):string=>str_replace('.',',',rtrim(rtrim($number,'0'),'.'));
+                        if (isset($line['source_amount_without_supplier_vat'])) $charges.=' с НДС поставщика 22%';
                         $charges.='<br>'.View::e($decimal(bcadd($line['quantity'],'0',6)).' кВт·ч × '
-                            .$decimal(bcadd($line['rate'],'0',6)).' ₽/кВт·ч');
+                            .$decimal(bcadd($line['rate'],'0',6)).' ₽/кВт·ч'
+                            .(isset($line['source_amount_without_supplier_vat'])?' без НДС поставщика':''));
                     }
                     if (bccomp($line['source_correction'],'0',2)!==0) $charges.='<br>Корректировка '.self::amount($line['source_correction']);
                     $net=bcadd($line['amount'],$line['correction'],2);

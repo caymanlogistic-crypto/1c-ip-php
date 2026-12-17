@@ -10,6 +10,7 @@ use RuntimeException;
 final class VariableExpensePartTwo
 {
     public const TARIFF_HOLD='Выпуск приостановлен';
+    private const MES_SUPPLIER_VAT_FACTOR='1.22';
     // «Коэффициент переменных расходов», строки 67–88. Площадь для сдачи и база
     // нормируются отдельно от кадастровой площади. ЛС ПИК указан без общего префикса.
     private const OFFICES = [
@@ -189,6 +190,11 @@ final class VariableExpensePartTwo
                 if (!is_string($row[$field] ?? null) || !preg_match('/^-?[0-9]{1,14}(?:\.[0-9]{1,6})?$/D',$row[$field])) return $fallback;
             }
             if (bccomp($row['amount'],'0',2)<0 || bccomp($row['rate'],'0',6)<=0 || bccomp($row['quantity'],'0',6)<=0) return $fallback;
+            if ($provider==='mosenergo') {
+                $row['amount_without_supplier_vat']=$row['amount'];
+                $row['amount']=self::mesWithSupplierVat($row['amount']);
+                $row['correction']=self::mesWithSupplierVat($row['correction']);
+            }
             $amount=bcadd($amount,$row['amount'],2);
             $adjustment=bcadd($adjustment,$row['correction'],2);
             $rows[]=['service'=>$kind]+$row;
@@ -197,6 +203,12 @@ final class VariableExpensePartTwo
             'amount'=>$amount,'adjustment'=>$adjustment,'payable'=>UpdEvidence::money($proof['payable'] ?? null),
             'rows'=>$rows,'document'=>$file['document'],'number'=>$file['number'],'date'=>$file['document_date'],
             'note'=>'Первичный документ сверён.']);
+    }
+
+    private static function mesWithSupplierVat(string $net): string
+    {
+        $gross=bcmul($net,self::MES_SUPPLIER_VAT_FACTOR,4);
+        return bcadd($gross,bccomp($gross,'0',4)<0?'-0.005':'0.005',2);
     }
 
     public static function sourceId(array $rule): string
@@ -249,6 +261,7 @@ final class VariableExpensePartTwo
                     'source_amount'=>$row['amount'],'source_correction'=>$row['correction'],
                     'allocated_month'=>self::share($row['amount'],$rule,0,$monthDays,$monthDays),
                     'vat'=>bcsub($gross,bcadd($net,$correction,2),2),'gross'=>$gross]);
+                if (isset($row['amount_without_supplier_vat'])) $line['source_amount_without_supplier_vat']=$row['amount_without_supplier_vat'];
                 $lines[$key]=$line;
                 $explanation[$ruleId]['lines'][]=$line;
             }
@@ -286,11 +299,10 @@ final class VariableExpensePartTwo
 
     private static function invoiceRate(array $row,string $month): string
     {
-        $rate=$row['rate'];
-        if ($month==='2026-11' && $row['provider']==='mosenergo' && bccomp($rate,'8.04297',6)===0) {
-            return '8.05';
+        if ($month===VariableExpenses::MONTH && $row['provider']==='mosenergo' && isset($row['source_amount_without_supplier_vat'])) {
+            return bcadd(bcdiv($row['source_amount'],$row['quantity'],8),'0.005',2);
         }
-        return $rate;
+        return $row['rate'];
     }
 
     private static function mesTariffProblem(array $row,string $rate): ?string
