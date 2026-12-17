@@ -18,6 +18,7 @@ final class FinalSettlement
     public const AGREEMENT='closing.agreement';
     public const AGREEMENT_FILE='closing-agreement';
     public const DRAFT_FILE='closing-agreement-draft';
+    public const REPLACE_DRAFT='closing.replace-agreement-draft';
     public const SUBMIT_AGREEMENT='closing.submit-agreement';
     public const REVIEW_AGREEMENT='closing.review-agreement';
     public const RETURN_AGREEMENT='closing.return-agreement';
@@ -76,11 +77,22 @@ final class FinalSettlement
         return Evidence::findLatest($db,'contract',(int)$contract['id'],self::DRAFT_FILE);
     }
 
-    public static function draftUpload(PDO $db,array $contract): void
+    public static function draftUpload(PDO $db,array $contract,bool $replace=false): void
     {
-        if (!in_array(self::agreementProgress($db,$contract)['state'] ?? '',['draft','returned'],true)) {
+        $allowed=$replace?['legal']:['draft','returned'];
+        if (!in_array(self::agreementProgress($db,$contract)['state'] ?? '',$allowed,true)) {
+            if ($replace) throw new RuntimeException('Юрист может заменить проект на этапе проверки.',409);
             throw new RuntimeException('Проект можно заменить на этапе подготовки или доработки.',409);
         }
+    }
+
+    public static function replaceDraft(PDO $db,array $actor,array $contract,string $fileId,string $sha): void
+    {
+        $id=(int)$contract['id'];
+        $before=self::read($db,$id);
+        $review=array_replace($before['agreement_review'],['file_id'=>$fileId,'sha256'=>$sha]);
+        self::saveBasis($db,$actor,self::REPLACE_DRAFT,$id,'agreement_review',$before,$review);
+        $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
     }
 
     private static function reviewAgreement(PDO $db,array $actor,string $action,array $contract,array $input): array

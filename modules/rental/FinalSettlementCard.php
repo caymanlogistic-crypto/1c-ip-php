@@ -147,7 +147,8 @@ final class FinalSettlementCard
             if ($draft) $body.='<div class="demo-row">'.self::link($id,FinalSettlement::SUBMIT_AGREEMENT).'</div>';
         }
         if (in_array($user['role'],['lawyer','admin'],true) && Auth::can('rental.approve.legal') && $progress['state']==='legal') {
-            $body.='<div class="demo-row">'.self::link($id,FinalSettlement::REVIEW_AGREEMENT)
+            $body.=AuxController::uploadForm($contract,FinalSettlement::REPLACE_DRAFT,'Заменить проект соглашения')
+                .'<div class="demo-row">'.self::link($id,FinalSettlement::REVIEW_AGREEMENT)
                 .self::link($id,FinalSettlement::RETURN_AGREEMENT).'</div>';
         }
         return $body;
