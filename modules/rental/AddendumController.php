@@ -87,12 +87,27 @@ final class AddendumController {
             $actions.=RentalUI::button('ДС на ручной сверке','/rental/documents?review=manual');
         }
         $sourceNote='';
-        if ($c && !$manualReview && $c['status']==='active') {
-            $current=LeaseCalculationAddenda::byContract(DB::pdo(),[$c],date('Y-m-d'))[$id] ?? [];
-            $referenced=array_diff($current,array_keys($recorded));
+        if ($c && !$manualReview) {
+            $archived=ArchivedAddendumFile::all(DB::pdo(),$id);
+            foreach ($archived as $label=>$file) {
+                $rows[]=[
+                    View::e('ДС №'.substr($label,strlen('ДС'))).'<div>'
+                        .Controller::link('/rental/download?id='.$file['id'],'Скачать архивный PDF').'</div>',
+                    'Подписанный файл из архива','—','—',
+                ];
+            }
+            $referenced=ArchivedAddendumFile::references(DB::pdo(),$c,array_keys($recorded));
             if ($referenced) {
                 $sourceNote=RentalUI::alert('ДС по действующим условиям: '.implode(', ',$referenced),
-                    'Номер указан в исходном реестре. Отдельной карточки этого соглашения в истории пока нет.');
+                    'Номер указан в исходном реестре.');
+                $user=Auth::user();
+                if (in_array($user['role'],['manager','admin'],true) && Auth::can('rental.write')
+                    && (empty($user['grants_configured']) || $user['role']==='admin'
+                        || (!empty($user['workflow_role']) && \App\PagePolicy::level('rental.contracts-active',$user)>=2))) {
+                    foreach (array_diff($referenced,array_keys($archived)) as $label) {
+                        $sourceNote.=ArchivedAddendumFile::form($c,$label);
+                    }
+                }
             }
         }
         return RentalUI::modal(($manualReview?'ДС на ручной сверке':($c?'История допсоглашений':'Допсоглашения'))

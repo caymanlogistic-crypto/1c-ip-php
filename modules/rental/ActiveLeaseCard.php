@@ -24,6 +24,13 @@ final class ActiveLeaseCard
             .RentalUI::button('История допсоглашений','/rental/documents?contract_id='.$id);
         $links=Documents::signedContractLinks($id);
         if ($links) $documents.='<div class="demo-row">'.implode(' ',$links).'</div>';
+        if ($canManage && $managed && !$contract['signed']) {
+            $word=Documents::approvedContractWord(DB::pdo(),$id);
+            if ($word) {
+                $documents.='<div class="demo-row"><a class="btn btn-secondary" href="/rental/download?id='
+                    .View::e($word).'">Скачать согласованный Word договора</a></div>';
+            }
+        }
         $delivery=Delivery::presentation(DB::pdo(),'contract',$id);
         if ($delivery && $delivery['message']!=='') {
             $documents.=RentalUI::alert('Документы и доставка',$delivery['message'],$delivery['error']?'error':'info');
