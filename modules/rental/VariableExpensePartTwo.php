@@ -241,8 +241,18 @@ final class VariableExpensePartTwo
                 $key=$sourceId.':'.$index;
                 if (isset($lines[$key])) throw new \LogicException('Наложение правил распределения строки '.$key);
                 $positive=bccomp($row['correction'],'0',2)>0?$row['correction']:'0.00';
-                $net=self::share($row['amount'],$rule,$before,$days,$monthDays);
                 $correction=self::share($positive,$rule,$before,$days,$monthDays);
+                $allocatedQuantity=null;
+                if ($rule['provider']==='mosenergo' && isset($row['amount_without_supplier_vat'])) {
+                    $price=self::mesInvoiceRate($row['amount'],$row['quantity']);
+                    $allocatedQuantity=self::share($row['quantity'],$rule,$before,$days,$monthDays,scale:3);
+                    $monthQuantity=self::share($row['quantity'],$rule,0,$monthDays,$monthDays,scale:3);
+                    $net=bcadd(bcmul($allocatedQuantity,$price,5),'0.005',2);
+                    $monthNet=bcadd(bcmul($monthQuantity,$price,5),'0.005',2);
+                } else {
+                    $net=self::share($row['amount'],$rule,$before,$days,$monthDays);
+                    $monthNet=self::share($row['amount'],$rule,0,$monthDays,$monthDays);
+                }
                 if ($isWater && bccomp($net,'0',2)>0 && $service!=='hot_water') {
                     // Одноимённые строки с тем же объёмом из разных источников требуют сверки
                     // основания. Разные физические объёмы и разные виды воды сохраняются.
@@ -259,9 +269,11 @@ final class VariableExpensePartTwo
                 $line=array_replace($rule,['service'=>$service,'rate'=>$row['rate'],'quantity'=>$row['quantity'],
                     'amount'=>$net,'correction'=>$correction,'pdf'=>$receipt['pdf'],'account'=>$receipt['account'],'source_line'=>$key,
                     'source_amount'=>$row['amount'],'source_correction'=>$row['correction'],
-                    'allocated_month'=>self::share($row['amount'],$rule,0,$monthDays,$monthDays),
-                    'vat'=>bcsub($gross,bcadd($net,$correction,2),2),'gross'=>$gross]);
-                if (isset($row['amount_without_supplier_vat'])) $line['source_amount_without_supplier_vat']=$row['amount_without_supplier_vat'];
+                    'allocated_month'=>$monthNet,'vat'=>bcsub($gross,bcadd($net,$correction,2),2),'gross'=>$gross]);
+                if ($allocatedQuantity!==null) {
+                    $line['allocated_quantity']=$allocatedQuantity;
+                    $line['source_amount_without_supplier_vat']=$row['amount_without_supplier_vat'];
+                }
                 $lines[$key]=$line;
                 $explanation[$ruleId]['lines'][]=$line;
             }
@@ -269,12 +281,14 @@ final class VariableExpensePartTwo
         return ['lines'=>$lines,'needs'=>array_values($needs),'explanation'=>$explanation];
     }
 
-    private static function share(string $source,array $rule,int $before,int $days,int $monthDays): string
+    private static function share(string $source,array $rule,int $before,int $days,int $monthDays,int $scale=2): string
     {
         $numerator=bcmul($source,$rule['numerator'],12);
         $denominator=bcmul($rule['denominator'],(string)$monthDays,6);
-        $cumulative=static fn(int $d): string => bcadd(bcdiv(bcmul($numerator,(string)$d,12),$denominator,12),'0.005',2);
-        return bcsub($cumulative($before+$days),$cumulative($before),2);
+        $halfUnit=$scale===3?'0.0005':'0.005';
+        // Round the cumulative allocation to keep both sides of a lease change equal to the full month.
+        $cumulative=static fn(int $d): string => bcadd(bcdiv(bcmul($numerator,(string)$d,12),$denominator,12),$halfUnit,$scale);
+        return bcsub($cumulative($before+$days),$cumulative($before),$scale);
     }
 
     public static function sum(array $lines,bool $withCorrection=false): string
@@ -300,9 +314,14 @@ final class VariableExpensePartTwo
     private static function invoiceRate(array $row,string $month): string
     {
         if ($month===VariableExpenses::MONTH && $row['provider']==='mosenergo' && isset($row['source_amount_without_supplier_vat'])) {
-            return bcadd(bcdiv($row['source_amount'],$row['quantity'],8),'0.005',2);
+            return self::mesInvoiceRate($row['source_amount'],$row['quantity']);
         }
         return $row['rate'];
+    }
+
+    private static function mesInvoiceRate(string $amount,string $quantity): string
+    {
+        return bcadd(bcdiv($amount,$quantity,8),'0.005',2);
     }
 
     private static function mesTariffProblem(array $row,string $rate): ?string
@@ -326,7 +345,10 @@ final class VariableExpensePartTwo
             $problem=self::mesTariffProblem($row,$rate);
             if ($problem!==null) throw new RuntimeException($problem,409);
             $expected=bcadd($expected,$row['gross'],2);
-            $quantity=OnecMapping::expenseQuantity(bcdiv($net,$rate,8));
+            $quantity=$row['allocated_quantity'] ?? OnecMapping::expenseQuantity(bcdiv($net,$rate,8));
+            if (isset($row['allocated_quantity']) && bccomp($row['correction'],'0',2)>0) {
+                $quantity=bcadd($quantity,OnecMapping::expenseQuantity(bcdiv($row['correction'],$rate,8)),3);
+            }
             if (bccomp($quantity,'0',3)<=0) continue;
             $template=$templates[$row['service']] ?? $catalog[$row['service']] ?? null;
             if (!$template) throw new RuntimeException('Для услуги из квитанции надо сверить наименование в 1С.',409);
