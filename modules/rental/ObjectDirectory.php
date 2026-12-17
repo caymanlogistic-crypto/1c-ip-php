@@ -202,6 +202,7 @@ final class ObjectDirectory
         $body=DirectoryUi::pairs([
             ['Внутренний номер / название',$object['name']],
             ['Номер по документам здания',$details['building_room_number'] ?? '—'],['Тип',$object['type']],['Этаж',$object['floor']],['Площадь сдачи, м²',DirectoryUi::area($object['area'])],
+            ...(!empty($details[ObjectPlan::INTERNAL_NUMBER])?[['Обозначение в договоре','Внутренний №'.$object['name'].' и границы на плане']]:[]),
             ['Кадастровый объект',$object['cadastral']],['Кадастровая площадь, м²',DirectoryUi::area($object['parent_area'])],
             ['Состояние',$facts['status'],$facts['free']],['Дата освобождения',$facts['free']?($object['free_since']?Documents::dateText($object['free_since']):'Не указана'):'—'],
             ['Простой',$facts['free']?($facts['idleUnknown'] ?: ($facts['days']===null?'Указать дату':ObjectFacts::days($facts['days']))):'—',$facts['free'] && !$facts['idleUnknown']],['Последний арендатор',$facts['previous'] ?: '—'],
@@ -265,6 +266,10 @@ final class ObjectDirectory
             .'<select class="field-select field-input" name="cadastre_id" required>'.$parentOptions.'</select></label>'
             .DirectoryUi::input('name','Внутренний номер / название',$object['name'] ?? '','text',true)
             .DirectoryUi::input('building_room_number','Номер по документам здания',$details['building_room_number'] ?? '')
+            .'<input type="hidden" name="'.ObjectPlan::INTERNAL_NUMBER.'" value="0">'
+            .'<label class="registry-ui-checkbox"><input type="checkbox" name="'.ObjectPlan::INTERNAL_NUMBER.'" value="1"'
+            .(!empty($details[ObjectPlan::INTERNAL_NUMBER])?' checked':'')
+            .'><span>В экспликации номера нет. В договоре использовать внутренний номер и план с границами.</span></label>'
             .DirectoryUi::select('type','Тип',array_combine($types,$types),$object['type'] ?? 'Офис')
             .'<div class="registry-ui-modal-grid registry-ui-modal-grid--reading">'.DirectoryUi::input('floor','Этаж',$object['floor'] ?? '','text',true)
             .DirectoryUi::input('area','Площадь сдачи, м²',$object['area'] ?? '','number',true).'</div>'

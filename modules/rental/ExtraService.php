@@ -50,6 +50,7 @@ final class ExtraService {
             if ($old)Service::version($old, $in);
             $fields = [
             ];
+            $directoryAudit=[];
             if ($table === 'parties') {
                 if ($old && WorkspaceReset::hidden($old))throw new RuntimeException('Контрагент не найден.',404);
                 if (!DirectoryRules::canEditPartyPassport($id,$u['role']) && array_key_exists('passport',$in)) {
@@ -180,9 +181,20 @@ final class ExtraService {
                 DirectoryDetails::store($p,$table,$id,$details);
             }
             if ($table==='rental_objects') {
-                if (array_key_exists('building_room_number',$in)) {
+                if (array_key_exists('building_room_number',$in) || array_key_exists(ObjectPlan::INTERNAL_NUMBER,$in)) {
                     $details=DirectoryDetails::read($p,$table,$id);
-                    $details['building_room_number']=DirectoryDetails::text($in,'building_room_number',150);
+                    if (array_key_exists('building_room_number',$in)) {
+                        $details['building_room_number']=DirectoryDetails::text($in,'building_room_number',150);
+                    }
+                    if (array_key_exists(ObjectPlan::INTERNAL_NUMBER,$in)) {
+                        $internal=DirectoryRules::boolean($in[ObjectPlan::INTERNAL_NUMBER]);
+                        if ($internal && empty($details['building_room_number']) && ($fields['type']!=='Офис'
+                            || !ObjectPlan::hasRoomBoundaries($in['object_plan'] ?? DirectoryDetails::read($p,'object_plan',$id)))) {
+                            throw new RuntimeException('Для внутреннего номера загрузите план офиса с границами помещения.',422);
+                        }
+                        $details[ObjectPlan::INTERNAL_NUMBER]=(bool)$internal && empty($details['building_room_number']);
+                        $directoryAudit[ObjectPlan::INTERNAL_NUMBER]=$details[ObjectPlan::INTERNAL_NUMBER];
+                    }
                     DirectoryDetails::store($p,$table,$id,$details);
                 }
                 if (isset($in['object_plan'])) DirectoryDetails::store($p,'object_plan',$id,$in['object_plan']);
@@ -220,7 +232,7 @@ final class ExtraService {
             . $table
             . ' #'
             . $id);
-            Audit::record($action, $table, $id, $old, $fields);
+            Audit::record($action, $table, $id, $old, $fields+$directoryAudit);
             return [
                 'id' => $id,
                 'message' => $message
