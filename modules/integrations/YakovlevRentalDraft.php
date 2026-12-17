@@ -126,12 +126,12 @@ final class YakovlevRentalDraft
         return $matches[0];
     }
 
-    public static function outgoingStatus(array $document,string $messageId,string $entityId,string $recipient): string
+    public static function outgoingStatus(array $document,string $messageId,string $entityId,string $recipient,string $kind='document'): string
     {
         if (self::box($document['MessageId']??null)!==$messageId || self::box($document['EntityId']??null)!==$entityId
             || self::box($document['CounteragentBoxId']??null)!==$recipient
             || ($document['DocumentDirection']??null)!=='Outbound' || empty($document['SendTimestampTicks'])
-            || !in_array($document['TypeNamedId']??null,['Nonformalized','SupplementaryAgreement'],true)
+            || !in_array($document['TypeNamedId']??null,['Nonformalized',$kind==='contract'?'Contract':'SupplementaryAgreement'],true)
             || !empty($document['IsDeleted'])) {
             throw new RuntimeException('Диадок не подтвердил исходящее соглашение в указанном ящике.',409);
         }

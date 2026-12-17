@@ -41,6 +41,15 @@ final class Occupancy
                 AND c.start_date<=requested_period.ends_on AND c.end_date>=requested_period.starts_on))';
     }
 
+    public static function committedLease(): string
+    {
+        return "(c.status='active' OR (c.status IN ('legal','returned','accounting','approved','sent') AND EXISTS (
+            SELECT 1 FROM rental_facts revision_hold
+            WHERE revision_hold.namespace='directory_contract_revision' AND revision_hold.source_key=CAST(c.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_ai_ci
+                AND revision_hold.operative=1 AND revision_hold.fact_json->>'$.retain_occupancy'='true'
+        )))";
+    }
+
     public static function pendingReconciliation(string $start,bool $planning): string
     {
         $released='(c.finish_date<'.$start.' AND c.return_confirmed<'.$start.')';
@@ -101,7 +110,7 @@ final class Occupancy
             WHERE '.ContractOccupancy::contractPredicate('co').' AND '.self::beforeOwnerRelease()." AND (? IS NULL OR co.object_id=?)
             AND NOT (COALESCE(c.signed,0)=0 AND COALESCE(c.source_json->>'$.expiry_origin.mode','')='retained')
             AND ((".self::pendingReconciliation('requested_period.starts_on',false).")
-                OR (c.status='active' AND ".self::overlapsRequestedPeriod().')
+                OR (".self::committedLease().' AND '.self::overlapsRequestedPeriod().')
                 OR '.self::expiredWithoutReturn('COALESCE(t.end_date,c.end_date)','requested_period.starts_on','requested_period.starts_on').')
             ORDER BY (c.status=\'reconciling\' OR (COALESCE(t.end_date,c.end_date)<requested_period.starts_on
                 AND c.return_confirmed IS NULL)) DESC,c.id DESC',[$date,$date,$date,$object,$object]);

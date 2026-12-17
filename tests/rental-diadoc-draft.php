@@ -95,7 +95,11 @@ try {
     check(YakovlevRentalDraft::outgoingStatus($agreement,$out,$main,$buyer)==='signed',
         'A matched outgoing addendum can use the dedicated Diadoc document type.');
     rejected(fn()=>YakovlevRentalDraft::outgoingStatus($agreement,$out,$main,$other));
-    rejected(fn()=>YakovlevRentalDraft::outgoingStatus(array_replace($signed,['TypeNamedId'=>'Contract']),$out,$main,$buyer));
+    $contract=array_replace($signed,['TypeNamedId'=>'Contract','RecipientResponseStatus'=>'RecipientSignatureRequestRejected']);
+    check(YakovlevRentalDraft::outgoingStatus($contract,$out,$main,$buyer,'contract')==='rejected',
+        'A matched outgoing contract retains the refusal when sent with the dedicated Diadoc type.');
+    rejected(fn()=>YakovlevRentalDraft::outgoingStatus($contract,$out,$main,$buyer));
+    rejected(fn()=>YakovlevRentalDraft::outgoingStatus($agreement,$out,$main,$buyer,'contract'));
 } finally {
     foreach ($files as $file) unlink($file['path']);
 }

@@ -15,7 +15,7 @@ final class Availability {
         $planning=$futureLease && $start>date('Y-m-d');
         foreach (Controller::query($contracts." AND c.id<>? AND ((c.id<>? AND "
             .Occupancy::pendingReconciliation('requested_period.starts_on',$planning)
-            .") OR c.status='active' AND ".Occupancy::overlapsRequestedPeriod().')',
+            .') OR '.Occupancy::committedLease().' AND '.Occupancy::overlapsRequestedPeriod().')',
             [$start,$end,$start,$except ?? 0,$predecessor ?? 0]) as $row) $busy[$row['object_id']]=true;
         foreach (Controller::query($contracts.' AND c.id<>? AND c.id<>? AND '
             .Occupancy::expiredWithoutReturn(Occupancy::boundary('end_date','co','c',Occupancy::RETURN_CHECK_DATE),Occupancy::RETURN_CHECK_DATE,'requested_period.starts_on'),

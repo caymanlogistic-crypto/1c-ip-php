@@ -231,7 +231,7 @@ final class Service {
             if ($q->fetchColumn())throw new RuntimeException('Ожидается акт возврата исключённого помещения.');
             $q = $p->prepare('SELECT c.id FROM contract_objects co JOIN contracts c ON c.id=co.contract_id'.Occupancy::REQUESTED_PERIOD
                 .' WHERE '.\App\ContractOccupancy::contractPredicate('co').' AND '.Occupancy::beforeOwnerRelease()
-                ." AND co.object_id=? AND c.status='active' AND ".Occupancy::overlapsRequestedPeriod().' AND c.id<>? LIMIT 1 FOR UPDATE');
+                .' AND co.object_id=? AND '.Occupancy::committedLease().' AND '.Occupancy::overlapsRequestedPeriod().' AND c.id<>? LIMIT 1 FOR UPDATE');
             $q->execute([
                 $start,
                 $end,

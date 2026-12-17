@@ -172,6 +172,11 @@ final class PacketEdoDelivery
 
     public static function notice(?array $intent): string
     {
+        $observation=json_decode($intent['receipt_json'] ?? 'null',true)['observation']['status'] ?? null;
+        if (($intent['entity_type']??null)==='contract') {
+            if ($observation==='rejected') return 'Контрагент отказал в подписи в Диадоке.';
+            if ($observation==='revoked') return 'Пакет аннулирован в Диадоке.';
+        }
         return match($intent['status'] ?? '') {
             'draft'=>'Пакет в черновиках Диадока. Проверьте и отправьте его из Диадока.',
             'accepted'=>'Диадок подтвердил отправку пакета.',
@@ -185,6 +190,19 @@ final class PacketEdoDelivery
     {
         return $intent!==null && in_array($intent['status'],['draft','accepted','claimed','unknown'],true)
             && !empty(json_decode($intent['receipt_json'] ?? '[]',true)['draft_id']);
+    }
+
+    public static function endedForRevision(PDO $db,array $contract): bool
+    {
+        $intent=self::latest($db,'contract',(int)$contract['id']);
+        if (!$intent || $intent['status']!=='accepted' || (int)$intent['entity_version']!==(int)$contract['version']) return false;
+        $payload=self::payload($intent);
+        $receipt=Importer::decodeExact($intent['receipt_json']??'{}');
+        $observation=$receipt['observation']??[];
+        return in_array($observation['status']??null,['rejected','revoked'],true)
+            && !empty($observation['entity_id']) && !empty($observation['outgoing_id'])
+            && $observation['outgoing_id']===($receipt['outgoing_id']??null)
+            && hash_equals($intent['baseline_hash'],hash('sha256',Importer::canonicalJson($payload)));
     }
 
     /** External work is started only by the explicit post-commit controller action. */
@@ -201,6 +219,7 @@ final class PacketEdoDelivery
             $record=self::record($kind,(int)$intent['entity_id']);
             if ($check) {
                 if (!self::canCheck($intent)) throw new RuntimeException('Черновик Диадока ещё не подтверждён.',409);
+                $intent['check_signature']=self::activeUnsignedContract($kind,$record);
                 if ($record['status']==='approved' || self::activeUnsignedContract($kind,$record)) {
                     self::verify($db,$intent,$record,self::payload($intent),true);
                 }
@@ -225,8 +244,9 @@ final class PacketEdoDelivery
         $receipt=json_decode($intent['receipt_json'] ?? '[]',true,32,JSON_THROW_ON_ERROR);
         $execute=$transport ?? static fn(Closure $work)=>YakovlevDiadocApi::rentalDrafts($work);
         try {
-            $result=$execute(static function(YakovlevDiadocApi $api) use ($check,$id,$payload,$receipt,$mark,$persist): mixed {
-                return $check?$api->rentalDraftStatus($receipt,$payload['attachments'])
+            $contractCheck=$intent['check_signature']??false;
+            $result=$execute(static function(YakovlevDiadocApi $api) use ($check,$contractCheck,$id,$payload,$receipt,$mark,$persist): mixed {
+                return $check?$api->rentalDraftStatus($receipt,$payload['attachments'],$contractCheck?'contract':null)
                     :$api->createRentalDraft($id,$payload['recipient'],$payload['attachments'],$mark,$persist);
             });
         } catch (Throwable $error) {
@@ -241,7 +261,7 @@ final class PacketEdoDelivery
             throw new RuntimeException($beforePost?'Результат сохранения неизвестен. Проверьте черновики Диадока.'
                 :(in_array($error->getCode(),[403,409,422],true)?$error->getMessage():'Не удалось подготовить черновик Диадока.'),409);
         }
-        return DB::transaction(function(PDO $db) use ($id,$check,$result,$user,$payload): string {
+        return DB::transaction(function(PDO $db) use ($id,$check,$contractCheck,$result,$user,$payload): string {
             FileOrder::lock($db);
             $current=self::intent($db,$id);
             if (!$check) {
@@ -252,6 +272,15 @@ final class PacketEdoDelivery
             if ($result===null) {
                 if (in_array($current['status'],['claimed','unknown'],true)) self::store($db,$id,'draft',$receipt);
                 return 'Пакет ещё в черновиках Диадока.';
+            }
+            if ($contractCheck) {
+                $contract=self::record('contract',(int)$current['entity_id']);
+                self::verify($db,$current,$contract,$payload,true);
+                $checked=AddendumEdoStatus::observed($receipt,$result);
+                $checked['accepted']=true;
+                $checked['outgoing_id']=$result['outgoing_id'];
+                self::store($db,$id,'accepted',$checked);
+                return self::notice(array_replace($current,['status'=>'accepted','receipt_json'=>Importer::json($checked)]));
             }
             if ($current['entity_type']==='document' && isset($receipt['observation']['outgoing_id'])
                 && $receipt['observation']['outgoing_id']!==$result['outgoing_id']) {

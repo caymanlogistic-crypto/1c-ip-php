@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\{Audit,Auth,DB,Http,View};
+use App\{Audit,Auth,DB,Http,PagePolicy,View};
 use PDO;
 use RuntimeException;
 
@@ -18,7 +18,29 @@ final class ContractRevision
 
     public static function available(array $contract): bool
     {
-        return empty($contract['signed']) && in_array($contract['status'],['legal','accounting','approved','sent'],true);
+        return empty($contract['signed']) && (in_array($contract['status'],['legal','accounting','approved','sent'],true)
+            || ($contract['status']==='active' && RegistryState::managed($contract)
+                && !empty($contract['start_date']) && $contract['start_date']>date('Y-m-d')));
+    }
+
+    public static function activeCard(PDO $db,array $contract): string
+    {
+        if (!self::available($contract)) return '';
+        $actor=Auth::user();
+        $id=(int)$contract['id'];
+        if ($actor['role']==='manager' && Auth::can('rental.write')
+            && PagePolicy::level(PagePolicy::commandPage(self::ACTION),$actor)>=2) {
+            return RentalUI::button('Пересогласовать договор','/rental/action-form?'.http_build_query([
+                'id'=>$id,'action'=>self::ACTION,
+            ]));
+        }
+        $action='contract.edo-status';
+        if ($actor['role']==='accountant' && Auth::can('finance.write')
+            && PagePolicy::level(PagePolicy::commandPage($action),$actor)>=2
+            && PacketEdoDelivery::canCheck(PacketEdoDelivery::latest($db,'contract',$id))) {
+            return Controller::form($action,$id,(int)$contract['version'],'','Проверить отправку в ЭДО');
+        }
+        return '';
     }
 
     public static function requireOpen(PDO $db,array $contract): void
@@ -27,6 +49,22 @@ final class ContractRevision
         $query=$db->prepare("SELECT 1 FROM rental_delivery_intents WHERE entity_type='contract' AND entity_id=? AND status IN ('claimed','unknown') LIMIT 1");
         $query->execute([$contract['id']]);
         if ($query->fetchColumn()) throw new RuntimeException('Сначала уточните результат предыдущей отправки.',409);
+    }
+
+    private static function blockReason(PDO $db,array $contract): ?string
+    {
+        if ($contract['status']!=='active') return null;
+        $id=(int)$contract['id'];
+        $terms=$db->prepare('SELECT 1 FROM contract_terms WHERE contract_id=? AND start_date<=? LIMIT 1');
+        $terms->execute([$id,date('Y-m-d')]);
+        if ($terms->fetchColumn()) return 'Срок аренды хотя бы одного помещения уже начался. Требуется отдельная сверка.';
+        if (PremisesActs::history($db,$id) || Documents::signedContractLinks($id)) {
+            return 'По договору уже есть подписанный экземпляр или акт передачи. Требуется отдельная сверка.';
+        }
+        if (!PacketEdoDelivery::endedForRevision($db,$contract)) {
+            return 'Сначала бухгалтеру нужно проверить отправку в Диадоке. Передача юристу доступна после подтверждения отказа в подписи или аннулирования.';
+        }
+        return null;
     }
 
     private static function staged(PDO $db,array $contract): array
@@ -47,6 +85,7 @@ final class ContractRevision
         Service::roles(['manager']);
         Access::contract((int)$contract['id'],2);
         self::requireOpen($db,$contract);
+        if ($block=self::blockReason($db,$contract)) throw new RuntimeException($block,409);
         $reason=DirectoryDetails::text($input,'reason',1000);
         if ($reason==='') throw new RuntimeException('Укажите причину пересогласования.',422);
         $files=self::staged($db,$contract);
@@ -65,6 +104,9 @@ final class ContractRevision
             'version'=>(int)$contract['version']+1,
             'reason'=>$reason,'sources'=>$sources,'actor_name'=>$actor['name'],
         ];
+        if ($contract['status']==='active' || !empty($before['retain_occupancy'])) {
+            $after['retain_occupancy']=true;
+        }
         DirectoryDetails::store($db,'contract_revision',$id,$after);
         $db->prepare("DELETE FROM rental_approvals WHERE entity_type='contract' AND entity_id=?")->execute([$id]);
         $db->prepare("UPDATE contracts SET status='legal',return_to=NULL,reason=NULL,version=version+1 WHERE id=?")->execute([$id]);
@@ -128,6 +170,7 @@ final class ContractRevision
         Access::contract((int)$contract['id'],2);
         $db=DB::pdo();
         self::requireOpen($db,$contract);
+        $block=self::blockReason($db,$contract);
         $files=self::staged($db,$contract);
         $context=RentalUI::pairs([['Договор',$contract['number']],['Текущая версия',(string)$contract['version']]]);
         $fields=DirectoryUi::input('reason','Причина пересогласования','', 'text',true);
@@ -142,7 +185,10 @@ final class ContractRevision
         foreach ($files as $kind=>$file) $fields.=self::link($file)
             .'<input type="hidden" name="revision_files['.$kind.']" value="'.View::e($file['id']).'">';
         $form=$actions='';
-        if ($files) [$form,$actions]=DirectoryUi::form(self::ACTION,$contract,$fields,'Передать редакцию юристу');
-        return RentalUI::modal('Пересогласовать договор',$context.$upload.$form,$actions);
+        if ($files && $block===null) [$form,$actions]=DirectoryUi::form(self::ACTION,$contract,$fields,'Передать редакцию юристу');
+        $notice=$block===null?'':RentalUI::alert('Передача юристу пока недоступна',$block,'warning');
+        $stagedLinks='';
+        if ($block!==null) foreach ($files as $file) $stagedLinks.=self::link($file);
+        return RentalUI::modal('Пересогласовать договор',$context.$notice.$upload.$stagedLinks.$form,$actions);
     }
 }
