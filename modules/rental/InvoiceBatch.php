@@ -138,7 +138,13 @@ final class InvoiceBatch
         array_push($existing,...$archivedForPeriod);
         $row['existing'] = $existing;
         if ($existing) return array_replace($row,['question'=>'Выбранный период уже покрыт полностью или частично. Откройте выставленный счёт.']);
-        if ($review) return array_replace($row,['question'=>$review.' '.self::REVIEW,'unconfirmed_history'=>$unresolved]);
+        if ($review) {
+            $question=$january
+                ? ($unresolved ? 'В архиве 1С не подтверждён период счёта '.implode(', ',array_slice($unresolved,0,3)).'.'
+                    : 'В архиве 1С отсутствуют оригиналы прежних счетов по договору.')
+                : $review.' '.self::REVIEW;
+            return array_replace($row,['question'=>$question,'unconfirmed_history'=>$unresolved]);
+        }
         try {
             FixedRentInvoiceHistory::assertArchiveAvailable($history,$months);
         } catch (RuntimeException $error) {
@@ -227,12 +233,12 @@ final class InvoiceBatch
         $review = null;
         $unresolved = [];
         try {
-            MonthlyBilling::assertCoverageReady($db,$id,$archive);
+            MonthlyBilling::assertCoverageReady($db,$id,$archive,count($months)===1?$months[0]:null);
         } catch (RuntimeException $error) {
             if ($error->getMessage() !== 'IMPORTED_COVERAGE_REVIEW_REQUIRED') throw $error;
             $review = 'По импортированному договору покрытие не подтверждено.';
         }
-        $query = $db->prepare("SELECT id,number,kind,amount,issued,due FROM invoices
+        $query = $db->prepare("SELECT id,contract_id,number,kind,period,amount,issued,due,source_json FROM invoices
             WHERE contract_id=? AND status<>'revoked' AND kind<>'Обеспечительный платёж' ORDER BY id"
             .($db->inTransaction() ? ' FOR UPDATE' : ''));
         $query->execute([$id]);
@@ -247,9 +253,18 @@ final class InvoiceBatch
             }
             $intervals->execute([$invoiceId]);
             $parts = $scope['coverage'] ?? $intervals->fetchAll();
-            if (!$parts) $unresolved[] = $invoice['number'];
+            if (!$parts) {
+                // The exact posted original may prove an old period omitted by the legacy ERP card.
+                $original=$months===[JanuaryRentBilling::PERIOD] && $scope===null
+                    ? FixedRentInvoiceHistory::storedOriginal($invoice,$archive) : null;
+                $historical=$months===[JanuaryRentBilling::PERIOD] && $scope===null
+                    && ($original ? FixedRentInvoiceHistory::outsidePeriod($original,$months[0])
+                        : FixedRentInvoiceHistory::historicalSourceOutsidePeriod($invoice,$months[0]));
+                if (!$historical) $unresolved[] = $invoice['number'];
+            }
             foreach ($parts as $part) {
-                if ($part['start_date'] <= $last && $part['end_date'] >= $first) $existing[$invoiceId] = $invoice;
+                if ($part['start_date'] <= $last && $part['end_date'] >= $first)
+                    $existing[$invoiceId] = array_diff_key($invoice,['source_json'=>true]);
             }
         }
         if ($unresolved) $review = trim($review.' Не подтверждены интервалы по счетам '.implode(', ',array_slice($unresolved,0,3))

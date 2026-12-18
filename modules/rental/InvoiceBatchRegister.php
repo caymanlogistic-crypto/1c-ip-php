@@ -98,8 +98,8 @@ final class InvoiceBatchRegister
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
                 $releaseQuestion!==null=>$releaseQuestion,
                 $status==='ready'=>$releaseQuestion ?? '',
-                $plan===null=>'Нужны подтверждённые сроки и цены аренды.',
-                $unconfirmed!==null=>'ERP не подтвердила, за какие месяцы выставлены прежние счета.',
+                $plan===null=>$row['question']??'В ERP отсутствуют сроки или ставки аренды.',
+                $unconfirmed!==null=>$row['question'],
                 default=>$row['question']??'Сверьте покрытие аренды за январь.',
             };
             if ($detail!==$id && ($detail || !in_array($tab,['all',$status],true))) continue;
@@ -116,7 +116,8 @@ final class InvoiceBatchRegister
             };
             $externalState=$status==='issued' && $external && !$erp && $job===null;
             if ($externalState) $statusText='Выставлен напрямую в 1С';
-            $state='<strong'.($externalState?' class="registry-ui-system"':'').'>'.View::e($statusText).'</strong>'
+            $stateClass=$externalState?'registry-ui-system':($canRelease?'registry-ui-success':'');
+            $state='<strong'.($stateClass!==''?' class="'.$stateClass.'"':'').'>'.View::e($statusText).'</strong>'
                 .($question!==''?'<div class="registry-ui-reason'.($externalState?' registry-ui-system':'').'">'.View::e($question).'</div>':'');
             $invoices=implode('<br>',$documents);
             if ($invoices==='') {

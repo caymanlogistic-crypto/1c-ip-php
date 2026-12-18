@@ -31,7 +31,7 @@ final class RentInvoiceOnec
         $sampleLines=PhysicalRentScope::lines($sample);
         $sampleLine=$sampleLines[0] ?? [];
         $contractNumber=trim((string)($contract['Номер'] ?? ''));
-        $contractNumber=preg_replace('/\AДоговор аренды (?:машино-места|апартаментов)\s*№\s*/u','',$contractNumber);
+        $contractNumber=preg_replace('/\AДоговор аренды (?:машино[-–]места?|апартаментов)\s*№\s*/u','',$contractNumber);
         $identity=$job['identity'];
         $buyerInn=(string)($buyer['ИНН'] ?? '');
         $buyerKpp=(string)($buyer['КПП'] ?? '');

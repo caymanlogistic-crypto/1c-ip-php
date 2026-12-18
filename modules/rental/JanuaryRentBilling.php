@@ -14,7 +14,13 @@ final class JanuaryRentBilling
 
     public static function quote(PDO $db,array $contract,string $issued,array $history,array $facts): array
     {
-        InitialInvoice::assertBeyondInitial($db,$contract,self::PERIOD,$facts);
+        if (!$contract['end_date']) throw new RuntimeException('В ERP отсутствует дата окончания договора и нет подтверждённого начисления за январь.',409);
+        if (substr((string)$contract['start_date'],0,7)===self::PERIOD) {
+            $bindings=InvoiceContractAssignment::contractBindings($db);
+            $linked=array_filter($bindings,static fn(array $ids): bool=>in_array((int)$contract['id'],array_map('intval',$ids),true));
+            if (!$linked) throw new RuntimeException('Договор есть в ERP. Связь с договором в 1С ещё отсутствует.',409);
+        }
+        InitialInvoice::assertBeyondInitial($db,$contract,self::PERIOD,$facts,$history);
         if ($problem = InitialInvoice::dateError($contract,$issued)) throw new RuntimeException($problem,422);
         $deadline = PaymentDayCalendar::januaryRentDue($issued);
         if (!isset($deadline['date'])) throw new RuntimeException($deadline['question'],409);
