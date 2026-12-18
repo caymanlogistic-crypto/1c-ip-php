@@ -145,7 +145,8 @@ final class InvoiceDocument
         $bank = is_array($payee['bankDetails'] ?? null) ? $payee['bankDetails'] : [];
         $bank['correspondent_account'] ??= $bank['correspondentAccount'] ?? null;
         $print = $source['printDetails'] ?? null;
-        $historical = $print !== null || isset($source['id']) || self::number($invoice['number']) !== $invoice['number'];
+        $regularRelease=($source['regular_invoice']['verified_onec']['number'] ?? null)===$invoice['number'];
+        $historical = $print !== null || isset($source['id']) || (!$regularRelease && self::number($invoice['number']) !== $invoice['number']);
         $description = self::text($invoice['purpose'] ?? null) ?: (self::text($invoice['title'] ?? null) ?: self::text($invoice['kind'] ?? null));
         $purpose = $description;
         $paymentTerms = '';
@@ -224,11 +225,16 @@ final class InvoiceDocument
             .$kopecks.' '.self::plural($kopecks, ['копейка','копейки','копеек']);
     }
 
-    public static function html(PDO $db, array $invoice): string
+    public static function html(PDO $db, array $invoice,?string $rentDescription=null): string
     {
         $data = self::data($db, $invoice);
         if ($data['missing']) {
             throw new RuntimeException('Для печати счёта проверьте: '.implode(', ', $data['missing']).'.', 409);
+        }
+        if ($rentDescription !== null && count($data['lines'])===1) {
+            $data['lines'][0]['description']=$rentDescription;
+            $data['lines'][0]['quantity']='1';
+            $data['lines'][0]['price']=bcadd($data['lines'][0]['net'],'0',8);
         }
         $title = 'Счёт на оплату № '.self::number($invoice['number']).' от '.Documents::dateText($invoice['issued']);
         $bank = $data['bank'];

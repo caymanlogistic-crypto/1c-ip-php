@@ -13,6 +13,16 @@ final class InvoiceBatch
     public const SAVE = 'invoice.save-month';
     private const REVIEW = 'Сверьте покрытие. Нужны оригинал прежнего счёта из 1С, подписанный договор или ДС и расшифровка начисления с объектами и датами.';
 
+    public static function canSave(array $row): bool
+    {
+        return isset($row['token']) && ($row['documents'][0]['quote']['cycle']['policy'] ?? '') !== JanuaryRentBilling::POLICY;
+    }
+
+    public static function januaryRelease(array $row): bool
+    {
+        return isset($row['token']) && ($row['documents'][0]['quote']['cycle']['policy'] ?? '') === JanuaryRentBilling::POLICY;
+    }
+
     public static function contracts(PDO $db): array
     {
         $rows = $db->query("SELECT c.* FROM contracts c WHERE c.status IN ('active','reconciling') AND "
@@ -78,12 +88,14 @@ final class InvoiceBatch
         return $index;
     }
 
-    public static function row(PDO $db, array $contract, string $period, array $archived, ?array $history = null): array
+    public static function row(PDO $db, array $contract, string $period, array $archived, ?array $history = null,
+        ?string $issued = null): array
     {
         $id = (int)$contract['id'];
         $cycle = InvoiceCycle::read($db,$id,$period);
         $mode = $cycle['mode'] ?? '';
-        $quarterly = $mode === 'quarterly';
+        $january = $period === JanuaryRentBilling::PERIOD && PhysicalRentScope::contract($contract);
+        $quarterly = $mode === 'quarterly' && !$january;
         $months = $quarterly ? InvoiceCycle::quarter($period) : [$period];
         $row = ['contract'=>$contract,'cycle'=>$cycle,'mode'=>$mode,'months'=>$months,'documents'=>[],
             'existing'=>[],'question'=>null,'preparation'=>null,'estimate'=>null];
@@ -124,6 +136,20 @@ final class InvoiceBatch
         $facts = LeasePaymentTerms::facts($db,$id);
         if (($facts['decision']['decision'] ?? '') === 'self')
             return array_replace($row,['question'=>'Подтверждена самостоятельная оплата. Счёт в пакет не входит.']);
+        if ($january) {
+            $issued ??= (new DateTimeImmutable('today',new \DateTimeZone('Europe/Moscow')))->format('Y-m-d');
+            try {
+                $quote = JanuaryRentBilling::quote($db,$contract,$issued,$history,$facts);
+            } catch (RuntimeException $error) {
+                if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) throw $error;
+                return array_replace($row,['question'=>$error->getMessage()]);
+            }
+            $row['mode'] = 'monthly';
+            $row['preparation'] = $quote['preparation'];
+            $row['documents'][] = ['periods'=>$months,'quote'=>$quote];
+            $row['token'] = InvoiceCycle::revision([(int)$contract['version'],$id,$period,$row['documents']]);
+            return $row;
+        }
         $preparation = PaymentDayCalendar::preparation($months[0]);
         $row['preparation'] = $preparation;
         $issued = $preparation['date'] ?? (new DateTimeImmutable($months[0].'-01'))->modify('-1 month')->format('Y-m-17');
@@ -253,7 +279,7 @@ final class InvoiceBatch
         return $first;
     }
 
-    public static function save(PDO $db, array $actor, array $input): array
+    public static function save(PDO $db, array $actor, array $input,?RentInvoiceRelease $release=null): array
     {
         RegularInvoice::requireAccess(2);
         $period = RegularInvoice::period((string)($input['period'] ?? ''));
@@ -272,7 +298,7 @@ final class InvoiceBatch
         $archived = self::archivedInvoices($db,$contracts,$period,$history);
         $plan = [];
         foreach ($contracts as $id=>$contract) {
-            $row = self::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
+            $row = self::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? [],$release?->issued());
             $token = $choices[$id];
             if (!isset($row['token']) || !hash_equals($row['token'],$token))
                 throw new RuntimeException('Договор № '.$contract['number'].': '.($row['question'] ?? 'изменились условия расчёта.')
@@ -280,6 +306,14 @@ final class InvoiceBatch
             $plan[] = $row;
         }
         FixedRentInvoiceHistory::assertCurrentBatch($db,$plan);
+        $january=array_filter($plan,self::januaryRelease(...));
+        if ($january) {
+            if (count($january)!==count($plan)) throw new RuntimeException('Выберите только позиции выпуска январских счетов.',409);
+            $release ??= new RentInvoiceRelease($db);
+            $ids=[];
+            foreach ($plan as $row) $ids[]=$release->reserve($row);
+            return RentInvoiceRelease::commandResult($ids,$actor);
+        }
         $ids = [];
         $total = '0.00';
         foreach ($plan as $row) {

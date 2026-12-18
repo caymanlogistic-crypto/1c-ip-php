@@ -287,6 +287,7 @@ final class RegularInvoice
         if (isset($quote['preparation'])) $source['preparation'] = $quote['preparation'];
         if (isset($quote['cycle'])) $source['cycle'] = $quote['cycle'];
         if (isset($quote['rates'])) $source['rates'] = $quote['rates'];
+        if (isset($quote['verified_onec'])) $source['verified_onec'] = $quote['verified_onec'];
         $invoice = MonthlyBilling::issue($db,$contract,$quote['billing'],$quote['issued'],
             ['due'=>$quote['due'],'purpose'=>$quote['purpose'],'vat_rate'=>$quote['vat_rate'],'source'=>$source,
                 'report_charges'=>$quote['report_charges']]);

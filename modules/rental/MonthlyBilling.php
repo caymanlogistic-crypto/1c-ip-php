@@ -168,7 +168,7 @@ final class MonthlyBilling {
             $sum = bcadd($sum, bcdiv(bcmul($t['amount'], (string)$days, 12), (new \DateTimeImmutable($t['start_date']))->format('t'), 12), 12);
         }
         if (!$known) {
-            if (count($missing) !== count($segments) || $c['amount'] === null)throw new RuntimeException('Часть помещений имеет неподтверждённую цену.');
+            if (count($missing) !== count($segments) || $c['amount'] === null)throw new RuntimeException('Часть помещений имеет неподтверждённую цену.',409);
             $sum = $c['amount'];
         }
         $ids = array_column($missing, 'object_id');
@@ -213,17 +213,19 @@ final class MonthlyBilling {
         if (isset($plan['invoice_targets'])) \App\BillingInvoiceTargets::assertSelection($p,(int)$c['id'],$plan['invoice_targets']);
         $id = \App\BusinessIds::next($p,'invoices',900000);
         $creation=NativeOperatingWriter::begin($p,'invoice',$id,'native-c-monthly','monthly.invoice.create',$date,$plan['key']);
+        $source=$single ? ['regular_invoice'=>$single['source']] : [];
+        $verified=$single['source']['verified_onec'] ?? null;
+        if ($verified) $source['Ref_Key']=$verified['reference'];
         $p->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,coverage_key,source_json,purpose) VALUES(?,?,?,'Аренда',?,?,0,?,?,'active',?,?,?)")->execute([
             $id,
-            'Д-'
-            . $id,
+            $verified['number'] ?? 'Д-'.$id,
             $c['id'],
             $plan['period'],
             $plan['amount'],
             $date,
             $single['due'] ?? InvoiceDueDate::monthlyRent($plan['period']),
             $plan['key'],
-            $single ? Importer::json(['regular_invoice'=>$single['source']]) : '{}',
+            $source ? Importer::json($source) : '{}',
             $single['purpose'] ?? null,
         ]);
         if (isset($plan['invoice_targets'])) foreach($plan['objects'] as $object) {
