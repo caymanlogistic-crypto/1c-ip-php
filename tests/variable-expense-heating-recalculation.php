@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Rental\{VariableExpenseInvoiceLines,VariableExpensePartTwo};
+use Modules\Rental\{VariableExpenseInvoiceLines,VariableExpensePartTwo,VariableExpenseScope,VariableExpensesPage};
 
 function expectHeating(bool $condition,string $message): void
 {
@@ -58,4 +58,24 @@ expectHeating($quote('413',0,30)===$quote('413',0,30,false),
     'The same pair of PIK receipts remains under the previously accepted rule for office 413.');
 expectHeating($sources===$sourcesBefore,'The parsed primary amounts and corrections are immutable.');
 
-echo "November heating: original PIK tariffs and corrections, four corrected invoices, conserved month volume and unchanged other office OK\n";
+$pageClass=new ReflectionClass(VariableExpensesPage::class);
+$page=$pageClass->newInstanceWithoutConstructor();
+$pageClass->getProperty('scope')->setValue($page,VariableExpenseScope::Second);
+$group=['ready'=>true,'contract'=>['id'=>141,'party_id'=>1,'tenant'=>'ООО Учебное','number'=>'141'],
+    'rooms'=>[['name'=>'406']], 'saved'=>[], 'type'=>'variable-2','invoice_total'=>'24585.09','invoice_lines'=>[['quantity'=>'0.624']],
+    'invoice_rounding'=>['allowed'=>true,'expected'=>'24585.56','difference'=>'-0.47','limit'=>'5.00']];
+$groups=[141=>$group];
+$queue=$pageClass->getMethod('issueQueue');
+$batch=['key'=>'old-batch','state'=>'finished'];
+$rollback=[141=>['state'=>'rolled_back','amount'=>'24373.72']];
+$html=$queue->invoke($page,'2026-11','all',$groups,$batch,$rollback,$groups,true,false,null,false)['body'];
+$plain=preg_replace('/\s+/u',' ',html_entity_decode(strip_tags($html)));
+expectHeating(str_contains($plain,'24 585,09 ₽') && str_contains($plain,'Готов к выпуску') && !str_contains($plain,'24 373,72 ₽'),
+    'A rolled-back part-two job displays the current calculation amount in the release dialog.');
+$issued=[141=>['state'=>'complete','amount'=>'24373.72','edo'=>'draft']];
+$html=$queue->invoke($page,'2026-11','all',$groups,$batch,$issued,[],true,false,null,false)['body'];
+$plain=preg_replace('/\s+/u',' ',html_entity_decode(strip_tags($html)));
+expectHeating(str_contains($plain,'24 373,72 ₽') && str_contains($plain,'Сохранён в черновиках Диадока'),
+    'A completed job retains the amount of the actual invoice.');
+
+echo "November heating: actual tariff/corrections, four invoices, conserved volume, unchanged other office, rollback dialog OK\n";
