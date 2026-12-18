@@ -25,6 +25,22 @@ try{
  $p->prepare("UPDATE contracts SET status='legal',party_id=(SELECT id FROM parties ORDER BY id LIMIT 1) WHERE id=?")->execute([$id]);
  reject(fn()=>Service::command('contract.delete',['id'=>$id,'version'=>$c['version'],'command_key'=>keyForTest()]),409);
  $card=SourceCards::show();verify(!str_contains($card,'Остаток по счетам')&&!str_contains($card,'Условия договора')&&!str_contains($card,'История и сообщения'),'Obsolete view blocks');
+ $p->exec('SAVEPOINT returned_cancel');
+ $p->prepare("UPDATE contracts SET status='returned',return_to='manager',reason='Тест' WHERE id=?")->execute([$id]);
+ $returned=record($id);
+ $html=SourceCards::show();
+ verify(str_contains($html,'Повторно согласовать')&&str_contains($html,'Аннулировать договор')
+     &&str_contains($html,'action=contract.cancel')&&!str_contains($html,'Удалить черновик'),'Returned editor actions');
+ $_GET=['id'=>$id,'action'=>'contract.cancel'];
+ verify(str_contains(SourceCards::action(),'Аннулировать проект'),'Missing confirmation');
+ $cancel=['id'=>$id,'version'=>$returned['version'],'command_key'=>keyForTest(),'reason'=>'Тестовый проект'];
+ actor('accountant');reject(fn()=>Service::command('contract.cancel',$cancel),403);actor('manager');
+ $result=Service::command('contract.cancel',$cancel);
+ verify(record($id)['status']==='cancelled'&&Service::command('contract.cancel',$cancel)===$result,'Cancellation and replay');
+ $_GET=['q'=>$number];verify(!str_contains(ApprovalRegistry::page(),'/rental/contract?id='.$id.'"'),'Cancelled project in active queue');
+ $_GET=['flag'=>'cancelled','q'=>$number];verify(str_contains(ApprovalRegistry::page(),'/rental/contract?id='.$id.'"'),'Cancelled project history absent');
+ $p->exec('ROLLBACK TO SAVEPOINT returned_cancel');
+ $_GET=['id'=>$id];
  $p->prepare("UPDATE contracts SET status='draft',source_json=JSON_SET(source_json,'$.imported',true) WHERE id=?")->execute([$id]);
  reject(fn()=>Service::command('contract.delete',['id'=>$id,'version'=>$c['version'],'command_key'=>keyForTest()]),409);
  $p->prepare("UPDATE contracts SET source_json=JSON_REMOVE(source_json,'$.imported') WHERE id=?")->execute([$id]);
