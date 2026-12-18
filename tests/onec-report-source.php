@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Integrations\{PrivateStore,Support,YakovlevImport};
+use Modules\Integrations\{PrivateStore,Support,YakovlevImport,YakovlevReportEvidence};
 use Modules\Rental\{OnecClosingDocuments,OnecReportInvoices,OnecReports};
 
 function same(mixed $actual,mixed $expected): void
@@ -37,16 +37,21 @@ $batch=static function(string $day,array $records,string $time)use($store,&$file
 };
 $db=new class extends PDO {
     public array $runs=[];
+    public array $reportEvidence=[];
     public function __construct() {}
     public function prepare(string $query,array $options=[]): PDOStatement|false
     {
-        $rows=str_contains($query,'ROW_NUMBER()')?$this->runs:[];
+        $rows=match(true) {
+            str_contains($query,'ROW_NUMBER()')=>$this->runs,
+            str_contains($query,'operation=?')=>$this->reportEvidence,
+            default=>[],
+        };
         return new class($rows) extends PDOStatement {
             public function __construct(private array $rows) {}
             public function execute(?array $params=null): bool {return true;}
             public function getIterator(): Iterator {return new ArrayIterator($this->rows);}
             public function fetchAll(int $mode=PDO::FETCH_DEFAULT,mixed ...$args): array {return $this->rows;}
-            public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0): mixed {return false;}
+            public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0): mixed {return $this->rows[0]??false;}
         };
     }
 };
@@ -95,9 +100,26 @@ try {
     same((new OnecClosingDocuments($closingSource,$today))->forInvoice($invoice)['status'],'realization_only');
     $closingSource['sales']=[];
     same((new OnecClosingDocuments($closingSource,$today))->forInvoice($invoice)['status'],'not_found');
+
+    $unknownVat=$record(3,$today,'Переменные расходы 2026-11 · часть 2',['СуммаВключаетНДС'=>null]);
+    $db->runs=[$batch($today,[$deleted,$partOne,$unknownVat],'2026-09-16 11:00:00'),$older];
+    $data=$report->expenses('2026-11',$today,'net',2);
+    same($data['rows'][0]['paid'],null);
+    same($data['rows'][0]['payment_status'],'unknown');
+    $evidence=YakovlevReportEvidence::record($store,['organization'=>YakovlevImport::ORGANIZATION,
+        'as_of'=>$today,'payments'=>[],'contracts'=>[]]);
+    $files[$evidence['original_path']]=true;
+    $db->reportEvidence=[['coverage_json'=>Support::json($evidence),'finished_at'=>'2026-09-16 11:01:00']];
+    $data=$report->expenses('2026-11',$today,'net',2);
+    same($data['rows'][0]['invoice']['amount_before_vat'],null);
+    same($data['rows'][0]['paid'],'0.00');
+    same($data['rows'][0]['balance'],null);
+    same($data['rows'][0]['payment_status'],'unpaid');
+    same($data['totals']['paid'],'0.00');
+    same($data['totals']['balance'],null);
 } finally {
     foreach (array_keys($files) as $path) unlink($root.'/'.$path);
     if (is_dir($root.'/report-evidence')) rmdir($root.'/report-evidence');
     rmdir($root);
 }
-echo "1C invoice precedence, ambiguous expense part, and linked closing documents checked.\n";
+echo "1C invoice precedence, ambiguous expense part, linked closing documents, and confirmed zero payments with unknown VAT checked.\n";

@@ -122,8 +122,8 @@ final class OnecReports
 
     private static function netPayment(?string $net,string $gross,?string $paid,array $payment): ?string
     {
-        if ($net===null || $paid===null) return null;
         if ($paid===self::ZERO) return self::ZERO;
+        if ($net===null || $paid===null) return null;
         if (bccomp($paid,$gross,2)===0) return $net;
         if ($payment['vat']===null) return null;
         $amount=bcsub($paid,$payment['vat'],2);
