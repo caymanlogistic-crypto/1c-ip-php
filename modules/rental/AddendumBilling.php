@@ -33,8 +33,56 @@ final class AddendumBilling
     public static function planned(PDO $db,array $contract,array $document,?string $today=null): array
     {
         $today=Service::date($today ?? date('Y-m-d'));
-        return self::isFutureRenewalWithoutBilling($db,$contract,$document,$today)
+        return (self::isFutureRenewalWithoutBilling($db,$contract,$document,$today)
+            || self::isPhysicalReturnWithoutBilling($db,$contract,$document))
             ? [] : self::planBilling($db,$contract,$document,$today);
+    }
+
+    /** A return-only DS has no new rental charge. Existing invoices are reconciled after its application. */
+    private static function isPhysicalReturnWithoutBilling(PDO $db,array $contract,array $document): bool
+    {
+        $contractId=(int)$contract['id'];
+        $documentId=(int)$document['id'];
+        $effective=$document['effective_date'];
+        if ($document['kind']!=='renewal' || $document['status']!=='accounting' || $contract['status']!=='active'
+            || !$effective || !$contract['start_date'] || !$contract['end_date']
+            || $effective<$contract['start_date'] || $effective>$contract['end_date']
+            || $document['start_date']!==$contract['start_date'] || $document['end_date']!==$contract['end_date']
+            || \App\BillingPartTerms::state($db,'contract',$contractId)!==null
+            || \App\BillingPartTerms::state($db,'document',$documentId)!==null
+            || \App\BillingParts::terms($db,'contract',$contractId)
+            || \App\BillingParts::terms($db,'document',$documentId)) return false;
+
+        $previous=Occupancy::relations($db,$contractId);
+        $terms=Occupancy::documentTerms($db,$documentId);
+        $remaining=array_column($terms,null,'object_id');
+        if (!$remaining || !array_diff_key($previous,$remaining) || array_diff_key($remaining,$previous)) return false;
+        foreach (array_merge(array_values($previous),$terms) as $relation) {
+            if (!Occupancy::physical($relation)) return false;
+        }
+
+        $query=$db->prepare('SELECT object_id,start_date,end_date,amount FROM contract_terms WHERE contract_id=?
+            AND start_date<=? AND end_date>=? AND (effective_date IS NULL OR effective_date<=?)
+            AND (superseded_on IS NULL OR superseded_on>=?) ORDER BY effective_date DESC,id DESC');
+        $query->execute([$contractId,$effective,$effective,$effective,$effective]);
+        $current=[];
+        foreach ($query as $term) $current[(int)$term['object_id']]??=$term;
+        if (array_diff_key($previous,$current)) return false;
+
+        $total='0';
+        foreach ($remaining as $objectId=>$term) {
+            $old=$current[(int)$objectId];
+            if ($term['start_date']!==$old['start_date'] || $term['end_date']!==$old['end_date']
+                || $term['amount']===null || $old['amount']===null
+                || bccomp($term['amount'],$old['amount'],12)!==0) return false;
+            $total=bcadd($total,$term['amount'],12);
+        }
+        if ($document['amount']===null || bccomp(Billing::round($total),$document['amount'],2)!==0) return false;
+
+        // Never omit an already prepared, non-revoked invoice from this DS packet.
+        $query=$db->prepare("SELECT 1 FROM invoices WHERE (document_id=? OR planning_document_id=?) AND status<>'revoked' LIMIT 1");
+        $query->execute([$documentId,$documentId]);
+        return !$query->fetchColumn();
     }
 
     private static function isFutureRenewalWithoutBilling(PDO $db,array $contract,array $document,string $today): bool
@@ -333,7 +381,8 @@ final class AddendumBilling
         if (!$db->inTransaction()) throw new RuntimeException('Расчёт ДС требует транзакции.');
         if ($document['status']!=='accounting') throw new RuntimeException('Новые счета формируются только при первичной проверке ДС бухгалтером.');
         $today=date('Y-m-d');
-        if (self::isFutureRenewalWithoutBilling($db,$contract,$document,$today)) return [];
+        if (self::isFutureRenewalWithoutBilling($db,$contract,$document,$today)
+            || self::isPhysicalReturnWithoutBilling($db,$contract,$document)) return [];
         $plans=self::planBilling($db,$contract,$document,$today);
         InvoiceCalculation::review($db,$contract,$document);
         $ids=[];
