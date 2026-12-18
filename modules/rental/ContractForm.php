@@ -193,6 +193,7 @@ final class ContractForm {
         . ($returned?'Повторно согласовать':'Отправить на согласование')
         . '</button>';
         $leading = $c && !$returned ? InitialInvoiceCard::entry($c) : '';
+        if ($returned) $leading.=ContractApprovalPreview::cancelAction($c,Auth::user());
         if ($c && ContractDraft::deletable(\App\DB::pdo(),$c))
             $leading.=RentalUI::button('Удалить черновик','/rental/action-form?id='.$id.'&action=contract.delete',false,true);
         return RentalUI::modal($c?'Изменить проект договора':'Новый договор', $body, $actions, 'contracts', true, $leading,design:$design);

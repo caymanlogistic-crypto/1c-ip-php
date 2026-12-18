@@ -51,14 +51,14 @@ final class ContractApprovalPreview
             leadingActions:self::cancelAction($contract,$actor),extractForms:false);
     }
 
-    private static function cancelAction(array $contract,array $actor): string
+    public static function cancelAction(array $contract,array $actor): string
     {
-        if (!in_array($actor['role'],['manager','lawyer','accountant'],true)) return '';
+        if (!in_array($actor['role'],['admin','manager','lawyer','accountant'],true)) return '';
 
         $label='Аннулировать договор';
         $action='contract.cancel';
         $cancelled=$contract['status']==='cancelled';
-        if (!$cancelled && $actor['role']==='manager' && Auth::can('rental.write')
+        if (!$cancelled && in_array($actor['role'],['admin','manager'],true) && Auth::can('rental.write')
             && PagePolicy::level(PagePolicy::commandPage($action),$actor)>=2) {
             return RentalUI::button($label,'/rental/action-form?id='.(int)$contract['id'].'&action='.$action,danger:true);
         }
