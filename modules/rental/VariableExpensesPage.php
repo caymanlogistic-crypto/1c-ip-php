@@ -574,7 +574,17 @@ final class VariableExpensesPage
             if ($rounding && $rounding['difference']!=='0.00') {
                 $pairs[] = ['По квитанциям с НДС',Controller::money($rounding['expected'])];
             }
-            $body .= RentalUI::pairs($pairs).'<p>В сумму клиента входят начисления и положительные корректировки за дни аренды.</p>';
+            $heatingRecalculated=false;
+            foreach ($group['rooms'] as $room) foreach ($room['line_allocations'] ?? [] as $line) {
+                if (isset($line['heating_cumulative_quantity'])) {
+                    $heatingRecalculated=true;
+                    break 2;
+                }
+            }
+            $description=$heatingRecalculated
+                ? 'Отопление рассчитано с перерасчётами. По остальным услугам учтены начисления и положительные корректировки за дни аренды.'
+                : 'В сумму клиента входят начисления и положительные корректировки за дни аренды.';
+            $body .= RentalUI::pairs($pairs).'<p>'.$description.'</p>';
             if (($rounding['allowed'] ?? true)===false) {
                 $body .= RentalUI::alert(self::roundingProblem($rounding),'Выпуск станет доступен после сверки количества и суммы.','warning');
             }
@@ -870,6 +880,7 @@ final class VariableExpensesPage
             $contract=$group['contract'];
             $party=(int)$contract['party_id'];
             $job=$jobs[$id] ?? [];
+            if ($this->scope===VariableExpenseScope::Second && ($job['state'] ?? '')==='rolled_back') $job=[];
             $recorded=$group['saved']['invoice_number'] ?? null;
             $amount=$job['amount'] ?? VariableExpenses::confirmedAmount($group);
             $rounding=VariableExpenses::rounding($group);
