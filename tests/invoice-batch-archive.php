@@ -243,7 +243,8 @@ try {
     $issuePreview=InvoiceBatchCard::page();
     expectBatch(str_contains($issuePreview,'Выпуск счетов за январь')
         && str_contains($issuePreview,'name="period" value="2027-01"')
-        && str_contains($issuePreview,'Договор № УЧ-142') && !str_contains($issuePreview,'period=2027-01&amp;cycle=901042'),
+        && str_contains($issuePreview,'УЧ-142') && !str_contains($issuePreview,'period=2027-01&amp;cycle=901042')
+        && str_contains($issuePreview,'data-column-profile="rental-upd-closing"'),
         'The unified January release window keeps the correct period and identifies the contract without separate cycle actions.');
     $_GET['target']='901042';
     $targetPreview=InvoiceBatchCard::page();
