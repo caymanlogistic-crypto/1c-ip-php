@@ -189,6 +189,15 @@ $job=$release->run($id);
 if ($mode==='unavailable') {
     expectRelease($job['state']==='queued' && !$created && !$draftPosts && empty($job['manual_pdf']),
         'A connection failure cannot be interpreted as absence of EDI.');
+    $_GET=['period'=>$period,'issue'=>'1'];
+    $html=InvoiceBatchCard::page();
+    expectRelease(str_contains($html,'name="contract_ids[]" value="'.$id.'"')
+        && str_contains($html,'form="january-resume">Продолжить выпуск'),'The pending operation must use the common footer.');
+    $resume=['period'=>$period,'command_key'=>Support::uuid(),'contract_ids'=>[(string)$id,(string)$id]];
+    $continued=Service::command(RentInvoiceRelease::RESUME,$resume);
+    expectRelease($continued['release_contracts']===[$id]
+        && Service::command(RentInvoiceRelease::RESUME,$resume)==$continued,
+        'The common continue action must preserve exactly one operation per contract.');
     echo "Unavailable EDI: no provider writes; job remains queued.\n";
     exit;
 }
@@ -212,6 +221,8 @@ if ($manual) {
     $release->run($id);
     expectRelease($created===1 && $posted===1 && $draftPosts===0 && $diadocCalls===$calls,
         'A completed manual invoice must not be reissued.');
+    expectRelease(RentInvoiceRelease::resume($db,$actor,['contract_ids'=>[(string)$id]])['release_contracts']===[],
+        'The common continue action must exclude completed invoices.');
     $invoice=Service::get($db,'invoices',$job['invoice_id']);
     $saved=RentInvoiceRelease::manualInvoicePdf($db,$invoice);
     expectRelease(hash('sha256',$saved['bytes'])===basename($job['pdf']),'The manual download must be the same stored PDF.');

@@ -141,12 +141,21 @@ final class RentInvoiceRelease
     public static function resume(PDO $db,array $actor,array $input): array
     {
         self::requireOperator();
-        $id=(int)($input['contract_id'] ?? 0);
-        RegularInvoice::contract($id);
+        $requested=$input['contract_ids'] ?? [$input['contract_id'] ?? 0];
+        if (!is_array($requested) || !$requested) throw new RuntimeException('Выберите операции выпуска.',422);
         $release=new self($db);
-        $job=$release->job($id);
-        if (!$job || $job['epoch']!==$release->epoch()) throw new RuntimeException('Операция по договору недоступна.',409);
-        return self::commandResult([$id],$actor);
+        $ids=[];
+        foreach ($requested as $value) {
+            if (!is_scalar($value) || !ctype_digit((string)$value) || (int)$value<1) {
+                throw new RuntimeException('Операция по договору недоступна.',409);
+            }
+            $id=(int)$value;
+            RegularInvoice::contract($id);
+            $job=$release->job($id);
+            if (!$job || $job['epoch']!==$release->epoch()) throw new RuntimeException('Операция по договору недоступна.',409);
+            if (!self::complete($job)) $ids[$id]=$id;
+        }
+        return self::commandResult(array_values($ids),$actor);
     }
 
     public static function commandResult(array $ids,array $actor): array
