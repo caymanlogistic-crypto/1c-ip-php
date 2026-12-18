@@ -4,7 +4,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,OnecMapping,Support,YakovlevDiadocApi,YakovlevImport,YakovlevSandbox};
-use Modules\Rental\{FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,JanuaryRentBilling,RentInvoiceOnec,
+use Modules\Rental\{DirectoryDetails,FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,JanuaryRentBilling,RentInvoiceOnec,
     RentInvoiceRelease,Service,YakovlevInvoiceCoverage};
 
 set_exception_handler(static function(Throwable $error): void {
@@ -22,9 +22,12 @@ expectRelease(PHP_SAPI==='cli' && !getenv('APP_STAND')
     && $db->query('SELECT DATABASE()')->fetchColumn()==='ip_ya_php_scratch_rent_batch',
     'Use a disposable fixture database seeded by invoice-batch-archive.php --browser-fixture.');
 $id=901042;
+$mode=$argv[1]??'edo';
+$manual=in_array($mode,['individual','manual-company','no-exchange'],true);
 $lease=$db->query('SELECT * FROM contracts WHERE id=901042')->fetch();
 expectRelease(($lease['number'] ?? '')==='УЧ-142','Seed the isolated №142 fixture first.');
-$user=(int)$db->query("SELECT id FROM users WHERE username='rent-batch-accountant'")->fetchColumn();
+$role=$mode==='manual-company'?'admin':'accountant';
+$user=(int)$db->query("SELECT id FROM users WHERE username='rent-batch-".$role."'")->fetchColumn();
 $_SESSION=['user_id'=>$user,'auth_version'=>(int)Auth::activeUser($user)['auth_version']];
 $actor=Auth::user();
 $history=InvoiceBatch::archiveHistory($db,[$lease])[$id];
@@ -35,6 +38,14 @@ $sample=$december['reference'];
 $partyId=(int)$lease['party_id'];
 $identity=['inn'=>'7700000010','kpp'=>'770001001','edo_id'=>'2BM-7700000010-770001001-20261101000000000'];
 $db->prepare("UPDATE parties SET inn=?,kpp=?,edo_id=?,edo='Диадок' WHERE id=?")->execute([...array_values($identity),$partyId]);
+$tenant=$db->query('SELECT name FROM parties WHERE id='.$partyId)->fetchColumn();
+if ($mode==='individual') {
+    DirectoryDetails::store($db,'parties',$partyId,['party_type'=>'person']);
+    $db->prepare("UPDATE parties SET inn='770000001010',kpp='',edo_id='',edo='' WHERE id=?")->execute([$partyId]);
+}
+if ($mode==='manual-company') {
+    $db->prepare("UPDATE parties SET edo_id='',edo='' WHERE id=?")->execute([$partyId]);
+}
 $db->exec("INSERT INTO organization(id,name,inn,vat,source_json) VALUES(1,'ИП Учебный','390613939405',5,'{}')");
 $db->exec("INSERT INTO organization_bank_accounts(id,organization_id,bank,account,bik,correspondent_account,is_primary,source_json)
     VALUES(901001,1,'Учебный банк','40802810000000000001','044525593','30101810200000000593',1,'{}')");
@@ -45,14 +56,16 @@ $make=static fn(string $ref,array $fields): array=>$fields+['Ref_Key'=>$ref,'Del
 $rows=[
     $item=>$make($item,['Услуга'=>true]),
     $org=>$make($org,['ИНН'=>'390613939405']),
-    $partyRef=>$make($partyRef,['ИНН'=>$identity['inn'],'КПП'=>$identity['kpp']]),
+    $partyRef=>$make($partyRef,['ИНН'=>$mode==='individual'?'':$identity['inn'],
+        'КПП'=>$mode==='individual'?'':$identity['kpp'],'НаименованиеПолное'=>$tenant]),
     $currency=>$make($currency,['Code'=>'643']),
     $bank=>$make($bank,['НомерСчета'=>'40802810000000000001','Банк_Key'=>$bankDirectory,'Валютный'=>false,
         'ВалютаДенежныхСредств_Key'=>$currency,'Owner'=>$org,'Owner_Type'=>'StandardODATA.Catalog_Организации']),
     $bankDirectory=>$make($bankDirectory,['Code'=>'044525593','КоррСчет'=>'30101810200000000593']),
     $header=>$make($header,[]),
     $contractRef=>$make($contractRef,['Owner_Key'=>$partyRef,'Организация_Key'=>$org,'ВалютаВзаиморасчетов_Key'=>$currency,
-        'ВидДоговора'=>'СПокупателем','Номер'=>$lease['number'],'Дата'=>$lease['document_date'].'T00:00:00']),
+        'ВидДоговора'=>'СПокупателем','Номер'=>($mode==='individual'?'Договор аренды апартаментов №':'').$lease['number'],
+        'Дата'=>$lease['document_date'].'T00:00:00']),
     $sample=>$make($sample,['Posted'=>true,'ДоговорКонтрагента_Key'=>$contractRef,'Контрагент_Key'=>$partyRef,
         'Организация_Key'=>$org,'ВалютаДокумента_Key'=>$currency,'СтруктурнаяЕдиница_Key'=>$oldBank,
         'ЗаголовокСчета_Key'=>$header,'ОрганизацияПолучатель_Key'=>$org,
@@ -91,9 +104,12 @@ $recipient=Support::uuid();
 $draftPosts=0;
 $drafts=[];
 $pdf=null;
-$diadoc=static function(Closure $work) use ($identity,$sender,$recipient,&$posted,&$draftPosts,&$drafts,&$pdf): mixed {
+$diadocCalls=0;
+$diadoc=static function(Closure $work) use ($mode,$identity,$sender,$recipient,&$posted,&$draftPosts,&$drafts,&$pdf,&$diadocCalls): mixed {
+    $diadocCalls++;
+    expectRelease(!in_array($mode,['individual','manual-company'],true),'Manual PDF must not contact Diadoc.');
     $exchange=static function(string $method,string $url,array $headers,?string $body) use
-        ($identity,$sender,$recipient,&$posted,&$draftPosts,&$drafts,&$pdf): array {
+        ($mode,$identity,$sender,$recipient,&$posted,&$draftPosts,&$drafts,&$pdf): array {
         parse_str(parse_url($url,PHP_URL_QUERY) ?? '',$query);
         switch(parse_url($url,PHP_URL_PATH)) {
             case '/connect/token':
@@ -102,6 +118,8 @@ $diadoc=static function(Closure $work) use ($identity,$sender,$recipient,&$poste
                 return [200,['Organizations'=>[['Inn'=>'390613939405','FnsParticipantId'=>'2BM-390613939405-20260827001234567',
                     'Boxes'=>[['BoxIdGuid'=>$sender]]]]]];
             case '/V3/GetCounteragents':
+                if ($mode==='no-exchange') return [200,['TotalCount'=>0]];
+                if ($mode==='unavailable') return [503,[]];
                 return [200,['TotalCount'=>1,'Counteragents'=>[['CurrentStatus'=>'IsMyCounteragent','Organization'=>[
                     'Inn'=>$identity['inn'],'Kpp'=>$identity['kpp'],'FnsParticipantId'=>$identity['edo_id'],'IsActive'=>true,
                     'Boxes'=>[['BoxIdGuid'=>$recipient]],
@@ -144,7 +162,8 @@ $checks=0;
 $competingInvoice=true;
 $release=new RentInvoiceRelease($db,[
     'issued'=>'2026-12-18',
-    'settings'=>['bank_account'=>$bank,'contracts'=>[$id=>['sample'=>$sample,'item'=>$item,'contract'=>$contractRef]]],
+    'settings'=>['bank_account'=>$bank,'contracts'=>[$id=>['sample'=>$sample,'item'=>$item,'contract'=>$contractRef]
+        +($mode==='manual-company'?['manual_pdf'=>true]:[])]],
     'onec'=>static fn(int $id,string $key,int $actor): RentInvoiceOnec=>new RentInvoiceOnec(new YakovlevSandbox(
         [],$item,$actor,exchange:$exchange,closing:['invoice'=>$key,'rent_invoice'=>true])),
     'diadoc'=>$diadoc,
@@ -167,6 +186,12 @@ try {
     expectRelease($error->getCode()===409 && str_contains($error->getMessage(),'уже есть операция'),'A second command may not create another operation.');
 }
 $job=$release->run($id);
+if ($mode==='unavailable') {
+    expectRelease($job['state']==='queued' && !$created && !$draftPosts && empty($job['manual_pdf']),
+        'A connection failure cannot be interpreted as absence of EDI.');
+    echo "Unavailable EDI: no provider writes; job remains queued.\n";
+    exit;
+}
 expectRelease($job['state']==='queued' && $created===0 && !$drafts
     && $job['question']==='В 1С уже есть счёт за январь.',
     'A fresh conflict in 1C must stop the reserved job before any provider write.');
@@ -178,6 +203,23 @@ $job=$release->run($id);
 expectRelease($job['state']==='posting' && $created===1 && $posted===1 && !$drafts,
     'A repeat finds the same invoice and the lost posting response permits no second write. '.($job['question'] ?? ''));
 $job=$release->run($id);
+if ($manual) {
+    expectRelease($job['state']==='manual_pdf' && RentInvoiceRelease::complete($job) && isset($job['invoice_id'])
+        && $created===1 && $posted===1 && !$draftPosts && !$drafts
+        && str_starts_with(file_get_contents(Config::store()->verifiedPath($job['pdf'])),'%PDF-'),
+        'Manual delivery must retain the posted 1C invoice and the verified PDF, without a draft. '.($job['question']??''));
+    $calls=$diadocCalls;
+    $release->run($id);
+    expectRelease($created===1 && $posted===1 && $draftPosts===0 && $diadocCalls===$calls,
+        'A completed manual invoice must not be reissued.');
+    $invoice=Service::get($db,'invoices',$job['invoice_id']);
+    $saved=RentInvoiceRelease::manualInvoicePdf($db,$invoice);
+    expectRelease(hash('sha256',$saved['bytes'])===basename($job['pdf']),'The manual download must be the same stored PDF.');
+    $_GET=['period'=>$period,'issue'=>'1'];
+    expectRelease(str_contains(InvoiceBatchCard::page(),'Скачать PDF'),'Manual PDF must be available from the release window.');
+    echo "Manual delivery ($mode): one 1C invoice, one posting, downloadable PDF, zero drafts.\n";
+    exit;
+}
 expectRelease($job['state']==='drafting' && isset($job['invoice_id']) && $posted===1 && count($drafts)===1,
     'A lost draft response must retain the operation and PDF after the posted invoice was read back. '.($job['question'] ?? ''));
 $job=$release->run($id);

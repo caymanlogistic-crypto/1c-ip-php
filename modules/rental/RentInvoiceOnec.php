@@ -26,7 +26,14 @@ final class RentInvoiceOnec
         $sampleLines=PhysicalRentScope::lines($sample);
         $sampleLine=$sampleLines[0] ?? [];
         $contractNumber=trim((string)($contract['Номер'] ?? ''));
-        $contractNumber=preg_replace('/\AДоговор аренды машино-места\s*№\s*/u','',$contractNumber);
+        $contractNumber=preg_replace('/\AДоговор аренды (?:машино-места|апартаментов)\s*№\s*/u','',$contractNumber);
+        $identity=$job['identity'];
+        $buyerInn=(string)($buyer['ИНН'] ?? '');
+        $buyerKpp=(string)($buyer['КПП'] ?? '');
+        $individualWithoutInn=!empty($job['individual']) && ($buyerInn==='' || $identity['inn']==='');
+        $individualProof=$individualWithoutInn && $buyerKpp==='' && $identity['kpp']===''
+            && VariableExpenseInvoice::buyerMatchesInvoice($identity['name'],(string)(($buyer['НаименованиеПолное'] ?? '')?:($buyer['Description'] ?? '')),
+                $job['party_ref'],$rule['contract'],$sample);
         $problem=match (true) {
             ($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
                 || ($sample['ДоговорКонтрагента_Key'] ?? null)!==$contract['Ref_Key']
@@ -44,7 +51,7 @@ final class RentInvoiceOnec
             $contractNumber!==$job['contract_number']
                 || substr((string)($contract['Дата'] ?? ''),0,10)!==$job['contract_date']
                 => 'Номер или дата договора различаются в ERP и 1С.',
-            ($buyer['ИНН'] ?? null)!==$job['identity']['inn'] || (string)($buyer['КПП'] ?? '')!==$job['identity']['kpp']
+            ($individualWithoutInn ? !$individualProof : ($buyerInn!==$identity['inn'] || $buyerKpp!==$identity['kpp']))
                 => 'ИНН или КПП покупателя различаются в ERP и 1С.',
             ($recipient['Ref_Key'] ?? null)!==OnecMapping::ORGANIZATION || ($recipient['ИНН'] ?? null)!==($print['payee']['inn'] ?? null)
                 => 'Получатель платежа из счёта 1С отличается от получателя в ERP.',
