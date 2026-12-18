@@ -23,10 +23,11 @@ final class InvoiceBatch
         return isset($row['token']) && ($row['documents'][0]['quote']['cycle']['policy'] ?? '') === JanuaryRentBilling::POLICY;
     }
 
-    public static function contracts(PDO $db): array
+    public static function contracts(PDO $db,bool $byParty=false): array
     {
-        $rows = $db->query("SELECT c.* FROM contracts c WHERE c.status IN ('active','reconciling') AND "
-            .ContractDraft::visibleSql()." ORDER BY c.number,c.id")->fetchAll();
+        $rows = $db->query('SELECT c.* FROM contracts c'.($byParty?' JOIN parties p ON p.id=c.party_id':'')
+            ." WHERE c.status IN ('active','reconciling') AND ".ContractDraft::visibleSql()
+            .' ORDER BY '.($byParty?'p.name,p.id,CAST(c.number AS UNSIGNED),':'').'c.number,c.id')->fetchAll();
         $visible = [];
         foreach ($rows as $contract) {
             try {
@@ -138,6 +139,8 @@ final class InvoiceBatch
         array_push($existing,...$archivedForPeriod);
         $row['existing'] = $existing;
         if ($existing) return array_replace($row,['question'=>'Выбранный период уже покрыт полностью или частично. Откройте выставленный счёт.']);
+        if ($january && JanuaryRentBilling::endedBeforeJanuary($contract))
+            return array_replace($row,['question'=>'Договор расторгнут до января.']);
         if ($review) {
             $question=$january
                 ? ($unresolved ? 'В архиве 1С не подтверждён период счёта '.implode(', ',array_slice($unresolved,0,3)).'.'
@@ -331,7 +334,8 @@ final class InvoiceBatch
             if (RentInvoiceRelease::busy($db)) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
             $mode=(string)$input['mode'];
             // Same order as the contracts in the release window, including all agreements of a selected counterparty.
-            uasort($contracts,static fn(array $a,array $b): int=>strcmp((string)$a['number'],(string)$b['number']) ?: ((int)$a['id']<=>(int)$b['id']));
+            $ordered=array_column(self::contracts($db,true),'id');
+            $contracts=array_replace(array_intersect_key(array_flip($ordered),$contracts),$contracts);
             $contracts=RentInvoiceRelease::selection($contracts,$mode,(int)($input['party']??0));
             if (!$contracts) throw new RuntimeException($mode==='five'?'Для пробы нужны пять готовых контрагентов.':'Выберите готового контрагента.',409);
         }

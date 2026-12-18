@@ -152,7 +152,7 @@ final class InvoiceBatchCard
     {
         $db=DB::pdo();
         $period=JanuaryRentBilling::PERIOD;
-        $contracts=InvoiceBatch::contracts($db);
+        $contracts=InvoiceBatch::contracts($db,true);
         if ($target) {
             $contracts=array_filter($contracts,static fn(array $contract): bool=>(int)$contract['id']===$target);
             if (!$contracts) throw new RuntimeException('Договор в пакете не найден.',404);
@@ -174,7 +174,8 @@ final class InvoiceBatchCard
             $job=$jobs[$id] ?? null;
             if (($job['state'] ?? '')==='rolled_back') $job=null;
             if (!$target && !$job && !$row['existing']
-                && (($contract['start_date'] && $contract['start_date']>'2027-01-31')
+                && (JanuaryRentBilling::endedBeforeJanuary($contract)
+                    || ($contract['start_date'] && $contract['start_date']>'2027-01-31')
                     || ($contract['end_date'] && $contract['end_date']<'2027-01-01'))) continue;
             $selectable=$job===null && InvoiceBatch::januaryRelease($row)
                 && ($row['question']=$release->question($row))===null;
@@ -210,7 +211,7 @@ final class InvoiceBatchCard
             } elseif ($row['existing']) {
                 $status=implode('<br>',array_map(InvoiceBatch::issuedLabel(...),$row['existing']));
             }
-            $rooms=implode(', ',array_column(Occupancy::objects($db,$id,true),'name'));
+            $rooms=implode(', ',JanuaryRentBilling::invoiceRooms($db,$id,$quote['billing']['coverage']??[]));
             $rows[]=[$name,View::e($number),View::e($rooms ?: '—'),$amount===null?'—':Controller::money($amount),
                 $status,'_attrs'=>'data-contract-id="'.$id.'"'];
         }
