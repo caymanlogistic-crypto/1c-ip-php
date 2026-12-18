@@ -56,6 +56,8 @@ final class OnecReports
             'contracts'=>$contracts,'payments'=>$payments,'payment_as_of'=>$evidence['as_of']??null,
             'payment_coverage'=>$evidence?['first_date'=>'1900-01-01','last_date'=>$evidence['as_of'],'finished_at'=>$evidence['finished_at'],
                 'source'=>'AccumulationRegister_ОплатаСчетов_RecordType']:null,
+            'closing'=>$evidence['closing']??null,
+            'closing_finished_at'=>$evidence['finished_at']??null,
             'missing'=>$missing,
         ];
     }
@@ -246,12 +248,33 @@ final class OnecReports
         ];
     }
 
-    /** The part number and service month are written in the 1C invoice's comment when it is issued. */
-    private static function isVariablePartOne(array $doc,string $month): bool
+    /** The native invoice writer records part 1 with an ERP marker and part 2 with an explicit number. */
+    private static function variablePart(array $doc): ?array
     {
         $comment=trim((string)($doc['record']['Комментарий']??''));
+        if (!preg_match('/^Переменные расходы(?:\s|$)/iu',$comment)) return null;
+        if (!preg_match('/^Переменные расходы\s+(\d{4}-(?:0[1-9]|1[0-2]))(.*)$/iu',$comment,$match)) {
+            return ['month'=>null,'part'=>null];
+        }
         $marker='·\s*ERP\s+[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
-        return (bool)preg_match('/^Переменные расходы\s+'.preg_quote($month,'/').'\s*(?:·\s*часть\s*1(?:\s*'.$marker.')?|'.$marker.')$/iu',$comment);
+        $suffix=trim($match[2]);
+        $part=null;
+        if (preg_match('/^·\s*часть\s*([12])(?:\s*'.$marker.')?$/iu',$suffix,$number)) $part=(int)$number[1];
+        elseif (preg_match('/^'.$marker.'$/iu',$suffix)) $part=1;
+        return ['month'=>$match[1],'part'=>$part];
+    }
+
+    public function expenseMonths(string $today,int $part): array
+    {
+        $source=(new OnecReportInvoices($this->db,$this->store))->current($today);
+        $months=[];
+        foreach ($source['documents'] as $doc) {
+            $scope=self::variablePart($doc);
+            if ($scope && $scope['month']!==null && ($scope['part']===$part || $scope['part']===null)) {
+                $months[$scope['month']]=true;
+            }
+        }
+        return array_keys($months);
     }
 
     private static function invoiceNet(array $record,string $gross): ?string
@@ -269,14 +292,33 @@ final class OnecReports
         return bccomp($whole,$gross,2)===0 ? bcsub($gross,$tax,2) : null;
     }
 
-    public function expenses(string $month,string $today,string $basis): array
+    public function expenses(string $month,string $today,string $basis,int $part=1): array
     {
         $source=$this->source($today);
         $rows=$amounts=$withVat=$taxes=$nets=[];
+        $ambiguousPart=$unknownAmount=0;
+        $closingCoverage=$source['closing']?[
+            'first_date'=>$source['closing']['first_date'],'last_date'=>$source['closing']['last_date'],
+            'finished_at'=>$source['closing_finished_at'],
+        ]:null;
+        $closingComplete=$closingCoverage && $source['coverage']
+            && $closingCoverage['first_date']<=$source['coverage']['first_date']
+            && $closingCoverage['last_date']>=$source['coverage']['last_date']
+            && $closingCoverage['finished_at']>=$source['coverage']['finished_at'];
+        $closing=new OnecClosingDocuments($source['closing'],$closingComplete?$source['coverage']['last_date']:null);
         foreach ($source['documents'] as $doc) {
-            if (!self::isVariablePartOne($doc,$month)) continue;
+            $scope=self::variablePart($doc);
+            if (!$scope || ($scope['month']!==null && $scope['month']!==$month)) continue;
+            if ($scope['part']===null || $scope['month']===null) {
+                $ambiguousPart++;
+                continue;
+            }
+            if ($scope['part']!==$part) continue;
             $gross=self::money($doc['amount']);
-            if ($gross===null) continue;
+            if ($gross===null) {
+                $unknownAmount++;
+                continue;
+            }
             $net=self::invoiceNet($doc['record'],$gross);
             $payment=self::payment($source,$doc);
             $paid=$payment['amount'];
@@ -293,6 +335,7 @@ final class OnecReports
                 'paid'=>$selected['paid_amount'],'balance'=>$selected['balance'],
                 'collection_status'=>self::status($state,'paid'),'payment_status'=>$state,'overdue_from'=>null,
                 'amounts_with_vat'=>['paid'=>$grossAmounts['paid_amount'],'balance'=>$grossAmounts['balance']],
+                'closing_documents'=>$closing->forInvoice($doc),
             ];
             $amounts[]=$selected;
             $withVat[]=$grossAmounts;
@@ -311,8 +354,10 @@ final class OnecReports
             'amounts_with_vat'=>['posted'=>$grossTotal['issued_amount'],'paid'=>$grossTotal['paid_amount'],'balance'=>$grossTotal['balance']],
         ];
         $missing=$source['missing'];
-        $missing[]='В 1С не подтверждены первичные начисления поставщиков части 1, перерасчёты и распределение расходов между помещениями.';
-        $missing[]='Для счета без отдельного признака части и месяца 1С принадлежность к части 1 не определена.';
+        $missing[]='В 1С не подтверждены первичные начисления поставщиков части '.$part.', перерасчёты и распределение расходов между помещениями.';
+        if ($ambiguousPart) $missing[]='По '.$ambiguousPart.' проведённым счетам переменных расходов 1С не определены часть или месяц услуг.';
+        if ($unknownAmount) $missing[]='По '.$unknownAmount.' счетам переменных расходов 1С не подтверждена точная сумма.';
+        if (!$closingComplete) $missing[]='В 1С не подтверждена полная актуальная выборка закрывающих документов.';
         $unknownPayment=count(array_filter($rows,static fn(array $r):bool=>$r['paid']===null));
         if ($unknownPayment) $missing[]='По '.$unknownPayment.' счетам переменных расходов оплата в выбранной базе не определена по данным 1С.';
         $unknownVat=count(array_filter($rows,static fn(array $r):bool=>$r['invoice']['vat']===null));
@@ -331,19 +376,20 @@ final class OnecReports
         $incomplete=array_fill_keys($keys,0)+['suppliers'=>1,'vat'=>0];
         $incomplete['reimbursable']=$incomplete['to_bill']=count($rows);
         foreach ($rows as $row) {
-            foreach (['posted'=>$row['invoice']['amount_before_vat'],'paid'=>$row['paid'],'balance'=>$row['balance']] as $key=>$value) {
+            foreach (['posted'=>$basis==='net'?$row['invoice']['amount_before_vat']:$row['invoice']['amount'],'paid'=>$row['paid'],'balance'=>$row['balance']] as $key=>$value) {
                 if ($value===null) $incomplete[$key]++; else $known[$key]++;
             }
             if ($row['invoice']['vat']===null) $incomplete['vat']++;
         }
-        $complete=$source['coverage']!==null && !$source['uncovered_days'];
+        $complete=$source['coverage']!==null && !$source['uncovered_days'] && !$ambiguousPart && !$unknownAmount;
         if (!$complete) {
             $totals=array_fill_keys(array_keys($totals),null);
             $totals['amounts_with_vat']=array_fill_keys(['posted','paid','balance'],null);
         }
         return [
             'source_basis'=>'onec','amount_basis'=>$basis,'as_of'=>$source['coverage']['last_date']??null,'currency'=>'RUB','rows'=>$rows,'totals'=>$totals,'suppliers'=>[],
-            'invoices_complete'=>$complete,
+            'invoices_complete'=>$complete,'ambiguous_part_count'=>$ambiguousPart,
+            'closing_documents'=>OnecClosingDocuments::summary($rows,$complete && $closingComplete),
             'supplier_totals'=>array_fill_keys(['received','expected','missing','payable_missing','charged','adjustment','net','payable',
                 'positive_adjustments','negative_adjustments'],null),
             'collections'=>[
@@ -353,7 +399,7 @@ final class OnecReports
                 'review'=>['invoice_count'=>$complete?count($review):null,'known_balance'=>$complete?$knownBalances:null,'unknown_balance_count'=>$complete?$unknownBalance:null],
             ],
             'overdue_business_days'=>null,'payment_as_of'=>$source['payment_as_of'],'bank_coverage'=>null,
-            'coverage'=>['invoices'=>$source['coverage'],'payments'=>$source['payment_coverage']],
+            'coverage'=>['invoices'=>$source['coverage'],'payments'=>$source['payment_coverage'],'closing_documents'=>$closingCoverage],
             'known'=>$known,'incomplete'=>$incomplete,'missing_sources'=>$missing,
         ];
     }

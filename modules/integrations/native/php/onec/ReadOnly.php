@@ -20,6 +20,8 @@ final class Reader
     private const REPORT_COLLECTIONS = [
         'invoice_payments'=>'AccumulationRegister_ОплатаСчетов_RecordType',
         'contracts'=>'Catalog_ДоговорыКонтрагентов',
+        'sales'=>'Document_РеализацияТоваровУслуг',
+        'issued_invoices'=>'Document_СчетФактураВыданный',
     ];
     private bool $yakovlev = false;
     private float $deadline;

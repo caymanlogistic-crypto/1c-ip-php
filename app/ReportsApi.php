@@ -27,6 +27,13 @@ final class ReportsApi
             'authorize' => [VariableExpenseReport::class,'authorize'],
             'generate' => [VariableExpenseReport::class,'generate'],
         ],
+        'variable-expenses-part-two' => [
+            'title' => 'Переменные расходы · часть 2',
+            'schema_version' => 1,
+            'parameters' => [VariableExpenseReport::class,'partTwoParameters'],
+            'authorize' => [VariableExpenseReport::class,'authorize'],
+            'generate' => [VariableExpenseReport::class,'generatePartTwo'],
+        ],
         'monthly-rent-invoices' => [
             'title' => 'Счета за аренду по месяцам',
             'schema_version' => 1,

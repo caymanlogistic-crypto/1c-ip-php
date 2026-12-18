@@ -32,7 +32,8 @@ final class YakovlevReportEvidence
             $coverage = self::record($store,$snapshot) + ['scope'=>$scope];
             $db->prepare("UPDATE integration_runs SET status='success',result_code='IMPORTED',coverage_json=?,finished_at=NOW(6)
                 WHERE id=? AND status='pending'")->execute([Support::json($coverage),$id]);
-            return ['status'=>'success','payment_records'=>$coverage['payment_records'],'contracts'=>$coverage['contracts']];
+            return ['status'=>'success','payment_records'=>$coverage['payment_records'],'contracts'=>$coverage['contracts'],
+                'closing_documents'=>$coverage['closing_documents']];
         } catch (\Throwable $error) {
             $db->prepare("UPDATE integration_runs SET status='failed',result_code='REPORT_EVIDENCE_LOAD_FAILED',finished_at=NOW(6)
                 WHERE id=? AND status='pending'")->execute([$id]);
@@ -71,7 +72,38 @@ final class YakovlevReportEvidence
                 OnecMapping::guid($row['Валюта_Key'] ?? '');
             }
         }
-        return ['organization'=>$org,'as_of'=>$today,'payments'=>$payments,'contracts'=>$contracts];
+        $closing=null;
+        try {
+            $closing=self::collectClosing($read,$today,$until,$filter);
+        } catch (RuntimeException|\InvalidArgumentException $error) {
+            // Payment evidence remains complete even if the closing documents cannot be fetched.
+        }
+        return ['organization'=>$org,'as_of'=>$today,'payments'=>$payments,'contracts'=>$contracts,'closing'=>$closing];
+    }
+
+    private static function collectClosing(callable $read,string $today,string $until,string $filter): array
+    {
+        $from=YakovlevImport::DEFAULT_FROM;
+        $filter.=" and Date ge datetime'".$from."T00:00:00' and Date lt datetime'".$until."T00:00:00'";
+        $fields='Ref_Key,Number,Date,Posted,DeletionMark,Организация_Key,СуммаДокумента,Контрагент_Key,ДоговорКонтрагента_Key,ВалютаДокумента_Key';
+        $identify=static fn(array $row): string=>OnecMapping::guid($row['Ref_Key']);
+        $sales=self::pages($read,'sales',['$filter'=>$filter,'$orderby'=>'Date asc,Ref_Key asc',
+            '$select'=>$fields.',СчетНаОплатуПокупателю_Key'],$identify);
+        $issued=self::pages($read,'issued_invoices',['$filter'=>$filter,'$orderby'=>'Date asc,Ref_Key asc',
+            '$select'=>$fields.',ДокументОснование,ДокументОснование_Type,ВидСчетаФактуры,Выставлен,СуммаНДСДокумента,ДокументыОснования'],$identify);
+        foreach (array_merge($sales,$issued) as $row) {
+            $date=Support::day($row['Date']??null);
+            if (($row['Организация_Key']??null)!==YakovlevImport::ORGANIZATION || $date<$from || $date>$today
+                || !is_bool($row['Posted']??null) || !is_bool($row['DeletionMark']??null)) {
+                throw new RuntimeException('REPORT_CLOSING_SOURCE_INCOMPLETE');
+            }
+        }
+        foreach ($issued as $row) {
+            if (!is_bool($row['Выставлен']??null) || !is_array($row['ДокументыОснования']??null)) {
+                throw new RuntimeException('REPORT_CLOSING_SOURCE_INCOMPLETE');
+            }
+        }
+        return ['first_date'=>$from,'last_date'=>$today,'sales'=>$sales,'issued_invoices'=>$issued];
     }
 
     private static function pages(callable $read,string $kind,array $query,callable $identity): array
@@ -102,8 +134,11 @@ final class YakovlevReportEvidence
     public static function record(PrivateStore $store,array $snapshot): array
     {
         $path=$store->put('report-evidence',Support::json($snapshot));
+        $closing=$snapshot['closing']??null;
         return ['original_path'=>$path,'last_date'=>$snapshot['as_of'],
-            'payment_records'=>count($snapshot['payments']),'contracts'=>count($snapshot['contracts'])];
+            'payment_records'=>count($snapshot['payments']),'contracts'=>count($snapshot['contracts']),
+            'closing_documents'=>$closing!==null?['first_date'=>$closing['first_date'],'last_date'=>$closing['last_date'],
+                'sales'=>count($closing['sales']),'issued_invoices'=>count($closing['issued_invoices'])]:null];
     }
 
     public static function latest(PDO $db,PrivateStore $store): ?array
@@ -120,6 +155,16 @@ final class YakovlevReportEvidence
             || count($snapshot['payments'] ?? [])!==(int)($coverage['payment_records']??-1)
             || count($snapshot['contracts'] ?? [])!==(int)($coverage['contracts']??-1)) {
             throw new RuntimeException('REPORT_SOURCE_INCOMPLETE');
+        }
+        $closing=$snapshot['closing']??null;
+        if ($closing!==null) {
+            $proof=$coverage['closing_documents']??[];
+            if (($closing['first_date']??null)!==($proof['first_date']??null)
+                || ($closing['last_date']??null)!==$snapshot['as_of'] || $closing['last_date']!==($proof['last_date']??null)
+                || count($closing['sales']??[])!==(int)($proof['sales']??-1)
+                || count($closing['issued_invoices']??[])!==(int)($proof['issued_invoices']??-1)) {
+                throw new RuntimeException('REPORT_CLOSING_SOURCE_INCOMPLETE');
+            }
         }
         return $snapshot+['finished_at'=>$row['finished_at']];
     }

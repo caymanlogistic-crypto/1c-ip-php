@@ -23,7 +23,7 @@ final class OnecReportInvoices
                 AND JSON_UNQUOTE(JSON_EXTRACT(coverage_json,'$.scope.kind'))='yakovlev-invoices'
         ) evidence WHERE seq=1 ORDER BY finished_at DESC,id DESC");
         $query->execute([YakovlevImport::PROVIDER]);
-        $days=$documents=$windows=[];
+        $days=$documents=$windows=$seen=[];
         foreach ($query as $run) {
             $coverage=Support::decode($run['coverage_json']);
             $scope=$coverage['scope'];
@@ -49,8 +49,10 @@ final class OnecReportInvoices
                 if (!isset($newDays[$invoice['document_date']])) continue;
                 $record=$entry['fields']['record'];
                 $ref=$record['Ref_Key'];
+                if (isset($seen[$ref])) continue;
+                $seen[$ref]=true;
                 if ($invoice['status']!=='Проведён') continue;
-                $documents[$ref]??=$invoice+['record'=>$record,'reference'=>$ref];
+                $documents[$ref]=$invoice+['record'=>$record,'reference'=>$ref];
             }
             $days+=$newDays;
             $windows[]=['first_date'=>$from,'last_date'=>$to,'finished_at'=>$run['finished_at']];
