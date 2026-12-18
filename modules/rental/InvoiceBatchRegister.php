@@ -49,6 +49,8 @@ final class InvoiceBatchRegister
         $planned=0; $plannedTotal='0.00'; $issued=0; $issuedTotal='0.00'; $releaseCount=0; $rows=[];
         $release=new RentInvoiceRelease($db);
         $jobs=RentInvoiceRelease::jobs($db);
+        $batch=RentInvoiceRelease::batch($db);
+        $busy=RentInvoiceRelease::busy($db);
         $detail=(int)($_GET['contract']??0);
         foreach ($contracts as $contract) {
             $id=(int)$contract['id'];
@@ -92,8 +94,10 @@ final class InvoiceBatchRegister
                 $documents[]=InvoiceBatch::issuedLabel($invoice);
             }
             $unconfirmed=$row['unconfirmed_history']??null;
+            $operation=$job ? InvoiceBatchCard::januaryReleasePresentation($job,
+                $busy && ($batch['targets'][$id]??null)===$job['key'],(string)($batch['key']??'')) : null;
             $question=match (true) {
-                $job!==null=>trim(RentInvoiceRelease::status($job).' '.($job['question'] ?? '')),
+                $job!==null=>$operation['text'],
                 $status==='issued'=>$plan!==null && bccomp($contractTotal,$plan,2)!==0?'Сверьте сумму и покрытие счёта.'
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
                 $releaseQuestion!==null=>$releaseQuestion,
@@ -108,6 +112,7 @@ final class InvoiceBatchRegister
             $name=$partyNames[$contract['party_id']]??'—';
             $days=self::rentalDays($contract);
             $statusText=match(true) {
+                $job!==null && !RentInvoiceRelease::complete($job)=>!empty($job['rollback'])?'Откат счёта':'Выпуск счёта',
                 $status==='issued'=>'Проведён в 1С',
                 $job!==null=>'Выпуск счёта',
                 $status==='ready'=>'Готов к выпуску',
@@ -116,9 +121,12 @@ final class InvoiceBatchRegister
             };
             $externalState=$status==='issued' && $external && !$erp && $job===null;
             if ($externalState) $statusText='Выставлен напрямую в 1С';
-            $stateClass=$externalState?'registry-ui-system':($canRelease?'registry-ui-success':'');
+            $stateClass=$externalState?'registry-ui-system':($canRelease || ($job && RentInvoiceRelease::complete($job))
+                ?'registry-ui-success':($operation['class']??''));
+            $reasonClass=$externalState?'registry-ui-system':($operation['class']??'');
+            if ($reasonClass==='registry-ui-reason') $reasonClass='';
             $state='<strong'.($stateClass!==''?' class="'.$stateClass.'"':'').'>'.View::e($statusText).'</strong>'
-                .($question!==''?'<div class="registry-ui-reason'.($externalState?' registry-ui-system':'').'">'.View::e($question).'</div>':'');
+                .($question!==''?'<div class="registry-ui-reason'.($reasonClass!==''?' '.$reasonClass:'').'">'.View::e($question).'</div>':'');
             $invoices=implode('<br>',$documents);
             if ($invoices==='') {
                 $unknownMonth=array_filter($contractHistory,static fn(array $invoice): bool=>$invoice['periods']===null);

@@ -23,6 +23,16 @@ expectRelease(array_keys(RentInvoiceRelease::selection($ready,'one',10))===[1,2]
     && array_keys(RentInvoiceRelease::selection($ready,'five'))===[1,2,3,4,5,6]
     && RentInvoiceRelease::selection($ready,'mass')===$ready,
     'Trial and mass selection must group all ready contracts by distinct counterparty.');
+$batchKey='visual-batch';
+$queued=InvoiceBatchCard::januaryReleasePresentation(['state'=>'queued'],true,$batchKey);
+$active=InvoiceBatchCard::januaryReleasePresentation(['state'=>'posting','progress'=>['batch'=>$batchKey]],true,$batchKey);
+$undo=InvoiceBatchCard::januaryReleasePresentation(['state'=>'draft','rollback'=>true,'progress'=>['batch'=>$batchKey]],true,$batchKey);
+$failed=InvoiceBatchCard::januaryReleasePresentation(['state'=>'posting','question'=>'Ошибка 1С','progress'=>['batch'=>$batchKey,'finished_at'=>1]],true,$batchKey);
+$done=InvoiceBatchCard::januaryReleasePresentation(['state'=>'draft'],true,$batchKey);
+expectRelease($queued['class']==='registry-ui-status registry-ui-info' && $queued['text']==='В очереди'
+    && $active['class']===$queued['class'] && $undo['class']===$queued['class']
+    && $failed===['class'=>'registry-ui-error','text'=>'Ошибка 1С'] && $done['class']==='registry-ui-success',
+    'The release window uses the approved information, error and success statuses for live operations.');
 $linkRef=Support::uuid(); $ownerRef=Support::uuid();
 $linkClient=new YakovlevSandbox([],Support::uuid(),1,
     exchange:static fn()=>throw new LogicException('A forbidden contract-link operation reached transport.'),
