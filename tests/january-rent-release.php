@@ -23,6 +23,10 @@ expectRelease(array_keys(RentInvoiceRelease::selection($ready,'one',10))===[1,2]
     && array_keys(RentInvoiceRelease::selection($ready,'five'))===[1,2,3,4,5,6]
     && RentInvoiceRelease::selection($ready,'mass')===$ready,
     'Trial and mass selection must group all ready contracts by distinct counterparty.');
+expectRelease(JanuaryRentBilling::endedBeforeJanuary(['finish_date'=>'2026-12-25'])
+    && !JanuaryRentBilling::endedBeforeJanuary(['finish_date'=>null])
+    && !JanuaryRentBilling::endedBeforeJanuary(['finish_date'=>'2027-01-31']),
+    'A December termination must exclude January billing without excluding an active January rental.');
 $batchKey='visual-batch';
 $queued=InvoiceBatchCard::januaryReleasePresentation(['state'=>'queued'],true,$batchKey);
 $active=InvoiceBatchCard::januaryReleasePresentation(['state'=>'posting','progress'=>['batch'=>$batchKey]],true,$batchKey);

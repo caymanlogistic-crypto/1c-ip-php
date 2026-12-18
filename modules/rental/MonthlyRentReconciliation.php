@@ -311,6 +311,7 @@ final class MonthlyRentReconciliation
 
     public static function contractAmount(PDO $db,array $contract,string $month): ?string
     {
+        if ($month===JanuaryRentBilling::PERIOD && JanuaryRentBilling::endedBeforeJanuary($contract)) return null;
         if (!PhysicalRentScope::contract($contract)) return null;
         [$first,$last] = InvoicePeriods::bounds($month);
         if (($contract['start_date'] && $contract['start_date'] > $last)
@@ -323,6 +324,12 @@ final class MonthlyRentReconciliation
     private static function plannedAmount(PDO $db,array $contract,array $terms,string $month,string $first,string $last,
         ?string $sharedRent,?string $previousStart): string
     {
+        $continuation=JanuaryRentBilling::adjustment($db,$contract,$month);
+        if ($continuation) {
+            $contract=$continuation['contract'];
+            $terms=$continuation['terms'];
+            $previousStart=null;
+        }
         $billingEnd = ArchivedRentCorrection::confirmedBillingEnd($contract,$month);
         if (!$terms || !$contract['start_date'] || !$billingEnd) {
             throw new RuntimeException('Нужны подтверждённые сроки и цены аренды.',409);

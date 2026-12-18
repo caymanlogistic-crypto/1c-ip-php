@@ -186,7 +186,8 @@ final class RentInvoiceRelease
         if (empty($batch['targets'])) return null;
         $events=[]; $done=0; $failed=0; $running=0; $last=0; $current=null;
         $numbers=$db->query('SELECT id,number FROM contracts')->fetchAll(PDO::FETCH_KEY_PAIR);
-        foreach ($batch['targets'] as $id=>$key) {
+        foreach ($batch['order'] ?? array_keys($batch['targets']) as $id) {
+            $key=$batch['targets'][$id];
             $job=$jobs[$id] ?? [];
             $progress=$job['progress'] ?? [];
             if (($job['key'] ?? '')!==$key || ($progress['batch'] ?? '')!==$batch['key']) continue;
@@ -371,10 +372,13 @@ final class RentInvoiceRelease
     {
         $db=DB::pdo();
         $release=new self($db);
+        $ids=array_values(array_unique(array_map('intval',$ids)));
+        $ordered=array_column(InvoiceBatch::contracts($db,true),'id');
+        $ids=array_values(array_unique([...array_intersect($ordered,$ids),...$ids]));
         $keys=[];
         foreach ($ids as $id) $keys[$id]=$release->job($id)['key'];
         if ($ids && preg_match('/\A[a-zA-Z0-9-]{16,100}\z/D',$command)) {
-            self::writeBatch($db,['key'=>$command,'targets'=>$keys,'state'=>'starting','rollback'=>$rollback,
+            self::writeBatch($db,['key'=>$command,'targets'=>$keys,'order'=>$ids,'state'=>'starting','rollback'=>$rollback,
                 'requested_ms'=>(int)(microtime(true)*1000)]);
         }
         return ['release_contracts'=>$ids,'release_actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
@@ -413,7 +417,9 @@ final class RentInvoiceRelease
             $batch['state']='running';
             self::writeBatch($db,$batch);
             $release=$training ?? new self($db);
-            foreach ($result['release_keys'] as $id=>$key) $release->run((int)$id,$command,$key);
+            foreach ($result['release_contracts'] ?? array_keys($result['release_keys']) as $id) {
+                $release->run((int)$id,$command,$result['release_keys'][$id]);
+            }
             $batch['state']='finished';
             $batch['finished_ms']=(int)(microtime(true)*1000);
             self::writeBatch($db,$batch);
@@ -466,6 +472,13 @@ final class RentInvoiceRelease
     {
         if ($job['epoch']!==$this->epoch()) throw new RuntimeException('Рабочие данные были восстановлены после запуска операции.',409);
         $contract=RegularInvoice::contract($id);
+        if (empty($job['rollback']) && in_array($job['state'],['queued','creating','posting'],true)
+            && JanuaryRentBilling::endedBeforeJanuary($contract))
+            throw new RuntimeException('Договор расторгнут до января.',409);
+        if (empty($job['rollback']) && in_array($job['state'],['queued','creating','posting'],true)
+            && self::fingerprint(JanuaryRentBilling::adjustment($this->db,$contract,JanuaryRentBilling::PERIOD)['evidence']??[])
+                !==self::fingerprint($job['quote']['january_adjustment']??[]))
+            throw new RuntimeException('Условия январского начисления изменились после запуска.',409);
         $details=$this->details($contract,$job['quote']);
         if ((int)$contract['version']!==$job['version'] || $job['basis']!==self::fingerprint($details)) {
             throw new RuntimeException('Договор, реквизиты или получатель изменились после запуска.',409);

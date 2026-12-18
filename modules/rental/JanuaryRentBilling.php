@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace Modules\Rental;
 
+use App\BillableTerms;
+use DateTimeImmutable;
 use Modules\Integrations\OnecMapping;
 use PDO;
 use RuntimeException;
@@ -12,8 +14,118 @@ final class JanuaryRentBilling
     public const POLICY = 'january-2027';
     public const RELEASE_UNAVAILABLE = 'Выпуск январских счетов в 1С и черновиков Диадока ещё не подключён.';
 
+    public static function endedBeforeJanuary(array $contract): bool
+    {
+        return !empty($contract['finish_date']) && $contract['finish_date']<self::PERIOD.'-01';
+    }
+
+    public static function adjustment(PDO $db,array $contract,string $period): ?array
+    {
+        return self::signedContinuation($db,$contract,$period) ?? self::approvedParkingReduction($db,$contract,$period);
+    }
+
+    public static function invoiceRooms(PDO $db,int $id,array $coverage): array
+    {
+        $objects=Occupancy::objects($db,$id,true);
+        if ($coverage) $objects=array_intersect_key($objects,array_flip(array_column($coverage,'object_id')));
+        return array_column($objects,'name');
+    }
+
+    /** 18.12.2026: owner approved the January charge without parking space 2.2 while DS №9 is being completed. */
+    private static function approvedParkingReduction(PDO $db,array $contract,string $period): ?array
+    {
+        if ($period!==self::PERIOD || (int)$contract['id']!==1000 || $contract['number']!=='12'
+            || $contract['document_date']!=='2022-03-01' || $contract['status']!=='active') return null;
+        $q=$db->prepare('SELECT * FROM rental_documents WHERE id=? AND contract_id=?');
+        $q->execute([9000012,$contract['id']]);
+        $document=$q->fetch();
+        $terms=BillableTerms::forContract($db,(int)$contract['id']);
+        $current=array_filter($terms,static fn(array $term):bool=>$term['start_date']<='2027-01-01'
+            && $term['end_date']>='2027-01-31' && $term['superseded_on']===null);
+        $next=$document ? BillableTerms::forDocument($db,(int)$document['id']) : [];
+        $expected=[1005=>'18900.00',1006=>'18900.00',1060=>'20790.00'];
+        $old=array_column($current,'amount','object_id');
+        $new=array_column($next,'amount','object_id');
+        ksort($old); ksort($new);
+        $expectedOld=$expected+[1008=>'20000.00']; ksort($expectedOld);
+        if ($document && $document['applied'] && $contract['amount']==='58590.00'
+            && $old===$expected && count($current)===3 && count(PhysicalRentScope::terms($current))===3) return null;
+        if (!$document || $document['number']!=='9' || $document['kind']!=='renewal' || $document['applied']
+            || !in_array($document['status'],['accounting','signed'],true) || $document['amount']!=='58590.00'
+            || $document['effective_date']!=='2026-12-17' || $contract['amount']!=='78590.00'
+            || $old!==$expectedOld || $new!==$expected || count($current)!==4 || count($next)!==3
+            || count(PhysicalRentScope::terms($current))!==4 || count(PhysicalRentScope::terms($next))!==3
+            || array_filter($next,static fn(array $term):bool=>$term['start_date']>'2027-01-01' || $term['end_date']<'2027-01-31')) {
+            throw new RuntimeException('Изменились условия январского начисления по договору №12 и ДС №9.',409);
+        }
+        $adjusted=array_replace($contract,['amount'=>'58590.00']);
+        return ['contract'=>$adjusted,'terms'=>array_values(array_filter($current,static fn(array $term):bool=>$term['object_id']!==1008)),
+            'evidence'=>['id'=>(int)$document['id'],'version'=>(int)$document['version'],'number'=>'9',
+                'owner_confirmed_on'=>'2026-12-18','excluded_object'=>1008,'amount'=>'58590.00']];
+    }
+
+    /** A signed, contiguous extension at unchanged rates is one rental period for January billing. */
+    public static function signedContinuation(PDO $db,array $contract,string $period): ?array
+    {
+        if ($period!==self::PERIOD || $contract['status']!=='active' || !PhysicalRentScope::contract($contract)
+            || !$contract['end_date'] || !empty($contract['finish_date'])) return null;
+        [$first,$last]=InvoicePeriods::bounds($period);
+        $q=$db->prepare("SELECT * FROM rental_documents WHERE contract_id=? AND status IN ('signed','applied')
+            AND effective_date>? AND effective_date<=? ORDER BY effective_date,id");
+        $q->execute([$contract['id'],$first,$last]);
+        $documents=$q->fetchAll();
+        if (count($documents)!==1) return null;
+        $document=$documents[0];
+        if ($document['kind']!=='renewal' || $document['start_date']!==$document['effective_date']
+            || !$document['end_date'] || $document['end_date']<$document['start_date']
+            || bccomp($document['amount']??'0',$contract['amount']??'0',2)!==0) return null;
+        $before=(new DateTimeImmutable($document['effective_date']))->modify('-1 day')->format('Y-m-d');
+        $applied=(bool)$document['applied'];
+        if ($applied ? ($contract['start_date']!==$document['start_date'] || $contract['end_date']!==$document['end_date'])
+            : ($contract['end_date']!==$before || $contract['start_date']>$first)) return null;
+
+        $oldTerms=BillableTerms::forContract($db,(int)$contract['id']);
+        $newTerms=BillableTerms::forDocument($db,(int)$document['id']);
+        if (!$newTerms || count(PhysicalRentScope::terms($oldTerms))!==count($oldTerms)
+            || count(PhysicalRentScope::terms($newTerms))!==count($newTerms)) return null;
+        $previous=array_filter($oldTerms,static fn(array $term): bool=>$term['start_date']<=$first && $term['end_date']===$before
+            && ($term['effective_date']??$first)<=$first && ($term['superseded_on']??$before)>=$before);
+        $oldByObject=array_column($previous,null,'object_id');
+        $newByObject=array_column($newTerms,null,'object_id');
+        if (count($oldByObject)!==count($previous) || count($newByObject)!==count($newTerms)
+            || !$oldByObject || array_diff_key($oldByObject,$newByObject) || array_diff_key($newByObject,$oldByObject)) return null;
+        $amount='0.00';
+        $terms=[];
+        foreach ($oldByObject as $object=>$term) {
+            $next=$newByObject[$object];
+            if ($next['start_date']!==$document['effective_date'] || $next['end_date']!==$document['end_date']
+                || $term['amount']===null || $next['amount']===null || bccomp($term['amount'],$next['amount'],2)!==0) return null;
+            $terms[]=array_replace($term,['end_date'=>$next['end_date'],'superseded_on'=>null]);
+            $amount=bcadd($amount,$term['amount'],2);
+        }
+        if (bccomp($amount,$document['amount'],2)!==0 || bccomp($amount,'0',2)<=0) return null;
+        try {
+            $file=Evidence::latest($db,'document',(int)$document['id'],'signed-addendum',$applied?null:(int)$document['version']-1);
+            Evidence::signedDocumentParts($db,$document,$file);
+        } catch (RuntimeException $error) {
+            if ($error instanceof \PDOException) throw $error;
+            throw new RuntimeException('Не подтверждён подписанный файл ДС №'.$document['number'].'.',409,$error);
+        }
+        $adjusted=$contract;
+        $adjusted['start_date']=min(array_column($terms,'start_date'));
+        $adjusted['end_date']=$document['end_date'];
+        if ($applied && ($adjusted['servicing_effective_date']??null)===$document['effective_date'])
+            $adjusted['servicing_effective_date']=null;
+        return ['contract'=>$adjusted,'terms'=>$terms,'evidence'=>['id'=>(int)$document['id'],'version'=>(int)$document['version'],
+            'number'=>$document['number'],'effective_date'=>$document['effective_date'],'file_sha256'=>$file['sha256']]];
+    }
+
     public static function quote(PDO $db,array $contract,string $issued,array $history,array $facts): array
     {
+        if (self::endedBeforeJanuary($contract)) throw new RuntimeException('Договор расторгнут до января.',409);
+        $base=$contract;
+        $adjustment=self::adjustment($db,$base,self::PERIOD);
+        if ($adjustment) $contract=$adjustment['contract'];
         $billingEnd=ArchivedRentCorrection::confirmedBillingEnd($contract,self::PERIOD);
         if (!$billingEnd) throw new RuntimeException('В ERP отсутствует дата окончания договора и нет подтверждённого начисления за январь.',409);
         $contract['end_date']=$billingEnd;
@@ -35,8 +147,8 @@ final class JanuaryRentBilling
         if ($problem = InitialInvoice::dateError($contract,$issued)) throw new RuntimeException($problem,422);
         $deadline = PaymentDayCalendar::januaryRentDue($issued);
         if (!isset($deadline['date'])) throw new RuntimeException($deadline['question'],409);
-        $plan = MonthlyBilling::plan($db,$contract,self::PERIOD,$history);
-        $amount = MonthlyRentReconciliation::contractAmount($db,$contract,self::PERIOD);
+        $plan = MonthlyBilling::plan($db,$base,self::PERIOD,$history);
+        $amount = MonthlyRentReconciliation::contractAmount($db,$base,self::PERIOD);
         [$first,$last] = InvoicePeriods::bounds(self::PERIOD);
         $first = max($first,$contract['start_date']);
         $last = min($last,$contract['end_date']);
@@ -47,14 +159,14 @@ final class JanuaryRentBilling
             throw new RuntimeException('Срок или сумма аренды в ERP не совпадают с начислением за январь.',409);
         }
 
-        $regular = RegularInvoice::preview($db,$contract,self::PERIOD,$issued,0,true,$deadline['date'],$history);
-        if (isset($regular['token'])) {
+        $regular = RegularInvoice::preview($db,$base,self::PERIOD,$issued,0,true,$deadline['date'],$history);
+        if (!$adjustment && isset($regular['token'])) {
             if (bccomp($regular['amount'],$amount,2) !== 0 || $regular['billing']['coverage'] !== $coverage) {
                 throw new RuntimeException('Условия договора и начисление ERP за январь расходятся.',409);
             }
             $quote = $regular;
         } else {
-            if (!$firstPeriod && !empty($contract['signed']) && isset($facts['base']['form'])) {
+            if (!$adjustment && !$firstPeriod && !empty($contract['signed']) && isset($facts['base']['form'])) {
                 throw new RuntimeException($regular['questions'][0] ?? 'Условия договора не подтверждают расчёт за январь.',409);
             }
             $quote = self::fromPreviousInvoice($db,$contract,$history,$amount,$first,$last,$firstSample);
@@ -64,6 +176,7 @@ final class JanuaryRentBilling
         $quote['issued'] = $issued;
         $quote['due'] = $deadline['date'];
         $quote['billing'] = $plan;
+        if ($adjustment) $quote['january_adjustment']=$adjustment['evidence'];
         $quote['preparation'] = ['date'=>$issued,'source'=>$deadline['source'],'revision'=>$deadline['revision']];
         $quote['cycle'] = ['mode'=>'monthly','policy'=>self::POLICY,'periods'=>[self::PERIOD]];
         return $quote;

@@ -94,6 +94,8 @@ final class MonthlyBilling {
     public static function plan(PDO $p, array $c, string $period, ?array $fixedRentArchive=null):array {
         HandoverQuestion::assertBillingReady($p, (int)$c['id'], $period);
         self::assertCoverageReady($p,(int)$c['id'],$fixedRentArchive,$period);
+        $continuation=JanuaryRentBilling::adjustment($p,$c,$period);
+        if ($continuation) $c=$continuation['contract'];
         if (\App\BillingPartAdmission::selected()!==null && \App\BillingParts::terms($p,'contract',(int)$c['id'])) {
             return self::billablePlan($p,$c,$period);
         }
@@ -105,7 +107,7 @@ final class MonthlyBilling {
             $c['id'],
             $last
         ]);
-        $terms = $q->fetchAll();
+        $terms = $continuation['terms']??$q->fetchAll();
         $seen = [
         ];
         $segments = [

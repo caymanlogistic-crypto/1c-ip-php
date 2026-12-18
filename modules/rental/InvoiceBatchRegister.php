@@ -37,7 +37,7 @@ final class InvoiceBatchRegister
         $return=self::route($schedule,$tab);
         $menu=$schedule?DocumentSchedulePage::MENU_KEY:'invoice-list';
         $report=MonthlyRentReconciliationPage::ROUTE.'?'.http_build_query(['first'=>$period,'last'=>$period]);
-        $contracts=InvoiceBatch::contracts($db);
+        $contracts=InvoiceBatch::contracts($db,true);
         $history=InvoiceBatch::archiveHistory($db,$contracts);
         $archive=InvoiceBatch::archivedInvoices($db,$contracts,$period,$history);
         $plans=[];
@@ -60,6 +60,7 @@ final class InvoiceBatchRegister
             $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
             $job=$jobs[$id]??null;
             if (($job['state'] ?? '')==='rolled_back') $job=null;
+            if (!$posted && !$job && JanuaryRentBilling::endedBeforeJanuary($contract)) continue;
             $inReport=array_key_exists($number,$plans) || $posted || $job;
             if (!$inReport && $contract['status']!=='reconciling') continue;
             $row=InvoiceBatch::row($db,$contract,$period,$imports,$contractHistory);
@@ -107,10 +108,11 @@ final class InvoiceBatchRegister
                 default=>$row['question']??'Сверьте покрытие аренды за январь.',
             };
             if ($detail!==$id && ($detail || !in_array($tab,['all',$status],true))) continue;
-            $rooms=array_column(Occupancy::objects($db,$id,true),'name');
+            $coverage=$job['quote']['billing']['coverage']??$row['documents'][0]['quote']['billing']['coverage']??[];
+            $rooms=JanuaryRentBilling::invoiceRooms($db,$id,$coverage);
             $roomsText=implode(', ',$rooms)?:'—';
             $name=$partyNames[$contract['party_id']]??'—';
-            $days=self::rentalDays($contract);
+            $days=self::rentalDays($contract,$coverage);
             $statusText=match(true) {
                 $job!==null && !RentInvoiceRelease::complete($job)=>!empty($job['rollback'])?'Откат счёта':'Выпуск счёта',
                 $status==='issued'=>'Проведён в 1С',
@@ -198,12 +200,17 @@ final class InvoiceBatchRegister
         return $facts;
     }
 
-    private static function rentalDays(array $contract): string
+    private static function rentalDays(array $contract,array $coverage=[]): string
     {
         [$first,$last]=InvoicePeriods::bounds(self::PERIOD);
         if (!$contract['start_date']) return '—';
         $start=max($first,$contract['start_date'],$contract['servicing_effective_date']??$first);
         $end=min($last,$contract['end_date']?:$last);
+        if ($coverage && count(array_unique(array_column($coverage,'start_date')))===1
+            && count(array_unique(array_column($coverage,'end_date')))===1) {
+            $start=$coverage[0]['start_date'];
+            $end=$coverage[0]['end_date'];
+        }
         if ($start>$end) return '—';
         if ($start===$first && $end===$last) return 'Весь месяц';
         if ($start===$end) return Documents::dateText($start);
