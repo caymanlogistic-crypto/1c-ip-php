@@ -11,12 +11,21 @@ use RuntimeException;
 
 final class VariableExpensePrint
 {
-    public static function html(PDO $db,array $invoice,?array $rounding=null): string
+    public static function html(PDO $db,array $invoice,?array $rounding=null,?string $rentDescription=null): string
     {
         $data=InvoiceDocument::data($db,$invoice);
         if ($data['missing']) {
             throw new RuntimeException('Для печати счёта проверьте: '.implode(', ',$data['missing']).'.',409);
         }
+        if ($rentDescription!==null) {
+            if (count($data['lines'])!==1) throw new RuntimeException('Состав счета аренды изменился.',409);
+            $data['lines'][0]['description']=$rentDescription;
+            $data['lines'][0]['quantity']='1';
+            $data['lines'][0]['unit']='усл.';
+            $data['lines'][0]['price']=$data['lines'][0]['net'];
+        }
+        $paymentTerms=$data['paymentTerms'];
+        if ($paymentTerms==='' && !empty($invoice['due'])) $paymentTerms='Оплатить до '.Documents::dateText($invoice['due']).'.';
         $escape=View::e(...);
         $bank=$data['bank'];
         $seller=$data['payee'];
@@ -65,7 +74,7 @@ final class VariableExpensePrint
             .self::number($gross,2).'</td></tr></table>'
             .'<p>Всего наименований '.count($data['lines']).', на сумму '.self::number($gross,2).' руб.</p>'
             .'<p><strong>'.$escape(InvoiceDocument::words($gross)).'</strong></p>'
-            .'<p class="terms">'.$escape($data['paymentTerms']).'</p>'
+            .'<p class="terms">'.$escape($paymentTerms).'</p>'
             .'<div class="signature"><strong>Предприниматель</strong><span>________________</span></div></div>';
         return '<!doctype html><html lang="ru"><head><meta charset="UTF-8"><title>'.$escape($title).'</title>'
             .'<style>'.self::CSS.'</style></head><body>'.$body.'</body></html>';

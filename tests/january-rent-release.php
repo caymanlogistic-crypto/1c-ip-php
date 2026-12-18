@@ -278,7 +278,7 @@ if ($manual) {
     expectRelease(RentInvoiceRelease::resume($db,$actor,['contract_ids'=>[(string)$id]])['release_contracts']===[],
         'The common continue action must exclude completed invoices.');
     $invoice=Service::get($db,'invoices',$job['invoice_id']);
-    $saved=RentInvoiceRelease::manualInvoicePdf($db,$invoice);
+    $saved=RentInvoiceRelease::releasedInvoicePdf($db,$invoice);
     expectRelease(hash('sha256',$saved['bytes'])===basename($job['pdf']),'The manual download must be the same stored PDF.');
     $_GET=['period'=>$period,'issue'=>'1'];
     expectRelease(str_contains(InvoiceBatchCard::page(),'Скачать PDF'),'Manual PDF must be available from the release window.');
@@ -306,6 +306,9 @@ expectRelease($job['state']==='draft' && $draftPosts===2 && count($drafts)===1
 $release->run($id);
 expectRelease($created===1 && $posted===1 && $draftPosts===2,'Repeating a completed job must produce zero calls that write to either provider.');
 $invoice=Service::get($db,'invoices',$job['invoice_id']);
+$savedPdf=RentInvoiceRelease::releasedInvoicePdf($db,$invoice);
+expectRelease($invoice['due']==='2026-12-25' && $savedPdf!==null && $savedPdf['bytes']===$pdf,
+    'A January invoice must use the 25th as its payment date and download the same PDF as Diadoc.');
 $count=$db->query("SELECT COUNT(*) FROM invoices WHERE contract_id=901042 AND period='2027-01'")->fetchColumn();
 expectRelease((int)$count===1 && $invoice['number']==='АЯИП-009142' && $invoice['due']===$plan['documents'][0]['quote']['due']
     && ($invoice['amount']==='300000.00') && hash('sha256',$pdf)===basename($job['pdf']),
