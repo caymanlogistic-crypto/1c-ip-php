@@ -52,13 +52,16 @@ final class InvoiceBatchRegister
             $imports=$archive[$id]??[];
             $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
             $job=$jobs[$id]??null;
-            if (!array_key_exists($number,$plans) && !$posted && !$job) continue;
+            $inReport=array_key_exists($number,$plans) || $posted || $job;
+            if (!$inReport && $contract['status']!=='reconciling') continue;
             $row=InvoiceBatch::row($db,$contract,$period,$imports,$contractHistory);
+            $quoteAmount=InvoiceBatch::januaryRelease($row) ? $row['documents'][0]['quote']['amount'] : null;
+            if (!$inReport && $quoteAmount===null) continue;
             if ($job && !empty($job['invoice_id']) && !$posted) {
                 $posted=[$job['key']=>['id'=>$job['invoice_id'],'number'=>$job['onec']['number'],
                     'issued'=>$job['quote']['issued'],'periods'=>[self::PERIOD=>$job['quote']['amount']]]];
             }
-            $plan=$plans[$number]??null;
+            $plan=$plans[$number]??$quoteAmount??($job['quote']['amount']??null);
             $status=$posted?'issued':(isset($row['token'])?'ready':'review');
             $releaseQuestion=$status==='ready' && !$job ? $release->question($row) : null;
             $canRelease=$status==='ready' && !$job && $releaseQuestion===null;
