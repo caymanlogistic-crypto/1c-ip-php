@@ -37,6 +37,9 @@ final class MonthlyRentInvoiceReport
     public static function generate(string $today, array $parameters, array $actor): array
     {
         $months = MonthlyRentReconciliation::range($parameters['from'],$parameters['to']);
+        if (($parameters['source_basis'] ?? 'legacy') === 'onec') {
+            return (new OnecReports(DB::pdo(),Config::store()))->rent($months,$today,$parameters['amount_basis'] ?? 'gross');
+        }
         $report = (new MonthlyRentReconciliation(DB::pdo(),Config::store()))->capture($months);
         return self::summarize($report,$today,($parameters['amount_basis'] ?? 'gross') === 'net');
     }

@@ -22,7 +22,8 @@ final class ReportsApi
         'variable-expenses-part-one' => [
             'title' => 'Переменные расходы · часть 1',
             'schema_version' => 1,
-            'parameters' => ['month'=>['default'=>VariableExpenses::MONTH,'values'=>[VariableExpenses::MONTH]]],
+            'parameters' => ['month'=>['default'=>VariableExpenses::MONTH,'values'=>[VariableExpenses::MONTH]],
+                'amount_basis'=>['default'=>'gross','values'=>['gross','net'],'optional'=>true]],
             'authorize' => [VariableExpenseReport::class,'authorize'],
             'generate' => [VariableExpenseReport::class,'generate'],
         ],
@@ -106,7 +107,8 @@ final class ReportsApi
     private static function parameterDefinitions(array $report,DateTimeImmutable $now): array
     {
         $definitions = $report['parameters'];
-        return is_callable($definitions) ? $definitions($now) : $definitions;
+        $definitions = is_callable($definitions) ? $definitions($now) : $definitions;
+        return $definitions + ['source_basis'=>['default'=>'legacy','values'=>['legacy','onec'],'optional'=>true]];
     }
 
     private static function parameters(array $query,array $definitions): array

@@ -115,6 +115,15 @@ final class YakovlevImport
         };
     }
 
+    public function refreshReportEvidence(string $cycle,string $today): array
+    {
+        if (PHP_SAPI !== 'cli' || getenv('APP_STAND') !== 'ui'
+            || $this->db->query('SELECT DATABASE()')->fetchColumn() !== 'ipphp_ui') {
+            throw new \RuntimeException('REPORT_READ_NOT_ENABLED');
+        }
+        return YakovlevReportEvidence::refresh($this->db,$this->store,self::reader(),$cycle,$today);
+    }
+
     private static function reader(): \NativeOnec\Reader
     {
         $file = Config::root().'/.local/onec-yakovlev-read.json';

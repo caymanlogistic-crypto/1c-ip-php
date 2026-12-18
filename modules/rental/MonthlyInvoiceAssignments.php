@@ -32,9 +32,10 @@ final class MonthlyInvoiceAssignments
         }
         unset($lease);
         $assignments = InvoiceContractAssignment::index($db);
+        $rolledBack = RentInvoiceRelease::rolledBackReferences($db);
         $rows = [];
         foreach ((new MonthlyInvoiceArchive($db, Config::store()))->rows() as $archive) {
-            if ($archive['periods'] === []) continue;
+            if ($archive['periods'] === [] || isset($rolledBack[$archive['reference']])) continue;
             $periods = array_keys($archive['periods'] ?? []);
             if (!array_intersect($months, $periods ?: [substr($archive['document_date'],0,7)])) continue;
             $matched = array_values(array_unique(array_filter($archiveLinks[$archive['reference']] ?? [],

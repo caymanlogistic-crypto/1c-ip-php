@@ -56,4 +56,11 @@ for ($from=$start; $from<=$today; $from=$until->modify('+1 day')) {
     }
     echo Support::json($result),PHP_EOL;
 }
+try {
+    $result = ['cycle'=>$cycle,'section'=>'report-evidence'] + $service->refreshReportEvidence($cycle,$today->format('Y-m-d'));
+} catch (Throwable $error) {
+    $failed = true;
+    $result = ['cycle'=>$cycle,'section'=>'report-evidence','status'=>'failed','code'=>'REPORT_EVIDENCE_LOAD_FAILED'];
+}
+echo Support::json($result),PHP_EOL;
 exit($failed?1:0);

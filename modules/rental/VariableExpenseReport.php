@@ -49,6 +49,12 @@ final class VariableExpenseReport
 
     public static function generate(string $today,array $parameters,array $actor): array
     {
+        if (($parameters['source_basis'] ?? 'legacy') === 'onec') {
+            return (new OnecReports(DB::pdo(),Config::store()))->expenses($parameters['month'],$today,$parameters['amount_basis'] ?? 'gross');
+        }
+        if (($parameters['amount_basis'] ?? 'gross') !== 'gross') {
+            throw new RuntimeException('Выберите источник 1С для отчёта без НДС.',422);
+        }
         $report = self::forMonth(DB::pdo(),$parameters['month'],$today);
         $totals = $report['totals'];
         foreach ($totals as $key=>&$amount) {
