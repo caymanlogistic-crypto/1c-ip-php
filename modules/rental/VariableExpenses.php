@@ -247,7 +247,7 @@ final class VariableExpenses
                 unset($sources[$id]['rows']);
             }
             $room=self::room($name,$object,$sources,$periods,$first,$last);
-            $full=VariableExpensePartTwo::allocate($rules,$supplierSources,0,30,30);
+            $full=VariableExpensePartTwo::allocate($rules,$supplierSources,0,30,30,$name);
             $room['explanation']=$full['explanation'];
             $room['total']=$full['needs'] ? null : VariableExpensePartTwo::sum($full['lines']);
             $allocations=self::splitRoom($room,$object,$periods,$first,$last);
@@ -277,7 +277,7 @@ final class VariableExpenses
                 if (!$allocation['contract']) continue;
                 $id=(int)$allocation['contract']['id'];
                 $days=count($allocation['days']);
-                $calculation=VariableExpensePartTwo::allocate($rules,$supplierSources,$daysUsed,$days,30);
+                $calculation=VariableExpensePartTwo::allocate($rules,$supplierSources,$daysUsed,$days,30,$name);
                 $daysUsed+=$days;
                 $allocation['total']=$room['total'];
                 $allocation['needs']=$calculation['needs'];
@@ -301,7 +301,7 @@ final class VariableExpenses
             $rooms[$name]=$room;
             $summary[$room['occupancy']]++;
             if ($room['occupancy']!=='check') {
-                $vacancy=VariableExpensePartTwo::allocate($rules,$supplierSources,$daysUsed,30-$daysUsed,30);
+                $vacancy=VariableExpensePartTwo::allocate($rules,$supplierSources,$daysUsed,30-$daysUsed,30,$name);
                 $summary['noncompensated_total']=bcadd($summary['noncompensated_total'],
                     VariableExpensePartTwo::sum($vacancy['lines'],true),2);
             }

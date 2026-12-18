@@ -291,7 +291,7 @@ final class VariableExpensePartTwoExcel
             $idle = array_values(array_diff(range(1,$monthDays),$room['days']));
             if (!$idle) continue;
             $rules = array_column($room['explanation'] ?? [],'rule');
-            $vacancy = VariableExpensePartTwo::allocate($rules,$registry['supplierSources'],count($room['days']),count($idle),$monthDays);
+            $vacancy = VariableExpensePartTwo::allocate($rules,$registry['supplierSources'],count($room['days']),count($idle),$monthDays,(string)$office);
             $ownerRows[$office] = ['days'=>$idle,
                 'amount'=>$rules && ($vacancy['lines'] || !$vacancy['needs'])
                     ? VariableExpensePartTwo::sum($vacancy['lines'],true) : null,
