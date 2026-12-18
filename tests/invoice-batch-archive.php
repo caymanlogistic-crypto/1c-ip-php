@@ -232,6 +232,13 @@ try {
     expectBatch(str_contains($targetPreview,'УЧ-142') && !str_contains($targetPreview,'УЧ-52'),
         'The individual action presents the selected contract only.');
     $_GET=['period'=>'2027-01'];
+    $db->exec('SAVEPOINT reconciling_january');
+    $db->exec("UPDATE contracts SET status='reconciling' WHERE id=901042");
+    $reconciling=InvoiceBatchCard::page();
+    expectBatch(str_contains($reconciling,'data-contract-id="901042"')
+        && str_contains($reconciling,'300 000,00 ₽'),
+        'The January register includes a confirmed release quote in final reconciliation even if the monthly report omits it.');
+    $db->exec('ROLLBACK TO SAVEPOINT reconciling_january');
     $db->exec('SAVEPOINT short_january');
     $db->exec("UPDATE contracts SET end_date='2027-01-10',amount=24000.00 WHERE id=901042");
     $db->exec("UPDATE contract_terms SET end_date='2027-01-10',amount=24000.00 WHERE contract_id=901042");
