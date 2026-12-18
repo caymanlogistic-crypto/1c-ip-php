@@ -767,7 +767,7 @@ final class Documents {
 
     public static function invoicePdfResponse(array $invoice, ?array $original, bool $download): never
     {
-        $saved=RentInvoiceRelease::manualInvoicePdf(DB::pdo(),$invoice);
+        $saved=RentInvoiceRelease::releasedInvoicePdf(DB::pdo(),$invoice);
         if ($saved) {
             $bytes=$saved['bytes'];
             $filename=$saved['filename'];

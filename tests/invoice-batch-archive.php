@@ -240,10 +240,10 @@ try {
     $plan=InvoiceBatch::row($db,$lease,'2027-01',[],$history,'2026-12-18');
     $quote=$plan['documents'][0]['quote']??[];
     expectBatch(!$plan['existing'] && isset($plan['token']) && count($plan['documents'])===1
-        && $quote['amount']==='300000.00' && $quote['vat_amount']==='14285.71' && $quote['due']==='2026-12-23'
+        && $quote['amount']==='300000.00' && $quote['vat_amount']==='14285.71' && $quote['due']==='2026-12-25'
         && $quote['billing']['coverage'][0]['start_date']==='2027-01-01'
         && $quote['billing']['coverage'][0]['end_date']==='2027-01-31',
-        'The verified ERP and 1C sources allow one January bill with three following working days.');
+        'The verified ERP and 1C sources allow one January bill due on the 25th.');
     $db->exec('SAVEPOINT missing_historical_coverage');
     $db->exec('DELETE FROM invoice_coverage WHERE invoice_id=901043');
     expectBatch(!FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history)
@@ -304,12 +304,12 @@ try {
     $db->exec("UPDATE contract_terms SET end_date='2027-01-10',amount=24000.00 WHERE contract_id=901042");
     $short=$db->query('SELECT * FROM contracts WHERE id=901042')->fetch();
     $shortQuote=JanuaryRentBilling::quote($db,$short,'2026-12-30',$history,LeasePaymentTerms::facts($db,901042));
-    expectBatch($shortQuote['amount']==='7741.94' && $shortQuote['due']==='2027-01-13'
+    expectBatch($shortQuote['amount']==='7741.94' && $shortQuote['due']==='2027-01-25'
         && $shortQuote['billing']['coverage'][0]['end_date']==='2027-01-10',
-        'An early end is inclusive and the deadline skips the New Year holidays.');
+        'An early end is inclusive and a late bill uses the next 25th.');
     $db->exec('ROLLBACK TO SAVEPOINT short_january');
-    expectBatch(PaymentDayCalendar::januaryRentDue('2027-01-31')['date']==='2027-02-03',
-        'The last January day still has a calculable three-day deadline.');
+    expectBatch(PaymentDayCalendar::januaryRentDue('2027-01-31')['date']==='2027-02-25',
+        'A bill issued after the 25th uses the next payment deadline.');
     expectBatch(!InvoiceBatch::canSave($plan),'A January quote cannot be saved as an ERP-only substitute for 1C release.');
     $current=InvoiceBatch::row($db,$lease,'2027-01',[],$history);
     if (isset($current['token'])) {

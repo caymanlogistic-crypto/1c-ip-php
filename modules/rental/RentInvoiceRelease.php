@@ -552,7 +552,7 @@ final class RentInvoiceRelease
             throw new RuntimeException('Карточка проведённого счёта в ERP была изменена.',409);
         }
         if (!isset($job['pdf'])) {
-            $html=InvoiceDocument::html($this->db,$invoice,$body['Товары'][0]['Содержание']);
+            $html=VariableExpensePrint::html($this->db,$invoice,rentDescription:$body['Товары'][0]['Содержание']);
             $job['pdf']=$progress->measure('Формирование PDF счёта',fn()=>Config::store()->put('rent-invoice-pdf',Documents::renderPdf($html)));
             $job['filename']=InvoiceDocument::filename($invoice);
             $this->store($id,$job);
@@ -634,11 +634,11 @@ final class RentInvoiceRelease
         return empty($job['rollback']) && in_array($job['state'],['draft','sent','manual_pdf','rolled_back'],true);
     }
 
-    public static function manualInvoicePdf(PDO $db,array $invoice): ?array
+    public static function releasedInvoicePdf(PDO $db,array $invoice): ?array
     {
         if ($invoice['period']!==JanuaryRentBilling::PERIOD) return null;
         $job=(new self($db))->job((int)$invoice['contract_id']);
-        if (($job['state'] ?? '')!=='manual_pdf' || (int)$job['invoice_id']!==(int)$invoice['id']) return null;
+        if (!in_array($job['state'] ?? '',['draft','manual_pdf','sent'],true) || (int)$job['invoice_id']!==(int)$invoice['id']) return null;
         if ($job['onec']['number']!==$invoice['number'] || $invoice['status']==='revoked'
             || $invoice['issued']!==$job['quote']['issued'] || $invoice['due']!==$job['quote']['due']
             || bccomp($invoice['amount'],$job['quote']['amount'],2)!==0) {

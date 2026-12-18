@@ -121,18 +121,11 @@ final class PaymentDayCalendar
 
     public static function januaryRentDue(string $issued): array
     {
-        $configured = self::after($issued,3,'working',true,true);
-        if (isset($configured['date'])) return $configured;
-
-        // Government resolutions 1466 (2026) and 1187 (2027), Moscow five-day working week.
-        // This reference is scoped to payment deadlines for the January 2027 rent package.
-        $coverage = ['valid_from'=>'2026-12-01','valid_to'=>'2027-02-05',
-            'holidays_until'=>'2027-01-10','holidays_from'=>'2026-12-31','resolutions'=>[1466,1187]];
         $start = new DateTimeImmutable(Service::date($issued));
-        return self::countWorkingDays($start,3,$coverage,static fn(string $day): bool =>
-            ($day < $coverage['holidays_from'] || $day > $coverage['holidays_until'])
-            && (int)(new DateTimeImmutable($day))->format('N') <= 5,
-            'Производственный календарь РФ, постановления № 1466 и № 1187',true);
+        $due = $start->format('Y-m-25');
+        if ($due<$issued) $due=$start->modify('first day of next month')->format('Y-m-25');
+        return ['date'=>$due,'source'=>'Срок оплаты основной аренды — 25 число',
+            'revision'=>hash('sha256','january-rent-due-25-calendar-day-2026-12-18')];
     }
 
     private static function countWorkingDays(DateTimeImmutable $cursor,int $days,array $coverage,callable $isDay,
