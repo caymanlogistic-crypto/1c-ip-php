@@ -11,7 +11,7 @@ final class InvoiceBatchRegister
 {
     public const PERIOD = JanuaryRentBilling::PERIOD;
     private const TABS = [
-        'all'=>'Все', 'issued'=>'Уже выставлены', 'review'=>'Требуют сверки', 'ready'=>'Расчёт готов',
+        'all'=>'Все', 'issued'=>'Уже выставлены', 'review'=>'Требуют сверки', 'ready'=>'К выпуску',
     ];
 
     public static function route(string $schedule = '', string $tab = 'all'): string
@@ -65,6 +65,7 @@ final class InvoiceBatchRegister
             $status=$posted?'issued':(isset($row['token'])?'ready':'review');
             $releaseQuestion=$status==='ready' && !$job ? $release->question($row) : null;
             $canRelease=$status==='ready' && !$job && $releaseQuestion===null;
+            if ($status==='ready' && !$canRelease) $status='review';
             if ($canRelease) $releaseCount++;
             $counts['all']++;
             $counts[$status]++;
@@ -86,6 +87,7 @@ final class InvoiceBatchRegister
                 $job!==null=>trim(RentInvoiceRelease::status($job).' '.($job['question'] ?? '')),
                 $status==='issued'=>$plan!==null && bccomp($contractTotal,$plan,2)!==0?'Сверьте сумму и покрытие счёта.'
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
+                $releaseQuestion!==null=>$releaseQuestion,
                 $status==='ready'=>$releaseQuestion ?? '',
                 $plan===null=>'Нужны подтверждённые сроки и цены аренды.',
                 $unconfirmed!==null=>'ERP не подтвердила, за какие месяцы выставлены прежние счета.',
@@ -99,7 +101,7 @@ final class InvoiceBatchRegister
             $statusText=match(true) {
                 $status==='issued'=>'Проведён в 1С',
                 $job!==null=>'Выпуск счёта',
-                $status==='ready'=>'Расчёт готов',
+                $status==='ready'=>'Готов к выпуску',
                 $plan!==null && $unconfirmed!==null=>'Создание счёта остановлено',
                 default=>'Нужна сверка',
             };
@@ -120,17 +122,15 @@ final class InvoiceBatchRegister
                 if ($unconfirmed) $facts[]=['Счета с неизвестными интервалами в ERP',implode(', ',$unconfirmed)];
                 $body=RentalUI::pairs($facts)
                     .'<div class="panel-section">'.$state.'<div>'.$invoices.'</div></div>';
-                $continue=$job && !in_array($job['state'],['draft','sent'],true) ? InvoiceBatchCard::resumeRelease($id) : '';
+                $continue=$job && !RentInvoiceRelease::complete($job) ? InvoiceBatchCard::resumeRelease($id) : '';
                 return RentalUI::reviewModal('Договор № '.$number,$body,
                     self::link('/rental/contract?id='.$id,'Договор').self::link($report,'Помесячная сверка').$continue,
                     $menu,returnUrl:$return,fullWidth:true);
             }
-            $action=$canRelease ? self::link($return.'&issue=1&target='.$id,'Выпуск счёта',modal:true,green:true)
-                : self::link($return.'&contract='.$id,'Подробнее',modal:true);
             $rows[]=['<strong>'.View::e($roomsText).'</strong>',View::e($name)
                 .'<div class="registry-ui-reason">Договор № '.View::e($number).'</div>',View::e($days),
                 '<strong>'.Controller::money($plan).'</strong>',$invoices,$state,
-                $action,'_attrs'=>'data-contract-id="'.$id.'"'];
+                '_attrs'=>'data-contract-id="'.$id.'"'];
         }
         if ($detail) throw new RuntimeException('Расчёт по договору не найден.',404);
 
@@ -139,15 +139,12 @@ final class InvoiceBatchRegister
         $tabs=[];
         foreach (self::TABS as $key=>$label) $tabs[$key]=[$label,$counts[$key]];
         $context=array_filter(compact('period','schedule'));
-        $toolbar=self::link($report,'Помесячная сверка');
-        if ($counts['ready']) {
-            $toolbar=self::link($return.'&issue=1',$releaseCount ? 'Выпуск счетов' : 'Проверить расчёт',modal:true,green:$releaseCount>0).$toolbar;
-        }
+        $toolbar=self::link($return.'&issue=1','Выставить счета',modal:true,green:true);
         $summary='<span>Рассчитано <strong>'.$planned.'</strong> на <strong>'.Controller::money($plannedTotal).'</strong></span>'
             .'<span>Проведено в 1С <strong>'.$issued.'</strong> на <strong>'.Controller::money($issuedTotal).'</strong></span>'
-            .'<span>Расчёт готов <strong>'.$counts['ready'].'</strong></span>';
-        $table=Controller::table(['Помещение','Арендатор','Дни аренды','Расчёт за январь','Выставлено в 1С','Состояние','Действия'],
-            $rows,array_fill(0,7,'text'),columnWidths:['code','text','code','text','text','long','account'],
+            .'<span>Готовы к выпуску <strong>'.$releaseCount.'</strong></span>';
+        $table=Controller::table(['Помещение','Арендатор','Дни аренды','Расчёт за январь','Выставлено в 1С','Состояние'],
+            $rows,array_fill(0,6,'text'),columnWidths:['code','text','code','text','text','long'],
             inferRowLinks:false,horizontalScroll:true);
         $body=View::heading($heading,'За январь 2027',actions:self::link($back,$schedule?'Вернуться к графику':'К счетам и оплатам'))
             .RentalUI::notice().Controller::tabs($tabs,$tab,context:$context,parameter:'tab')

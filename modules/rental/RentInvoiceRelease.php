@@ -51,10 +51,18 @@ final class RentInvoiceRelease
         $party=$query->fetch();
         if (!$party || $party['blocked']) throw new RuntimeException('Карточка контрагента недоступна.',409);
         $partyRef=InvoiceContractAssignment::partyRef(['party_source'=>$party['source_json']]);
-        $identity=PartyDeliveryChannel::edoRecipient($party);
+        $individual=(DirectoryDetails::read($this->db,'parties',(int)$party['id'])['party_type'] ?? '')==='person';
+        $manual=$individual || ($rule['manual_pdf'] ?? false)===true;
+        $identity=['inn'=>trim((string)$party['inn']),'kpp'=>trim((string)$party['kpp']),'edo_id'=>trim((string)$party['edo_id'])];
+        if ($individual) $identity['name']=$party['name'];
+        elseif (!$manual && $identity['edo_id']!=='') $identity=PartyDeliveryChannel::edoRecipient($party);
+        elseif (!preg_match('/\A(?:\d{10}|\d{12})\z/D',$identity['inn'])
+            || ($identity['kpp']==='' ? strlen($identity['inn'])!==12 : !preg_match('/\A\d{9}\z/D',$identity['kpp']))) {
+            throw new RuntimeException('Не подтверждены ИНН и КПП покупателя.',409);
+        }
         $delivery=InvoiceDeliveryPreference::read($this->db,$party);
         if (!$partyRef) throw new RuntimeException('У контрагента отсутствует связь с 1С.',409);
-        if ($delivery['mode']!=='' && (!in_array($delivery['mode'],['edo','both'],true)
+        if (!$manual && $delivery['mode']!=='' && (!in_array($delivery['mode'],['edo','both'],true)
             || strcasecmp($delivery['edo'],$identity['edo_id'])!==0)) {
             throw new RuntimeException('Настройка доставки счетов указывает другой канал или другого получателя.',409);
         }
@@ -73,6 +81,7 @@ final class RentInvoiceRelease
         if ($print['missing']) throw new RuntimeException('Для PDF счёта отсутствуют '.implode(', ',$print['missing']).'.',409);
         $coverage=['start_date'=>$first['start_date'],'end_date'=>$first['end_date']];
         return compact('rule','partyRef','identity','invoice','print','coverage')
+            +($manual ? ['manual_pdf'=>true,'individual'=>$individual] : [])
             +['profile'=>$settings['profile'] ?? '','contract_number'=>$contract['number'],'contract_date'=>$contract['document_date']];
     }
 
@@ -88,12 +97,15 @@ final class RentInvoiceRelease
         }
     }
 
+    public function manualPdf(array $row): bool
+    {
+        return !empty($this->details($row['contract'],$row['documents'][0]['quote'])['manual_pdf']);
+    }
+
     private static function requireOperator(): array
     {
         RegularInvoice::requireAccess(2);
-        $actor=Auth::user();
-        if ($actor['role']!=='accountant') throw new RuntimeException('Выпуск в 1С и черновики Диадока доступны бухгалтеру.',403);
-        return $actor;
+        return Auth::user();
     }
 
     public function reserve(array $row): int
@@ -183,7 +195,7 @@ final class RentInvoiceRelease
         if (!(int)$lock->fetchColumn()) return $this->job($id);
         try {
             $job=$this->job($id);
-            if (!$job || in_array($job['state'],['draft','sent'],true)) return $job;
+            if (!$job || self::complete($job)) return $job;
             try {
                 $this->process($id,$job,$actor);
                 unset($job['question']);
@@ -218,7 +230,7 @@ final class RentInvoiceRelease
         [$contract,$details]=$this->current($id,$job);
         $onec=$this->local['onec'] ?? static fn(int $id,string $key,int $actor): RentInvoiceOnec=>
             new RentInvoiceOnec(YakovlevSandbox::configuredRentInvoice(JanuaryRentBilling::PERIOD,$id,$key,$actor));
-        $diadoc=$this->local['diadoc'] ?? YakovlevDiadocApi::rentalDrafts(...);
+        $diadoc=$this->local['diadoc'] ?? YakovlevDiadocApi::januaryRentDrafts(...);
         $transport=$onec($id,$job['key'],(int)$actor['id']);
         $body=$transport->body(['key'=>$job['key'],'party_ref'=>$details['partyRef']]+$details,
             $details['invoice'],$details['print'],$details['rule']);
@@ -234,7 +246,15 @@ final class RentInvoiceRelease
                 || $quote['issued']!==$this->issued()) {
                 throw new RuntimeException('Дата или расчёт счёта изменились после запуска.',409);
             }
-            $job['recipient']=$diadoc(static fn(YakovlevDiadocApi $api): string=>$api->rentalDraftRecipient($details['identity']));
+            if (!empty($details['manual_pdf'])) {
+                $job['manual_pdf']=true;
+            } else {
+                $exchange=$diadoc(static fn(YakovlevDiadocApi $api): array=>
+                    $api->rentalInvoiceExchange($details['identity']));
+                $job['manual_pdf']=$exchange['recipient']===null;
+                $job['recipient']=$exchange['recipient'];
+                $job['edo_identity']=$exchange['identity'];
+            }
             $this->store($id,$job);
         }
         $checkCurrent = function() use ($contract,$id,&$job): void {
@@ -272,6 +292,10 @@ final class RentInvoiceRelease
             $job['filename']=InvoiceDocument::filename($invoice);
             $this->store($id,$job);
         }
+        if (!empty($job['manual_pdf'])) {
+            $saveState('manual_pdf');
+            return;
+        }
         $files=[['path'=>Config::store()->verifiedPath($job['pdf']),'sha256'=>basename($job['pdf']),
             'filename'=>$job['filename'],'need_recipient_signature'=>false]];
         $diadoc(function(YakovlevDiadocApi $api) use ($id,&$job,$details,$files,$saveState): void {
@@ -281,7 +305,7 @@ final class RentInvoiceRelease
                 return;
             }
             $this->current($id,$job);
-            $job['draft']=$api->createRentalDraft($job['key'],$details['identity'],$files,
+            $job['draft']=$api->createRentalDraft($job['key'],$job['edo_identity'] ?? $details['identity'],$files,
                 static fn()=>$saveState('drafting'),function(array $receipt) use ($id,&$job): void {
                     $job['draft']=$receipt;
                     $this->store($id,$job);
@@ -332,7 +356,31 @@ final class RentInvoiceRelease
             'invoice'=>'Счёт проведён в 1С. Готовится PDF.',
             'drafting'=>'Создание или сверка черновика Диадока.',
             'draft'=>'PDF сохранён в черновиках Диадока.',
+            'manual_pdf'=>'Счёт проведён в 1С. PDF для ручной передачи.',
             'sent'=>'Диадок подтвердил исходящий документ.',
         };
+    }
+
+    public static function complete(array $job): bool
+    {
+        return in_array($job['state'],['draft','sent','manual_pdf'],true);
+    }
+
+    public static function manualInvoicePdf(PDO $db,array $invoice): ?array
+    {
+        if ($invoice['period']!==JanuaryRentBilling::PERIOD) return null;
+        $job=(new self($db))->job((int)$invoice['contract_id']);
+        if (($job['state'] ?? '')!=='manual_pdf' || (int)$job['invoice_id']!==(int)$invoice['id']) return null;
+        if ($job['onec']['number']!==$invoice['number'] || $invoice['status']==='revoked'
+            || $invoice['issued']!==$job['quote']['issued'] || $invoice['due']!==$job['quote']['due']
+            || bccomp($invoice['amount'],$job['quote']['amount'],2)!==0) {
+            throw new RuntimeException('Карточка проведённого счёта была изменена.',409);
+        }
+        $path=Config::store()->verifiedPath($job['pdf']);
+        $bytes=file_get_contents($path);
+        if ($bytes===false || !str_starts_with($bytes,'%PDF-')) {
+            throw new RuntimeException('Сохранённый PDF счёта недоступен.',409);
+        }
+        return ['bytes'=>$bytes,'filename'=>$job['filename']];
     }
 }

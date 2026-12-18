@@ -73,9 +73,10 @@ final class InvoiceBatchCard
     private static function preview(string $period,array $saved=[],int $target=0): string
     {
         $db = DB::pdo();
+        $january = $period===JanuaryRentBilling::PERIOD;
         $body = RentalUI::notice();
         foreach ($saved as $id) $body .= RentalUI::button('Счёт Д-'.$id,'/rental/invoice?id='.$id);
-        if (!$target) {
+        if (!$target && !$january) {
             $body .= '<form method="get" action="'.self::ROUTE.'" class="registry-ui-modal-grid">'
                 .Controller::input('period','Период аренды',$period,'month',true)
                 .'<button class="btn btn-secondary" type="submit">Показать расчёт</button></form>';
@@ -83,9 +84,9 @@ final class InvoiceBatchCard
         $form = 'month-invoices-confirm';
         $body .= self::form($form,InvoiceBatch::SAVE,$period)
             .'<div class="table-scroll registry-ui-compact-table-scroll" tabindex="0" aria-label="Предпросмотр счетов за месяц"><table class="table registry-ui-table registry-ui-data" data-column-profile="rental-contracts">'
-            .'<thead><tr><th scope="col">Выбрать</th><th scope="col">Договор</th><th scope="col">Начисление</th>'
+            .'<thead><tr><th scope="col">Выбрать</th><th scope="col">'.($january?'Арендатор / договор':'Договор').'</th><th scope="col">Начисление</th>'
             .'<th scope="col">Сумма</th><th scope="col">Дата выпуска</th><th scope="col">Срок оплаты</th>'
-            .'<th scope="col">Счёт</th><th scope="col">Причина исключения</th></tr></thead><tbody>';
+            .'<th scope="col">Счёт</th><th scope="col">'.($january?'Состояние':'Причина исключения').'</th></tr></thead><tbody>';
         $eligible = false;
         $contracts = InvoiceBatch::contracts($db);
         if ($target) {
@@ -94,18 +95,34 @@ final class InvoiceBatchCard
         }
         $history = InvoiceBatch::archiveHistory($db,$contracts);
         $archived = InvoiceBatch::archivedInvoices($db,$contracts,$period,$history);
-        $january = $period===JanuaryRentBilling::PERIOD;
         $release = new RentInvoiceRelease($db);
         $jobs = $january ? RentInvoiceRelease::jobs($db) : [];
+        $names=$january ? $db->query('SELECT id,name FROM parties')->fetchAll(\PDO::FETCH_KEY_PAIR) : [];
+        $resumeForms='';
         foreach ($contracts as $contract) {
             $id = (int)$contract['id'];
             $row = InvoiceBatch::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
             $job=$jobs[$id] ?? null;
             $selectable=$january ? ($job===null && InvoiceBatch::januaryRelease($row)
                 && ($row['question']=$release->question($row))===null) : InvoiceBatch::canSave($row);
-            if ($job) $row['question']=RentInvoiceRelease::status($job).' '.($job['question'] ?? '');
+            $action='';
+            if ($job) {
+                $row['question']=RentInvoiceRelease::status($job).' '.($job['question'] ?? '');
+                if (!RentInvoiceRelease::complete($job)) {
+                    $resume='january-release-'.$id;
+                    $resumeForms.=self::form($resume,RentInvoiceRelease::RESUME,$period)
+                        .PremisesActsCard::hidden('contract_id',(string)$id).'</form>';
+                    $action=self::action($resume,'Продолжить');
+                } elseif ($job['state']==='manual_pdf') {
+                    $invoice=Service::get($db,'invoices',(int)$job['invoice_id']);
+                    $url='/rental/invoice-preview?id='.(int)$invoice['id'].'&version='.(int)$invoice['version'].'&pdf=download';
+                    $action='<a class="btn btn-secondary" href="'.View::e($url).'">Скачать PDF</a>';
+                }
+            } elseif ($january && $selectable) {
+                $row['question']=$release->manualPdf($row) ? 'Готов к выпуску · PDF вручную' : 'Готов к выпуску';
+            }
             $eligible=$eligible || $selectable;
-            $body .= self::rows($row,$period,$selectable);
+            $body .= self::rows($row,$period,$selectable,$action,$names[$contract['party_id']] ?? '');
         }
         foreach ($target ? [] : RentalServices::monthRows($db,$period) as $service) {
             try {
@@ -119,25 +136,27 @@ final class InvoiceBatchCard
         $body .= '</tbody></table></div>';
         if ($eligible) $body .= self::confirm($january
             ? 'Подтверждаю выпуск выбранных счетов' : 'Подтверждаю сохранение выбранных счетов');
-        $body .= '</form>';
-        $title = $january ? ($eligible ? 'Выпуск счетов за январь' : 'Расчёт счетов за январь') : 'Сформировать за месяц';
+        $body .= '</form>'.$resumeForms;
+        $title = $january ? 'Выпуск счетов за январь' : 'Сформировать за месяц';
         return RentalUI::modal($title,$body,$eligible
-            ? self::action($form,$january ? 'Выставить счета и сохранить черновики' : 'Сохранить выбранные') : '',
-            'invoice-list',wide:true,extractForms:false,returnUrl:$january ? InvoiceBatchRegister::route() : null);
+            ? ($january ? '<button class="btn btn-success-solid" type="submit" form="'.$form.'">Выставить счета</button>'
+                : self::action($form,'Сохранить выбранные')) : '',
+            'invoice-list',wide:true,extractForms:false,returnUrl:$january ? InvoiceBatchRegister::route() : null,fullWidth:$january);
     }
 
-    private static function rows(array $row,string $period,bool $selectable): string
+    private static function rows(array $row,string $period,bool $selectable,string $action='',string $tenant=''): string
     {
         $contract = $row['contract'];
         $id = (int)$contract['id'];
         $number = $contract['number'];
         $choices = $selectable ? '<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
             .View::e($row['token']).'" aria-label="'.View::e('Выбрать договор '.$number).'"></label>' : '—';
-        $contractCell = RentalUI::button($number,'/rental/contract?id='.$id)
-            .'<div>'.RentalUI::button('График',self::route($period,$id)).'</div>';
+        $january=$period===JanuaryRentBilling::PERIOD;
+        $contractCell = $january ? View::e($tenant).'<div class="registry-ui-secondary">Договор № '.View::e($number).'</div>'
+            : RentalUI::button($number,'/rental/contract?id='.$id).'<div>'.RentalUI::button('График',self::route($period,$id)).'</div>';
         $invoices = '';
         foreach ($row['existing'] as $invoice) {
-            $numberLink = $invoice['id'] === null ? View::e($invoice['number'])
+            $numberLink = $january || $invoice['id'] === null ? View::e($invoice['number'])
                 : RentalUI::button($invoice['number'],'/rental/invoice?id='.$invoice['id']);
             $detail = empty($invoice['archived']) ? '' : '<div class="registry-ui-secondary">'
                 .View::e('1С · '.implode(' / ',$invoice['periods']).' · '.Documents::amountText($invoice['amount']).' ₽').'</div>';
@@ -157,7 +176,8 @@ final class InvoiceBatchCard
                 .'</td><td>'.View::e($kind).'<div class="registry-ui-secondary">'.View::e($periodText).'</div></td>'
                 .'<td class="registry-ui-number">'.($amount === null ? '—' : View::e(Documents::amountText($amount)).' ₽').'</td>'
                 .'<td>'.($date ? View::e(Documents::dateText($date)) : '—').'</td><td>'.($due ? View::e(Documents::dateText($due)) : '—')
-                .'</td><td>'.($invoices ?: '—').'</td><td class="registry-column-text">'.View::e($row['question'] ?? '—').'</td></tr>';
+                .'</td><td>'.($invoices ?: '—').'</td><td class="registry-column-text">'.View::e($row['question'] ?? '—')
+                .($action!==''?'<div>'.$action.'</div>':'').'</td></tr>';
         }
         return $output;
     }

@@ -21,6 +21,23 @@ expectBatch(YakovlevInvoiceCoverage::period(
     'Арендная плата за парковочные машино-места № 1.35, 1.36 за период с 07.07.22г. - 31.07.22г.',
     '2022-07-08')===['2022-07','2022-07-07','2022-07-31'],
     'A hyphen between two dates still identifies the service month and its exact bounds.');
+foreach ([
+    ['Аренда помещения по Договору №113 от 18.06.2025г. за период с 18.06.25г.по 30.06.25г.','2025-06-18','2025-06','2025-06-18','2025-06-30'],
+    ['Арендная плата за парк. место №3.47, по Дог. аренды машино-места №53Ф от 25.08.2025г., период 25.08-31.08.25г.','2025-08-25','2025-08','2025-08-25','2025-08-31'],
+    ['Арендная плата за парк.место №2.1,по Договору №59Ф от 11.02.26г.,за период 12.02.26-28.02.26','2026-02-11','2026-02','2026-02-12','2026-02-28'],
+    ['Арендная плата за парковочное место 1.1, по Договору аренды машино–места №62 от 25.08.2026г., за перирд с 26 августа 2026г. по 31 августа 2026г.','2026-08-25','2026-08','2026-08-26','2026-08-31'],
+] as [$description,$issued,$month,$start,$end]) {
+    expectBatch(YakovlevInvoiceCoverage::period($description,$issued)===[$month,$start,$end],
+        'The explicit dates of an archived invoice must identify the original service interval.');
+}
+foreach (['Аренда за период 31.12-01.01.27г.','Аренда за период с 31.02.26-28.02.26'] as $invalid) {
+    try {
+        YakovlevInvoiceCoverage::period($invalid,'2026-12-18');
+        throw new LogicException('Expected an invalid interval to be rejected.');
+    } catch (DomainException $error) {
+        expectBatch($error->getMessage()==='INVOICE_PERIOD_UNCONFIRMED','Ambiguous or invalid dates must still be rejected.');
+    }
+}
 
 $db = DB::pdo();
 expectBatch(PHP_SAPI === 'cli' && !getenv('APP_STAND')
@@ -224,9 +241,10 @@ try {
         'The verified ERP and 1C sources allow one January bill with three following working days.');
     $_GET=['period'=>'2027-01','issue'=>'1'];
     $issuePreview=InvoiceBatchCard::page();
-    expectBatch(str_contains($issuePreview,'Расчёт счетов за январь')
-        && str_contains($issuePreview,'period=2027-01&amp;cycle=901042'),
-        'The January calculation opens with its real billing period in the contract links.');
+    expectBatch(str_contains($issuePreview,'Выпуск счетов за январь')
+        && str_contains($issuePreview,'name="period" value="2027-01"')
+        && str_contains($issuePreview,'Договор № УЧ-142') && !str_contains($issuePreview,'period=2027-01&amp;cycle=901042'),
+        'The unified January release window keeps the correct period and identifies the contract without separate cycle actions.');
     $_GET['target']='901042';
     $targetPreview=InvoiceBatchCard::page();
     expectBatch(str_contains($targetPreview,'УЧ-142') && !str_contains($targetPreview,'УЧ-52'),

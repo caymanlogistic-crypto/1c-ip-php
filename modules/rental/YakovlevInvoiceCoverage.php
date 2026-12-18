@@ -159,9 +159,9 @@ final class YakovlevInvoiceCoverage
     public static function period(string $text, ?string $issued = null): array
     {
         $text=preg_replace('/\s*\(\s*ДС\s*№\s*[\w-]+\s+от\s+\d{2}\.\d{2}\.(?:20\d{2}|\d{2})\s*г\.?\s*\)\s*$/iu','',$text);
-        if ($issued !== null && preg_match('/\bс\s+(\d{2}\.\d{2}\.\d{2,4})(?:\s*г\.)?\s+(?:по|[-–—])\s+(\d{2}\.\d{2}\.\d{2,4})(?:\s*г\.?)?\s*$/iu',$text,$range)) {
+        if ($issued !== null && preg_match('/(?:\bс\s+|\bпериод\s+)(\d{2}\.\d{2})(?:\.(20\d{2}|\d{2}))?(?:\s*г\.?)?\s*(?:по|[-–—])\s*(\d{2}\.\d{2})\.(20\d{2}|\d{2})(?:\s*г\.?)?\s*$/iu',$text,$range)) {
             $dates=[];
-            foreach (array_slice($range,1) as $value) {
+            foreach ([$range[1].'.'.($range[2]?:$range[4]),$range[3].'.'.$range[4]] as $value) {
                 [$day,$month,$year]=explode('.',$value);
                 $year=strlen($year)===2 ? '20'.$year : $year;
                 if (!checkdate((int)$month,(int)$day,(int)$year) || abs((int)$year-(int)substr($issued,0,4))>1)
@@ -175,7 +175,7 @@ final class YakovlevInvoiceCoverage
         }
         foreach (self::MONTHS as $stem=>$month) {
             $startMonth = $issued === null ? '' : '(?:\s+'.$stem.'\p{L}*(?:\s+(?<start_year>20\d\d|\d\d)\s*г?\.?)?)?';
-            if (!preg_match('/\bза\s+(?:(?:период\s+)?с\s+(?<first>\d{1,2})'.$startMonth
+            if (!preg_match('/\bза\s+(?:(?:(?:период|перирд)\s+)?с\s+(?<first>\d{1,2})'.$startMonth
                 .'\s+по\s+(?<last>\d{1,2})\s+)?'.$stem.'\p{L}*\s+(?<year>20\d\d|\d\d)\s*г?\.?\s*$/iu',$text,$m)) continue;
             $year = $m['year'];
             if (strlen($year) === 2) {

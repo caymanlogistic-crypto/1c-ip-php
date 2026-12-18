@@ -146,7 +146,7 @@ class VariableExpenseInvoice
             && ($receipt['data']['comment'] ?? null)===($row['Комментарий'] ?? '');
     }
 
-    private static function buyerMatchesInvoice(string $erpName,string $buyerName,string $buyerKey,string $contractKey,?array $invoice): bool
+    public static function buyerMatchesInvoice(string $erpName,string $buyerName,string $buyerKey,string $contractKey,?array $invoice): bool
     {
         $name=static fn(string $text): string=>mb_strtolower(trim(preg_replace('/\s+/u',' ',$text)));
         $normalizedName=$name($erpName);

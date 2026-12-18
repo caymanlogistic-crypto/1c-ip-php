@@ -72,6 +72,15 @@ final class YakovlevDiadocApi
         return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,null);
     }
 
+    public static function januaryRentDrafts(Closure $work): mixed
+    {
+        \Modules\Rental\RegularInvoice::requireAccess(2);
+        if (!YakovlevSandbox::rentInvoiceSettings(\Modules\Rental\JanuaryRentBilling::PERIOD)) {
+            throw new RuntimeException('Выпуск счетов за январь не настроен.',409);
+        }
+        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,null);
+    }
+
     /** The scheduled reader exposes only the status query, never transport writes. */
     public static function rentalStatusReader(Closure $work): mixed
     {
@@ -113,6 +122,29 @@ final class YakovlevDiadocApi
         return YakovlevRentalDraft::recipient($this->closingCounteragents([
             'myBoxId'=>$sender,'counteragentStatus'=>'IsMyCounteragent','query'=>$identity['inn'],
         ]),$identity,$sender);
+    }
+
+    public function rentalInvoiceExchange(array $identity): array
+    {
+        $sender=$this->rentalDraftSender();
+        $active=[];
+        foreach ($this->closingCounteragents(['myBoxId'=>$sender,'counteragentStatus'=>'IsMyCounteragent','query'=>$identity['inn']]) as $match) {
+            $org=$match['Organization'] ?? null;
+            if (!is_array($org)) throw new RuntimeException('DIADOC_LOCAL_RECEIPT');
+            if (($org['Inn'] ?? null)===$identity['inn'] && (string)($org['Kpp'] ?? '')===$identity['kpp']
+                && !empty($org['IsActive']) && empty($org['IsTest']) && ($match['CurrentStatus'] ?? null)==='IsMyCounteragent') {
+                $active[]=$match;
+            }
+        }
+        if (!$active) return ['recipient'=>null,'identity'=>$identity];
+        if ($identity['edo_id']==='') {
+            $ids=array_unique(array_map(static fn(array $match): string=>(string)($match['Organization']['FnsParticipantId'] ?? ''),$active));
+            if (count($ids)!==1 || !preg_match('/\A[A-Za-z0-9-]{15,85}\z/D',reset($ids))) {
+                throw new RuntimeException('Диадок не подтвердил одного получателя счёта.',409);
+            }
+            $identity['edo_id']=reset($ids);
+        }
+        return ['recipient'=>YakovlevRentalDraft::recipient($active,$identity,$sender),'identity'=>$identity];
     }
 
     public function rentalDraftStatus(array $receipt,array $files,?string $signatureKind=null): ?array
