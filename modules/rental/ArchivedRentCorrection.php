@@ -26,6 +26,7 @@ final class ArchivedRentCorrection
         if (isset($input['restore_number'])) return ArchivedRentRestoration::execute($db,$actor,$input);
         $contract=Service::get($db,'contracts',(int)($input['id'] ?? 0));
         Service::version($contract,$input);
+        if (!empty($input['january_native_link'])) return JanuaryRentContractLink::bind($db,$actor,$contract);
         if ($contract['status']!=='active' || empty(Importer::decodeExact($contract['source_json'])['imported'])) {
             throw new RuntimeException('Нужен действующий исходный договор.',409);
         }
@@ -51,6 +52,7 @@ final class ArchivedRentCorrection
             ['140','2026-02-03']=>self::decemberSuccessor($db,$actor,$input,$contract,
                 ['number'=>'162','signed'=>'2026-11-03','from'=>'2026-12-01','party'=>1010,'object'=>1095,
                     'invoice'=>'АЯИП-001307','amount'=>'275000.00','rate'=>'275000.00','prior_end'=>'2027-01-09','paid'=>false]),
+            ['162','2026-11-03']=>self::confirmJanuary162($db,$actor,$input,$contract),
             ['133','2026-01-16']=>self::decemberSuccessor($db,$actor,$input,$contract,
                 ['number'=>'163','signed'=>'2026-11-10','from'=>'2026-12-25','party'=>(int)$contract['party_id'],'object'=>1073,
                     'invoice'=>'АЯИП-001297','amount'=>'58709.68','rate'=>'260000.00','prior_end'=>'2027-01-15','paid'=>true]),
@@ -64,6 +66,36 @@ final class ArchivedRentCorrection
                 : self::extendRstroyParking($db,$actor,$contract),
             default=>throw new RuntimeException('По договору отсутствует проверенное основание коррекции.',409),
         };
+    }
+
+    private static function confirmJanuary162(PDO $db,array $actor,array $input,array $contract): array
+    {
+        $id=(int)$contract['id'];
+        $source=Importer::decodeExact($contract['source_json']);
+        $continuity=$source['archiveContinuity']??[];
+        if (($input['confirmed_rent_through']??null)!=='2027-01-31' || empty($continuity['owner_confirmed'])
+            || $contract['end_date']!==null || $contract['amount']!=='275000.00'
+            || $contract['start_date']!=='2026-12-01' || ($continuity['confirmed_rent_through']??null)!=='2026-12-31')
+            throw new RuntimeException('Условия продолжения аренды №162 изменились.',409);
+        [$archive,$document]=self::sourceInvoice($db,(int)$contract['party_id'],'АЯИП-001307',$contract['amount']);
+        if ($archive['raw_sha256']!==$continuity['source_sha256']
+            || ($document['fields']['record']['ДоговорКонтрагента_Key']??null)!==$continuity['key_1c'])
+            throw new RuntimeException('Декабрьское основание договора №162 изменилось.',409);
+        $q=$db->prepare('SELECT * FROM contract_terms WHERE contract_id=? AND superseded_on IS NULL FOR UPDATE');
+        $q->execute([$id]);
+        $terms=$q->fetchAll();
+        if (count($terms)!==1 || $terms[0]['start_date']!=='2026-12-01'
+            || $terms[0]['end_date']!=='2026-12-31' || $terms[0]['amount']!==$contract['amount'])
+            throw new RuntimeException('Состав начисления договора №162 изменился.',409);
+        Service::available($db,[(int)$terms[0]['object_id']],'2027-01-01','2027-01-31',$id,(int)$contract['party_id']);
+        $basis=['confirmed_rent_through'=>'2027-01-31','owner_confirmed'=>true,'reason'=>'18.12.2026: действующий договор №162 оплачивается за весь январь.'];
+        ContractHistory::remember($db,$contract,$actor,$input['command_key'],$basis);
+        $source['archiveContinuity']=array_replace($continuity,$basis,['confirmed_rent_from'=>'2026-12-01']);
+        $db->prepare('UPDATE contracts SET source_json=?,version=version+1 WHERE id=?')->execute([Importer::json($source),$id]);
+        $db->prepare('UPDATE contract_terms SET end_date=? WHERE id=?')->execute(['2027-01-31',$terms[0]['id']]);
+        Audit::record(self::ACTION,'contract',$id,$continuity,$source['archiveContinuity']);
+        Service::event($db,$actor,self::ACTION,'Подтверждена аренда по договору №162 за январь без изменения срока договора.',$id,$basis);
+        return ['id'=>$id,'amount'=>$contract['amount']]+$basis;
     }
 
     private static function settleRstroySecurity(PDO $db,array $actor,array $contract): array

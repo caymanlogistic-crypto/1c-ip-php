@@ -41,10 +41,10 @@ final class RentInvoiceOnec
                 $job['party_ref'],$rule['contract'],$sample);
         $problem=match (true) {
             ($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
-                || ($sample['ДоговорКонтрагента_Key'] ?? null)!==$contract['Ref_Key']
+                || ($sample['ДоговорКонтрагента_Key'] ?? null)!==($rule['sample_contract'] ?? $contract['Ref_Key'])
                 || ($sample['Контрагент_Key'] ?? null)!==$job['party_ref'] || $buyer['Ref_Key']!==$job['party_ref']
                 || ($sample['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION
-                => 'Счёт-образец не подтверждён для того же договора и контрагента в 1С.',
+                => 'Счёт-образец не подтверждён для выбранного договора и контрагента в 1С.',
             !$sampleLines || count($sampleLines)!==count($sample['Товары'] ?? [])+count($sample['Услуги'] ?? [])
                 || array_filter($sampleLines,static fn(array $line): bool =>
                 ($line['Номенклатура'] ?? $line['Номенклатура_Key'] ?? null)!==$item['Ref_Key']

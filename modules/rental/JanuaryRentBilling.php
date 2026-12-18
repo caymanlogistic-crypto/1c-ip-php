@@ -14,13 +14,24 @@ final class JanuaryRentBilling
 
     public static function quote(PDO $db,array $contract,string $issued,array $history,array $facts): array
     {
-        if (!$contract['end_date']) throw new RuntimeException('В ERP отсутствует дата окончания договора и нет подтверждённого начисления за январь.',409);
-        if (substr((string)$contract['start_date'],0,7)===self::PERIOD) {
+        $billingEnd=ArchivedRentCorrection::confirmedBillingEnd($contract,self::PERIOD);
+        if (!$billingEnd) throw new RuntimeException('В ERP отсутствует дата окончания договора и нет подтверждённого начисления за январь.',409);
+        $contract['end_date']=$billingEnd;
+        $firstPeriod=substr((string)$contract['start_date'],0,7)===self::PERIOD;
+        $firstSample=null;
+        if ($firstPeriod) {
             $bindings=InvoiceContractAssignment::contractBindings($db);
             $linked=array_filter($bindings,static fn(array $ids): bool=>in_array((int)$contract['id'],array_map('intval',$ids),true));
-            if (!$linked) throw new RuntimeException('Договор есть в ERP. Связь с договором в 1С ещё отсутствует.',409);
+            if (count($linked)!==1 || count(reset($linked))!==1 || $contract['status']!=='active')
+                throw new RuntimeException('Нет однозначной связи действующего договора с 1С.',409);
+            $firstSample=self::firstPeriodSample($db,$contract);
+            if (!$firstSample) throw new RuntimeException('В 1С нет однозначного образца аренды предыдущего договора этого контрагента.',409);
+            FixedRentInvoiceHistory::assertArchiveAvailable($history,[self::PERIOD]);
+            if (RegularInvoice::existing($db,(int)$contract['id'],self::PERIOD))
+                throw new RuntimeException('За январь уже существует счёт по договору.',409);
+        } else {
+            InitialInvoice::assertBeyondInitial($db,$contract,self::PERIOD,$facts,$history);
         }
-        InitialInvoice::assertBeyondInitial($db,$contract,self::PERIOD,$facts,$history);
         if ($problem = InitialInvoice::dateError($contract,$issued)) throw new RuntimeException($problem,422);
         $deadline = PaymentDayCalendar::januaryRentDue($issued);
         if (!isset($deadline['date'])) throw new RuntimeException($deadline['question'],409);
@@ -43,10 +54,10 @@ final class JanuaryRentBilling
             }
             $quote = $regular;
         } else {
-            if (!empty($contract['signed']) && isset($facts['base']['form'])) {
+            if (!$firstPeriod && !empty($contract['signed']) && isset($facts['base']['form'])) {
                 throw new RuntimeException($regular['questions'][0] ?? 'Условия договора не подтверждают расчёт за январь.',409);
             }
-            $quote = self::fromPreviousInvoice($db,$contract,$history,$amount,$first,$last);
+            $quote = self::fromPreviousInvoice($db,$contract,$history,$amount,$first,$last,$firstSample);
             $quote['delivery'] = $regular['delivery'];
         }
         unset($quote['token'],$quote['number']);
@@ -56,6 +67,21 @@ final class JanuaryRentBilling
         $quote['preparation'] = ['date'=>$issued,'source'=>$deadline['source'],'revision'=>$deadline['revision']];
         $quote['cycle'] = ['mode'=>'monthly','policy'=>self::POLICY,'periods'=>[self::PERIOD]];
         return $quote;
+    }
+
+    public static function firstPeriodSample(PDO $db,array $contract): ?array
+    {
+        $q=$db->prepare("SELECT * FROM contracts WHERE party_id=? AND id<>? AND template_type=?
+            AND end_date<? AND status IN ('active','reconciling','ended','closed')");
+        $q->execute([$contract['party_id'],$contract['id'],$contract['template_type'],$contract['start_date']]);
+        $previous=$q->fetchAll();
+        $history=InvoiceBatch::archiveHistory($db,$previous);
+        $samples=[];
+        foreach ($previous as $lease) {
+            $sample=self::decemberSample($db,$lease,$history[$lease['id']]??[]);
+            if ($sample) $samples[]=$sample;
+        }
+        return count($samples)===1 ? $samples[0] : null;
     }
 
     public static function decemberSample(PDO $db,array $contract,array $history): ?array
@@ -73,9 +99,9 @@ final class JanuaryRentBilling
         return count($matches)===1 ? reset($matches) : null;
     }
 
-    private static function fromPreviousInvoice(PDO $db,array $contract,array $history,string $amount,string $first,string $last): array
+    private static function fromPreviousInvoice(PDO $db,array $contract,array $history,string $amount,string $first,string $last,?array $firstSample=null): array
     {
-        $original = self::decemberSample($db,$contract,$history);
+        $original = $firstSample ?? self::decemberSample($db,$contract,$history);
         $codes = $original['rent_vat_codes'] ?? [];
         $tax = count($codes) === 1 ? (OnecMapping::profile()['vat_rates'][$codes[0]] ?? []) : [];
         $rate = $tax['rate'] ?? null;
@@ -98,7 +124,8 @@ final class JanuaryRentBilling
         };
         return ['period'=>self::PERIOD,'amount'=>$amount,'purpose'=>$purpose,'vat_rate'=>$vat === null ? null : $rate,'vat_amount'=>$vat,
             'source'=>['label'=>'Ставка аренды ERP, НДС по счёту 1С № '.$original['number'],'from'=>$first,'to'=>$last,
-                'reference'=>$original['reference'],'sha256'=>$original['raw_sha256']],
+                'reference'=>$original['reference'],'sha256'=>$original['raw_sha256']]
+                +($firstSample?['sample_contract'=>$firstSample['contract_ref']]:[]),
             'report_charges'=>[['period'=>self::PERIOD,'category'=>$category,'gross'=>$amount,'tax'=>$vat]]];
     }
 }

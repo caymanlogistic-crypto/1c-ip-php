@@ -48,7 +48,8 @@ final class RentInvoiceRelease
         }
         $bindings=InvoiceContractAssignment::contractBindings($this->db);
         if (array_map('intval',$bindings[$rule['contract']] ?? [])!==[(int)$contract['id']]
-            || (isset($quote['source']['reference']) && $quote['source']['reference']!==$rule['sample'])) {
+            || (isset($quote['source']['reference']) && $quote['source']['reference']!==$rule['sample'])
+            || ($quote['source']['sample_contract']??null)!==($rule['sample_contract']??null)) {
             throw new RuntimeException('Договор или образец счёта 1С отличается от основания январского расчёта.',409);
         }
         $query=$this->db->prepare('SELECT * FROM parties WHERE id=?');

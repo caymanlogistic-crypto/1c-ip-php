@@ -23,6 +23,18 @@ expectRelease(array_keys(RentInvoiceRelease::selection($ready,'one',10))===[1,2]
     && array_keys(RentInvoiceRelease::selection($ready,'five'))===[1,2,3,4,5,6]
     && RentInvoiceRelease::selection($ready,'mass')===$ready,
     'Trial and mass selection must group all ready contracts by distinct counterparty.');
+$linkRef=Support::uuid(); $ownerRef=Support::uuid();
+$linkClient=new YakovlevSandbox([],Support::uuid(),1,
+    exchange:static fn()=>throw new LogicException('A forbidden contract-link operation reached transport.'),
+    closing:['contract'=>$linkRef,'rent_contract_link'=>['owner'=>$ownerRef,'number'=>'181','date'=>'2026-12-07']]);
+foreach ([['invoice',['Ref_Key'=>$linkRef]],['contract',['Ref_Key'=>$linkRef,'Owner_Key'=>Support::uuid()]]] as [$group,$body]) {
+    try {
+        $linkClient->create($group,$body);
+        throw new LogicException('The contract-link admission must reject an unrelated write.');
+    } catch (RuntimeException $error) {
+        expectRelease($error->getMessage()==='ONEC_JANUARY_CONTRACT_LINK_SCOPE','Only the exact approved contract may be created.');
+    }
+}
 $db=DB::pdo();
 expectRelease(PHP_SAPI==='cli' && !getenv('APP_STAND')
     && $db->query('SELECT DATABASE()')->fetchColumn()==='ip_ya_php_scratch_rent_batch',
