@@ -277,6 +277,12 @@ final class UpdClosing
 
     public static function eligible(PDO $db,array $invoice,array $check,string $month,?array $row=null): array
     {
+        try {
+            RentInvoiceRelease::assertNotRollingBack($db,$invoice);
+        } catch (RuntimeException $error) {
+            if ($error->getCode()!==409) throw $error;
+            return ['reason'=>$error->getMessage()];
+        }
         if (!in_array($invoice['kind'],['Аренда','Первый период'],true)) {
             return ['reason'=>'Выпуск доступен для проверенной аренды организаций.'];
         }

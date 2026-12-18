@@ -10,6 +10,11 @@ final class RentInvoiceOnec
 {
     public function __construct(private readonly YakovlevSandbox $client) {}
 
+    public function reportProgress(\Modules\Integrations\YakovlevTestProgress $progress): void
+    {
+        $this->client->reportProgress($progress);
+    }
+
     public function body(array $job,array $invoice,array $print,array $rule): array
     {
         $get=fn(string $group,mixed $key): array=>$this->client->get($group,OnecMapping::guid($key)) ?? [];
@@ -132,6 +137,36 @@ final class RentInvoiceOnec
             if ($actual['Posted']!==true) throw new RuntimeException('1С не подтвердила проведение счёта.',409);
         }
         return ['number'=>$actual['Number'],'version'=>$actual['DataVersion']];
+    }
+
+    public function rollbackSource(array $body,?array $receipt): ?array
+    {
+        $key=$body['Ref_Key'];
+        $actual=$this->client->get('invoice',$key);
+        if ($actual===null) return null;
+        self::verified($body,$actual);
+        if ($receipt && (($actual['Number'] ?? null)!==$receipt['number']
+            || ($actual['Posted'] && $actual['DataVersion']!==$receipt['version']))) {
+            throw new RuntimeException('Счёт в 1С изменился после выпуска.',409);
+        }
+        if ($this->client->lookup('sale',"СчетНаОплатуПокупателю_Key eq guid'$key' and DeletionMark eq false",['Ref_Key'])) {
+            throw new RuntimeException('В 1С уже есть реализация по счёту. Сначала отмените её.',409);
+        }
+        return $actual;
+    }
+
+    public function rollback(array $body,?array $receipt): void
+    {
+        $actual=$this->rollbackSource($body,$receipt);
+        if (!$actual) return;
+        $key=$body['Ref_Key'];
+        if ($actual['Posted']) {
+            $this->client->setReferenceInvoicePosted($key,false);
+            $actual=$this->client->get('invoice',$key) ?? [];
+            self::verified($body,$actual);
+            if ($actual['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения.',409);
+        }
+        $this->client->delete('invoice',$key,$actual['DataVersion']);
     }
 
     private static function verified(array $body,array $actual): void

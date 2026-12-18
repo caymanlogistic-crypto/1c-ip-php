@@ -54,6 +54,17 @@ final class RegularInvoice
         return $data === false ? null : Importer::decodeExact($data);
     }
 
+    public static function retireJanuaryResult(PDO $db,int $contract,int $invoice,string $key): void
+    {
+        $sourceKey=$contract.':'.JanuaryRentBilling::PERIOD;
+        $result=self::result($db,$contract,JanuaryRentBilling::PERIOD);
+        if ((int)($result['invoice_id'] ?? 0)!==$invoice || ($result['command_key'] ?? '')!==$key) {
+            throw new RuntimeException('Связь счёта с операцией ERP изменилась.',409);
+        }
+        $db->prepare('UPDATE rental_facts SET operative=0 WHERE namespace=? AND source_key=? AND operative=1')
+            ->execute([self::NS,$sourceKey]);
+    }
+
     public static function existing(PDO $db,int $id,string $period): array
     {
         $q = $db->prepare("SELECT id,number,kind,amount,issued,due FROM invoices WHERE contract_id=? AND
@@ -294,6 +305,12 @@ final class RegularInvoice
         if (!$invoice) throw new RuntimeException('Покрытие изменилось. Откройте предпросмотр заново.',409);
         $record = $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)');
         foreach ($periods as $period) {
+            if ($period===JanuaryRentBilling::PERIOD && ($quote['cycle']['policy'] ?? '')===JanuaryRentBilling::POLICY
+                && !self::result($db,$id,$period)) {
+                $reopened=$db->prepare('UPDATE rental_facts SET fact_json=?,operative=1 WHERE namespace=? AND source_key=? AND operative=0');
+                $reopened->execute([Importer::json(['invoice_id'=>$invoice,'command_key'=>$commandKey]),self::NS,$id.':'.$period]);
+                if ($reopened->rowCount()) continue;
+            }
             $record->execute([self::NS,$id.':'.$period,Importer::json(['invoice_id'=>$invoice,'command_key'=>$commandKey])]);
         }
         Service::event($db,$actor,self::CREATE,'Сохранён счёт за '.implode(', ',$periods).'.',$id,['invoice_id'=>$invoice]);

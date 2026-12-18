@@ -243,7 +243,18 @@ final class YakovlevSandbox
     public static function rentInvoiceSettings(string $period): array
     {
         if (getenv('APP_STAND')!=='ui' || $period!==\Modules\Rental\JanuaryRentBilling::PERIOD) return [];
-        $path=APP_ROOT.'/.local/onec-yakovlev-rent-invoices-'.$period.'.json';
+        return self::readRentInvoiceSettings(APP_ROOT.'/.local/onec-yakovlev-rent-invoices-'.$period.'.json',$period);
+    }
+
+    public static function localRentInvoicePreview(string $period): array
+    {
+        if (getenv('APP_STAND') || getenv('APP_JANUARY_LOCAL_PREVIEW')!=='1'
+            || $period!==\Modules\Rental\JanuaryRentBilling::PERIOD) return [];
+        return self::readRentInvoiceSettings(APP_ROOT.'/.local/january-preview-profile.json',$period);
+    }
+
+    private static function readRentInvoiceSettings(string $path,string $period): array
+    {
         if (!is_file($path) || is_link($path) || filesize($path)>65536) return [];
         $json=file_get_contents($path);
         $settings=$json===false ? null : json_decode($json,true,12);
@@ -253,7 +264,7 @@ final class YakovlevSandbox
         return $settings;
     }
 
-    public static function configuredRentInvoice(string $period,int $contract,string $key,int $actor): self
+    public static function configuredRentInvoice(string $period,int $contract,string $key,int $actor,bool $rollback=false): self
     {
         $settings=self::rentInvoiceSettings($period);
         $entry=$settings['contracts'][$contract] ?? [];
@@ -263,7 +274,7 @@ final class YakovlevSandbox
             throw new \RuntimeException('Подключение для выставления счетов за аренду не настроено.',409);
         }
         return new self($profile,OnecMapping::guid($entry['item'] ?? null),$actor,production:true,
-            closing:['invoice'=>OnecMapping::guid($key),'rent_invoice'=>true]);
+            closing:['invoice'=>OnecMapping::guid($key),'rent_invoice'=>true,'rent_invoice_rollback'=>$rollback]);
     }
 
     public static function configuredExpensePreview(array $settings,string $key,int $actor): self
@@ -433,8 +444,10 @@ final class YakovlevSandbox
         $collection = self::COLLECTIONS[$group]??throw new \InvalidArgumentException('ONEC_SANDBOX_COLLECTION');
         $closing=$this->closing!==[];
         $rentInvoice=($this->closing['rent_invoice'] ?? false)===true;
-        if ($rentInvoice && $method!=='GET'
-            && ($group!=='invoice' || $method!=='POST' || $posting===false || ($id!==null && $posting!==true))) {
+        $rentRollback=($this->closing['rent_invoice_rollback'] ?? false)===true;
+        if ($rentInvoice && $method!=='GET' && ($group!=='invoice' || ($rentRollback
+            ? !($id!==null && (($method==='POST' && $posting===false) || ($method==='DELETE' && $version!==null)))
+            : ($method!=='POST' || $posting===false || ($id!==null && $posting!==true))))) {
             throw new \RuntimeException('ONEC_RENT_INVOICE_SCOPE');
         }
         if ($closing && $method!=='GET' && (!isset($this->closing[$group]) || ($id ?? $body['Ref_Key'] ?? null)!==$this->closing[$group])) {

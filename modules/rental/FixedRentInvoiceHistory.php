@@ -68,7 +68,7 @@ final class FixedRentInvoiceHistory
         foreach ($plan as $row) {
             if (!in_array(JanuaryRentBilling::PERIOD,$row['months'],true)) continue;
             $job=$release->job((int)$row['contract']['id']);
-            if ($job && $job['key']!==$ownKey) {
+            if ($job && $job['state']!=='rolled_back' && $job['key']!==$ownKey) {
                 throw new RuntimeException('По договору уже есть операция выпуска январского счёта.',409);
             }
         }

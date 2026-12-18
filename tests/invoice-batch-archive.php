@@ -111,6 +111,8 @@ try {
     $html = InvoiceBatchCard::page();
     expectBatch(str_contains($html,'УЧ-СЧ-52') && !str_contains($html,'УЧ-ОТМЕНЁН')
         && !str_contains($html,'УЧ-ЧУЖОЙ') && !str_contains($html,'УЧ-ФЕВРАЛЬ'),'Preview must show only the matching January bill.');
+    expectBatch(str_contains($html,'registry-ui-status registry-ui-system">Выставлен счёт УЧ-СЧ-52 от 04.12.2026 · напрямую в 1С'),
+        'An invoice issued outside ERP must use the system brown status.');
     expectBatch(str_contains($html,'За январь 2027') && str_contains($html,'registry-ui-card--full-width')
         && str_contains($html,'45 000,00 ₽') && str_contains($html,'Требуют сверки'),'January uses the standard full-page register with the contract calculation.');
     expectBatch(str_contains($html,'В архиве 1С счёт за январь не найден')
@@ -164,6 +166,8 @@ try {
     expectBatch(str_contains($html,'Выставлен счёт УЧ-СЧ-52 от 04.12.2026')
         && !str_contains($html,'/rental/invoice?id=901003'),
         'The issued invoice number and date remain plain text when it has an ERP card.');
+    expectBatch(str_contains($html,'registry-ui-status registry-ui-system">Выставлен счёт УЧ-СЧ-52'),
+        'An imported invoice remains brown even after its ERP card is linked.');
 
     $_SESSION=['user_id'=>$managerId,'auth_version'=>(int)Auth::activeUser($managerId)['auth_version']];
     try {

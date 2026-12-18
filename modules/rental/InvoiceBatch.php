@@ -58,8 +58,10 @@ final class InvoiceBatch
         $assignments = InvoiceContractAssignment::index($db);
         $today = (new DateTimeImmutable('today',new \DateTimeZone('Europe/Moscow')))->format('Y-m-d');
         $index = [];
+        $rolledBack=RentInvoiceRelease::rolledBackReferences($db);
         foreach ((new MonthlyInvoiceArchive($db,Config::store()))->rows() as $invoice) {
-            if ($invoice['status'] !== 'Проведён' || $invoice['document_date'] > $today || $invoice['periods'] === []) continue;
+            if ($invoice['status'] !== 'Проведён' || $invoice['document_date'] > $today || $invoice['periods'] === []
+                || isset($rolledBack[$invoice['reference']])) continue;
             $id = InvoiceContractAssignment::resolveContractId($invoice,$bindings,$assignments);
             if (!isset($partyRefs[$id]) || $invoice['party_ref'] !== $partyRefs[$id]) continue;
             $index[$id][$invoice['reference']] = $invoice;
@@ -78,14 +80,30 @@ final class InvoiceBatch
                 $linked = array_filter(InvoiceContractAssignment::invoiceMatches($db,$reference),
                     static fn(array $local): bool => (int)$local['contract_id'] === $id && $local['status'] !== 'revoked'
                         && MonthlyInvoiceArchive::matchesInvoice($invoice,$local));
+                $local=count($linked)===1 ? reset($linked) : null;
+                $verified=$local ? Importer::decodeExact($local['source_json'])['regular_invoice']['verified_onec'] ?? [] : [];
                 $index[$id][$reference] = [
-                    'id'=>count($linked) === 1 ? (int)reset($linked)['id'] : null,
+                    'id'=>$local ? (int)$local['id'] : null,
                     'number'=>$invoice['number'], 'issued'=>$invoice['document_date'],
                     'periods'=>$months, 'kind'=>'Аренда', 'due'=>null, 'archived'=>true,
+                    'issued_in_erp'=>($verified['reference'] ?? null)===$reference && ($verified['number'] ?? null)===$invoice['number'],
                 ];
             }
         }
         return $index;
+    }
+
+    public static function externalInvoice(array $invoice): bool
+    {
+        return !empty($invoice['archived']) && empty($invoice['issued_in_erp']);
+    }
+
+    public static function issuedLabel(array $invoice): string
+    {
+        $external=self::externalInvoice($invoice);
+        $text='Выставлен счёт '.$invoice['number'].' от '.Documents::dateText($invoice['issued'])
+            .($external ? ' · напрямую в 1С' : '');
+        return '<span class="registry-ui-status '.($external?'registry-ui-system':'registry-ui-success').'">'.\App\View::e($text).'</span>';
     }
 
     public static function row(PDO $db, array $contract, string $period, array $archived, ?array $history = null,
@@ -294,6 +312,14 @@ final class InvoiceBatch
             RegularInvoice::contract($id);
             $contracts[$id] = Service::get($db,'contracts',$id);
         }
+        if ($period===JanuaryRentBilling::PERIOD && isset($input['mode'])) {
+            if (RentInvoiceRelease::busy($db)) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
+            $mode=(string)$input['mode'];
+            // Same order as the contracts in the release window, including all agreements of a selected counterparty.
+            uasort($contracts,static fn(array $a,array $b): int=>strcmp((string)$a['number'],(string)$b['number']) ?: ((int)$a['id']<=>(int)$b['id']));
+            $contracts=RentInvoiceRelease::selection($contracts,$mode,(int)($input['party']??0));
+            if (!$contracts) throw new RuntimeException($mode==='five'?'Для пробы нужны пять готовых контрагентов.':'Выберите готового контрагента.',409);
+        }
         $history = self::archiveHistory($db,$contracts);
         $archived = self::archivedInvoices($db,$contracts,$period,$history);
         $plan = [];
@@ -312,7 +338,7 @@ final class InvoiceBatch
             $release ??= new RentInvoiceRelease($db);
             $ids=[];
             foreach ($plan as $row) $ids[]=$release->reserve($row);
-            return RentInvoiceRelease::commandResult($ids,$actor);
+            return RentInvoiceRelease::commandResult($ids,$actor,$input['command_key'] ?? '');
         }
         $ids = [];
         $total = '0.00';
