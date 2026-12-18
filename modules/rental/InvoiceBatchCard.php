@@ -166,6 +166,7 @@ final class InvoiceBatchCard
         $resumeForm='january-resume';
         $rows=[]; $eligible=[]; $parties=[]; $choices=''; $pending=[];
         $busy=RentInvoiceRelease::busy($db);
+        $batch=RentInvoiceRelease::batch($db);
         foreach ($contracts as $contract) {
             $id=(int)$contract['id'];
             $number=(string)$contract['number'];
@@ -194,7 +195,9 @@ final class InvoiceBatchCard
                 $status='<span class="registry-ui-success">Готов к выпуску</span>'
                     .($release->manualPdf($row)?'<div class="registry-ui-reason">PDF вручную</div>':'');
             } elseif ($job) {
-                $status=View::e(RentInvoiceRelease::status($job).' '.($job['question'] ?? ''));
+                $running=$busy && ($batch['targets'][$id]??null)===$job['key'];
+                $presentation=self::januaryReleasePresentation($job,$running,(string)($batch['key']??''));
+                $status='<span class="'.$presentation['class'].'">'.View::e($presentation['text']).'</span>';
                 if (!RentInvoiceRelease::complete($job)) $pending[]=$id;
                 if (isset($job['onec']['number'])) {
                     $status='<div class="registry-ui-success">Счёт в 1С № '.View::e($job['onec']['number']).'</div>'.$status;
@@ -231,11 +234,33 @@ final class InvoiceBatchCard
             $url=View::e(InvoiceBatchRegister::route().'&rollback_review=1');
             $actions.='<a class="btn btn-danger" href="'.$url.'" data-rental-open="'.$url.'">Откатить счета</a>';
         }
-        $batch=RentInvoiceRelease::batch($db);
         $progress=RentInvoiceRelease::progress($db,$batch,$jobs,$busy);
-        $footer=$busy ? View::e($progress['summary'] ?? 'Выполняется операция') : '';
+        $single=count($batch['targets']??[])===1;
+        $operation=(!empty($batch['rollback'])?'Откат':'Выпуск').($single?' счёта':' счетов');
+        $footer=$busy && $progress ? RentalUI::alert($operation.' · '.$progress['summary'],
+            'Окно и страницу можно закрыть. ERP продолжит работу.',filled:true) : '';
         return ['body'=>$body,'actions'=>$actions,'footer'=>$footer,
             'version'=>hash('sha256',serialize([$rows,$choices,$pending,$busy,$batch['key'] ?? null,$footer]))];
+    }
+
+    public static function januaryReleasePresentation(array $job,bool $running,string $batchKey): array
+    {
+        if (RentInvoiceRelease::complete($job)) return [
+            'class'=>$job['state']==='manual_pdf'?'registry-ui-reason':'registry-ui-success',
+            'text'=>RentInvoiceRelease::status($job),
+        ];
+        $rollback=!empty($job['rollback']);
+        $current=($job['progress']['batch']??null)===$batchKey;
+        if (!$running || ($current && isset($job['progress']['finished_at']))) return ['class'=>'registry-ui-error',
+            'text'=>$job['question']??(($rollback?'Откат остановлен':'Выпуск остановлен').'. Очередь можно продолжить.')];
+        if (!$current) $text=$rollback?'В очереди на откат':'В очереди';
+        else $text=$rollback?'Выполняется откат':match($job['state']) {
+            'queued','creating','posting'=>'Выполняется · подготовка и проведение счёта в 1С',
+            'invoice'=>'Выполняется · подготовка PDF счёта',
+            'drafting'=>'Выполняется · сохранение PDF в Диадоке',
+            default=>RentInvoiceRelease::status($job),
+        };
+        return ['class'=>'registry-ui-status registry-ui-info','text'=>$text];
     }
 
     private static function rollbackReview(): string
@@ -246,7 +271,7 @@ final class InvoiceBatchCard
         if (!$options) throw new RuntimeException('Нет счетов для отката.',409);
         $form='january-rollback';
         $body=self::form($form,RentInvoiceRelease::ROLLBACK,JanuaryRentBilling::PERIOD)
-            .PremisesActsCard::hidden('confirmed','1').'<p>Выберите счета. Будут удалены их черновики и счета в 1С.</p>';
+            .PremisesActsCard::hidden('confirmed','1').'<p>В списке только счета, выпущенные через ERP. Будут удалены выбранные счета и их черновики.</p>';
         foreach ($options as $id=>$job) {
             $contract=RegularInvoice::contract((int)$id);
             $label='Договор № '.$contract['number'].(isset($job['onec']['number'])?' · счёт № '.$job['onec']['number']:'')
@@ -261,7 +286,7 @@ final class InvoiceBatchCard
             $body.=self::form($all,RentInvoiceRelease::ROLLBACK,JanuaryRentBilling::PERIOD).PremisesActsCard::hidden('confirmed','1');
             foreach ($options as $id=>$job) $body.=PremisesActsCard::hidden('contract_ids[]',(string)$id);
             $body.='</form>';
-            $actions.='<button class="btn btn-danger" type="submit" form="'.$all.'">Откатить все счета</button>';
+            $actions.='<button class="btn btn-danger" type="submit" form="'.$all.'">Откатить все из списка</button>';
         }
         return RentalUI::reviewModal('Откат счетов за январь',$body,$actions,
             'invoice-list',closeLabel:'Отмена',returnUrl:InvoiceBatchRegister::route().'&issue=1');

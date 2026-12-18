@@ -210,7 +210,8 @@ final class RentInvoiceRelease
         $message=$busy ? ($current ? 'Текущий шаг — '.$current : 'Ожидаем начала обработки…')
             : ($failure?'Есть незавершённые договоры. Смотрите состояние в списке.':(!empty($batch['rollback'])?'Откат завершён.':'Выпуск завершён.'));
         return ['batch'=>$batch['key'],'title'=>!empty($batch['rollback'])?'Откат счетов за январь':'Выпуск счетов за январь',
-            'events'=>$events,'summary'=>'Обработано '.$done.' из '.$total.' · в работе '.$running.' · в очереди '.max(0,$total-$done-$running),
+            'events'=>$events,'summary'=>'Обработано '.$done.' из '.$total.($failed?' · ошибок '.$failed:'')
+                .' · в работе '.$running.' · в очереди '.max(0,$total-$done-$running),
             'elapsedMs'=>max($last,($busy?(int)(microtime(true)*1000):($batch['finished_ms']??$batch['requested_ms']))-$batch['requested_ms']),
             'running'=>$busy,'failed'=>$failure,'attention'=>false,'message'=>$message];
     }
