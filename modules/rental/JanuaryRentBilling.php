@@ -51,7 +51,7 @@ final class JanuaryRentBilling
         if ($document && $document['applied'] && $contract['amount']==='58590.00'
             && $old===$expected && count($current)===3 && count(PhysicalRentScope::terms($current))===3) return null;
         if (!$document || $document['number']!=='9' || $document['kind']!=='renewal' || $document['applied']
-            || !in_array($document['status'],['accounting','signed'],true) || $document['amount']!=='58590.00'
+            || !in_array($document['status'],['accounting','approved','sent','signed'],true) || $document['amount']!=='58590.00'
             || $document['effective_date']!=='2026-12-17' || $contract['amount']!=='78590.00'
             || $old!==$expectedOld || $new!==$expected || count($current)!==4 || count($next)!==3
             || count(PhysicalRentScope::terms($current))!==4 || count(PhysicalRentScope::terms($next))!==3
@@ -60,7 +60,7 @@ final class JanuaryRentBilling
         }
         $adjusted=array_replace($contract,['amount'=>'58590.00']);
         return ['contract'=>$adjusted,'terms'=>array_values(array_filter($current,static fn(array $term):bool=>$term['object_id']!==1008)),
-            'evidence'=>['id'=>(int)$document['id'],'version'=>(int)$document['version'],'number'=>'9',
+            'evidence'=>['id'=>(int)$document['id'],'number'=>'9','effective_date'=>$document['effective_date'],
                 'owner_confirmed_on'=>'2026-12-18','excluded_object'=>1008,'amount'=>'58590.00']];
     }
 
