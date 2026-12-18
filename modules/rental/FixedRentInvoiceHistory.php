@@ -14,7 +14,7 @@ final class FixedRentInvoiceHistory
      * Older ERP cards can lack a 1C reference. Require a unique exact original and
      * dates that agree with the stored coverage, without inferring dates from a rate.
      */
-    public static function matchesStoredCoverage(PDO $db,int $contractId,array $archive): bool
+    public static function matchesStoredCoverage(PDO $db,int $contractId,array $archive,?string $period=null): bool
     {
         $invoices=$db->prepare("SELECT * FROM invoices WHERE contract_id=? AND status<>'revoked' AND kind<>'Обеспечительный платёж'"
             .($db->inTransaction() ? ' FOR UPDATE' : ''));
@@ -24,25 +24,82 @@ final class FixedRentInvoiceHistory
         $coverage=$db->prepare('SELECT start_date,end_date FROM invoice_coverage WHERE invoice_id=?');
         $used=[];
         foreach ($rows as $invoice) {
-            $source=Importer::decodeExact($invoice['source_json']);
-            $reference=$source['Ref_Key']??null;
-            $archiveId=$source['yakovlev_archive']['document_id']??null;
-            $matches=array_filter($archive,static fn(array $original): bool=>
-                $original['periods'] && array_key_exists($invoice['period'],$original['periods'])
-                && MonthlyInvoiceArchive::matchesInvoice($original,$invoice)
-                && ($reference===null || $reference===$original['reference'])
-                && ($archiveId===null || $archiveId===$original['id']));
-            if (count($matches)!==1) return false;
-            $original=reset($matches);
-            if (isset($used[$original['reference']])) return false;
+            $original=self::storedOriginal($invoice,$archive);
             $coverage->execute([$invoice['id']]);
             $intervals=[];
             foreach ($coverage as $row) $intervals[$row['start_date'].':'.$row['end_date']]=true;
+            if ($original===null) {
+                if ($period!==JanuaryRentBilling::PERIOD || !self::historicalSourceOutsidePeriod($invoice,$period,array_keys($intervals))) return false;
+                $reference=Importer::decodeExact($invoice['source_json'])['sourceInvoiceRef'];
+                if (isset($used[$reference]) || isset($archive[$reference])) return false;
+                $used[$reference]=true;
+                continue;
+            }
+            if (isset($used[$original['reference']])) return false;
             $expected=array_fill_keys($original['intervals'],true);
-            if (!$expected || array_diff_key($intervals,$expected) || array_diff_key($expected,$intervals)) return false;
+            if (!$expected || array_diff_key($intervals,$expected) || array_diff_key($expected,$intervals)) {
+                // A verified, entirely historical original can supply missing legacy coverage.
+                // An existing contradictory interval or a bill for the selected month remains a hold.
+                if ($period!==JanuaryRentBilling::PERIOD || $intervals || !self::outsidePeriod($original,$period)) return false;
+            }
             $used[$original['reference']]=true;
         }
         return true;
+    }
+
+    public static function storedOriginal(array $invoice,array $archive): ?array
+    {
+        $source=Importer::decodeExact($invoice['source_json']);
+        $reference=$source['Ref_Key']??$source['sourceInvoiceRef']??null;
+        $archiveId=$source['yakovlev_archive']['document_id']??null;
+        $matches=array_filter($archive,static fn(array $original): bool=>
+            $original['periods'] && array_key_exists($invoice['period'],$original['periods'])
+            && MonthlyInvoiceArchive::matchesInvoice($original,$invoice)
+            && ($reference===null || $reference===$original['reference'])
+            && ($archiveId===null || $archiveId===$original['id']));
+        return count($matches)===1 ? reset($matches) : null;
+    }
+
+    public static function outsidePeriod(array $original,string $period): bool
+    {
+        if (!$original['periods'] || !$original['intervals'] || isset($original['periods'][$period])) return false;
+        [$first,$last]=InvoicePeriods::bounds($period);
+        foreach ($original['intervals'] as $interval) {
+            [$from,$to]=explode(':',$interval,2);
+            if ($from<=$last && $to>=$first) return false;
+        }
+        return true;
+    }
+
+    /** A verified migration retained the original 1C line descriptions even when object coverage was unknown. */
+    public static function historicalSourceOutsidePeriod(array $invoice,string $period,array $intervals=[]): bool
+    {
+        $source=Importer::decodeExact($invoice['source_json']);
+        $proof=$source['verifiedSourceScope']??[];
+        $original=$proof['authorInvoice']??[];
+        $reference=$source['sourceInvoiceRef']??null;
+        if (!is_string($reference) || !preg_match('/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/D',$reference)
+            || ($proof['sourceInvoiceRef']??null)!==$reference || empty($proof['sourceLineFacts']) || empty($proof['targetScopeMethod'])
+            || (int)($original['id']??0)!==(int)$invoice['id'] || (int)($original['contract']??0)!==(int)$invoice['contract_id']
+            || ($original['number']??null)!==$invoice['number']
+            || ($original['issued']??null)!==$invoice['issued'] || !is_string($original['amount']??null)
+            || bccomp($original['amount'],$invoice['amount'],2)!==0 || $invoice['period']>=$period) return false;
+        $sourcePeriods=[];
+        $sourceIntervals=[];
+        try {
+            foreach ($proof['sourceLineFacts'] as $line) {
+                $text=(string)($line['description']??'');
+                if (!PhysicalRentScope::describesObject($text)) return false;
+                [$month,$from,$to]=YakovlevInvoiceCoverage::period($text,$invoice['issued']);
+                if ($month>=$period) return false;
+                $sourcePeriods[$month]=true;
+                $sourceIntervals[$from.':'.$to]=true;
+            }
+        } catch (DomainException) {
+            return false;
+        }
+        return isset($sourcePeriods[$invoice['period']]) && (!$intervals || !array_diff($intervals,array_keys($sourceIntervals)))
+            && self::outsidePeriod(['periods'=>$sourcePeriods,'intervals'=>array_keys($sourceIntervals)],$period);
     }
 
     public static function assertArchiveAvailable(array $archive,array $months): void
@@ -68,7 +125,7 @@ final class FixedRentInvoiceHistory
         foreach ($plan as $row) {
             if (!in_array(JanuaryRentBilling::PERIOD,$row['months'],true)) continue;
             $job=$release->job((int)$row['contract']['id']);
-            if ($job && $job['key']!==$ownKey) {
+            if ($job && $job['state']!=='rolled_back' && $job['key']!==$ownKey) {
                 throw new RuntimeException('По договору уже есть операция выпуска январского счёта.',409);
             }
         }

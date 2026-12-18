@@ -95,7 +95,12 @@
                         if (response.redirected || response.status === 401 || response.status === 403) return;
                         if (!response.ok) throw new Error('ERP status request failed');
                         const data = await response.json();
-                        if (toolbar === statusToolbar() && toolbar?.dataset.expenseIssueStatus === url) updateRegistry(data);
+                        if (toolbar === statusToolbar() && toolbar?.dataset.expenseIssueStatus === url) {
+                            const finished=data.reloadRegistry && toolbar.dataset.watch==='1' && !data.busy;
+                            if (!data.reloadRegistry) updateRegistry(data);
+                            else toolbar.dataset.watch=data.busy?'1':'0';
+                            if (finished) await window.RentalRegistry.load(window.RentalRegistry.currentWorkspace(),{completion:true,preserve:true});
+                        }
                         if (queueRoot === activeQueue()) {
                             const upd = queueRoot?.hasAttribute('data-expense-upd');
                             updateQueue(queueRoot, upd ? data.updQueue : data.queue);

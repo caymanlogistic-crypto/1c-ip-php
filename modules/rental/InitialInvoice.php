@@ -173,7 +173,7 @@ final class InitialInvoice
         return $issued < $contract['document_date'] ? 'Дата первого счёта не может быть раньше даты договора.' : null;
     }
 
-    public static function assertBeyondInitial(PDO $db,array $contract,string $period,array $facts): array
+    public static function assertBeyondInitial(PDO $db,array $contract,string $period,array $facts,array $archive=[]): array
     {
         if (!$contract['start_date'] || !$contract['end_date'])
             throw new RuntimeException('Сверьте даты начала и окончания аренды.',409);
@@ -185,7 +185,11 @@ final class InitialInvoice
             static fn(array $invoice): bool => $invoice['kind'] === 'Первый период' && $invoice['status'] !== 'revoked');
         foreach ($starts as $start) {
             $next = (new DateTimeImmutable($start))->modify('first day of next month')->format('Y-m');
-            if ($period <= substr($start,0,7) || (!$firstAlreadyIssued && substr($start,8,2) >= '16' && $period === $next))
+            $firstEnd=(new DateTimeImmutable($start))->format('Y-m-t');
+            $firstInterval=$start.':'.min($firstEnd,$contract['end_date']);
+            $archivedFirst=$period===JanuaryRentBilling::PERIOD && array_filter($archive,static fn(array $invoice): bool=>
+                isset($invoice['periods'][substr($start,0,7)]) && in_array($firstInterval,$invoice['intervals'],true));
+            if ($period <= substr($start,0,7) || (!$firstAlreadyIssued && !$archivedFirst && substr($start,8,2) >= '16' && $period === $next))
                 throw new RuntimeException('Проверьте начисление в карточке договора действием «Выставить первый счёт».',409);
         }
         return $starts;

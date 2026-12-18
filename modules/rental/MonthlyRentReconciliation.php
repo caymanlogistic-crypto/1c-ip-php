@@ -328,7 +328,7 @@ final class MonthlyRentReconciliation
             throw new RuntimeException('Нужны подтверждённые сроки и цены аренды.',409);
         }
         HandoverQuestion::assertBillingReady($db,(int)$contract['id'],$month);
-        if ($sharedRent !== null) return self::prorateSharedRent($sharedRent,$contract,$first,$last);
+        if ($sharedRent !== null) return self::prorateSharedRent($sharedRent,array_replace($contract,['end_date'=>$billingEnd]),$first,$last);
         $openingDate = $previousStart !== null && substr($contract['start_date'],0,7) === $month
             ? $previousStart : $contract['start_date'];
         $planContract = array_replace($contract,['start_date'=>$openingDate,'end_date'=>$billingEnd]);

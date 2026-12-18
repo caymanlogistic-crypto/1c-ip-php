@@ -21,6 +21,11 @@ final class InvoiceBatchRegister
         ]));
     }
 
+    public static function issueButton(string $return=''): string
+    {
+        return self::link(($return?:self::route()).'&issue=1','Выставить счета',modal:true,green:true);
+    }
+
     public static function page(): string
     {
         RegularInvoice::requireAccess(2);
@@ -52,6 +57,7 @@ final class InvoiceBatchRegister
             $imports=$archive[$id]??[];
             $posted=array_filter($imports,static fn(array $invoice):bool=>isset($invoice['periods'][self::PERIOD]));
             $job=$jobs[$id]??null;
+            if (($job['state'] ?? '')==='rolled_back') $job=null;
             $inReport=array_key_exists($number,$plans) || $posted || $job;
             if (!$inReport && $contract['status']!=='reconciling') continue;
             $row=InvoiceBatch::row($db,$contract,$period,$imports,$contractHistory);
@@ -73,14 +79,17 @@ final class InvoiceBatchRegister
                 $planned++;
                 $plannedTotal=bcadd($plannedTotal,$plan,2);
             }
-            $documents=[]; $contractTotal='0.00'; $unlinked=false;
+            $documents=[]; $contractTotal='0.00'; $unlinked=false; $external=false; $erp=false;
             foreach ($posted as $invoice) {
                 $issued++;
                 $amount=$invoice['periods'][$period];
                 $issuedTotal=bcadd($issuedTotal,$amount,2);
                 $contractTotal=bcadd($contractTotal,$amount,2);
                 if (!$invoice['id']) $unlinked=true;
-                $documents[]=View::e('Выставлен счёт '.$invoice['number'].' от '.Documents::dateText($invoice['issued']));
+                $outside=InvoiceBatch::externalInvoice($invoice);
+                $external=$external || $outside;
+                $erp=$erp || !$outside;
+                $documents[]=InvoiceBatch::issuedLabel($invoice);
             }
             $unconfirmed=$row['unconfirmed_history']??null;
             $question=match (true) {
@@ -89,8 +98,8 @@ final class InvoiceBatchRegister
                     :($unlinked?'Свяжите счёт 1С с карточкой ERP и проверьте срок оплаты.':''),
                 $releaseQuestion!==null=>$releaseQuestion,
                 $status==='ready'=>$releaseQuestion ?? '',
-                $plan===null=>'Нужны подтверждённые сроки и цены аренды.',
-                $unconfirmed!==null=>'ERP не подтвердила, за какие месяцы выставлены прежние счета.',
+                $plan===null=>$row['question']??'В ERP отсутствуют сроки или ставки аренды.',
+                $unconfirmed!==null=>$row['question'],
                 default=>$row['question']??'Сверьте покрытие аренды за январь.',
             };
             if ($detail!==$id && ($detail || !in_array($tab,['all',$status],true))) continue;
@@ -105,7 +114,11 @@ final class InvoiceBatchRegister
                 $plan!==null && $unconfirmed!==null=>'Создание счёта остановлено',
                 default=>'Нужна сверка',
             };
-            $state='<strong>'.View::e($statusText).'</strong>'.($question!==''?'<div class="registry-ui-reason">'.View::e($question).'</div>':'');
+            $externalState=$status==='issued' && $external && !$erp && $job===null;
+            if ($externalState) $statusText='Выставлен напрямую в 1С';
+            $stateClass=$externalState?'registry-ui-system':($canRelease?'registry-ui-success':'');
+            $state='<strong'.($stateClass!==''?' class="'.$stateClass.'"':'').'>'.View::e($statusText).'</strong>'
+                .($question!==''?'<div class="registry-ui-reason'.($externalState?' registry-ui-system':'').'">'.View::e($question).'</div>':'');
             $invoices=implode('<br>',$documents);
             if ($invoices==='') {
                 $unknownMonth=array_filter($contractHistory,static fn(array $invoice): bool=>$invoice['periods']===null);
@@ -139,7 +152,7 @@ final class InvoiceBatchRegister
         $tabs=[];
         foreach (self::TABS as $key=>$label) $tabs[$key]=[$label,$counts[$key]];
         $context=array_filter(compact('period','schedule'));
-        $toolbar=self::link($return.'&issue=1','Выставить счета',modal:true,green:true);
+        $toolbar=self::issueButton($return);
         $summary='<span>Рассчитано <strong>'.$planned.'</strong> на <strong>'.Controller::money($plannedTotal).'</strong></span>'
             .'<span>Проведено в 1С <strong>'.$issued.'</strong> на <strong>'.Controller::money($issuedTotal).'</strong></span>'
             .'<span>Готовы к выпуску <strong>'.$releaseCount.'</strong></span>';
@@ -148,11 +161,12 @@ final class InvoiceBatchRegister
             inferRowLinks:false,horizontalScroll:true);
         $body=View::heading($heading,'За январь 2027',actions:self::link($back,$schedule?'Вернуться к графику':'К счетам и оплатам'))
             .RentalUI::notice().Controller::tabs($tabs,$tab,context:$context,parameter:'tab')
-            .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'.$toolbar.'</div></div>'
+            .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions" data-expense-issue-status="'
+            .View::e(self::route().'&issue_status=1').'" data-watch="'.(RentInvoiceRelease::busy($db)?'1':'0').'">'.$toolbar.'</div></div>'
             .'<section class="table-card registry-ui-card registry-ui-card--full-width">'
             .'<div class="table-toolbar registry-ui-toolbar"><div class="inline-actions">'.$summary.'</div></div>'
             .$table.'</section>';
-        return View::page($heading,$body,$menu);
+        return View::page($heading,$body,$menu,['variable-expense-issue.js?v=3']);
     }
 
     private static function previousInvoiceFacts(array $history): array

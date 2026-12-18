@@ -10,6 +10,11 @@ final class RentInvoiceOnec
 {
     public function __construct(private readonly YakovlevSandbox $client) {}
 
+    public function reportProgress(\Modules\Integrations\YakovlevTestProgress $progress): void
+    {
+        $this->client->reportProgress($progress);
+    }
+
     public function body(array $job,array $invoice,array $print,array $rule): array
     {
         $get=fn(string $group,mixed $key): array=>$this->client->get($group,OnecMapping::guid($key)) ?? [];
@@ -26,7 +31,7 @@ final class RentInvoiceOnec
         $sampleLines=PhysicalRentScope::lines($sample);
         $sampleLine=$sampleLines[0] ?? [];
         $contractNumber=trim((string)($contract['Номер'] ?? ''));
-        $contractNumber=preg_replace('/\AДоговор аренды (?:машино-места|апартаментов)\s*№\s*/u','',$contractNumber);
+        $contractNumber=preg_replace('/\AДоговор аренды (?:машино[-–]места?|апартаментов)\s*№\s*/u','',$contractNumber);
         $identity=$job['identity'];
         $buyerInn=(string)($buyer['ИНН'] ?? '');
         $buyerKpp=(string)($buyer['КПП'] ?? '');
@@ -36,10 +41,10 @@ final class RentInvoiceOnec
                 $job['party_ref'],$rule['contract'],$sample);
         $problem=match (true) {
             ($sample['Posted'] ?? null)!==true || ($sample['DeletionMark'] ?? null)!==false
-                || ($sample['ДоговорКонтрагента_Key'] ?? null)!==$contract['Ref_Key']
+                || ($sample['ДоговорКонтрагента_Key'] ?? null)!==($rule['sample_contract'] ?? $contract['Ref_Key'])
                 || ($sample['Контрагент_Key'] ?? null)!==$job['party_ref'] || $buyer['Ref_Key']!==$job['party_ref']
                 || ($sample['Организация_Key'] ?? null)!==OnecMapping::ORGANIZATION
-                => 'Счёт-образец не подтверждён для того же договора и контрагента в 1С.',
+                => 'Счёт-образец не подтверждён для выбранного договора и контрагента в 1С.',
             !$sampleLines || count($sampleLines)!==count($sample['Товары'] ?? [])+count($sample['Услуги'] ?? [])
                 || array_filter($sampleLines,static fn(array $line): bool =>
                 ($line['Номенклатура'] ?? $line['Номенклатура_Key'] ?? null)!==$item['Ref_Key']
@@ -132,6 +137,36 @@ final class RentInvoiceOnec
             if ($actual['Posted']!==true) throw new RuntimeException('1С не подтвердила проведение счёта.',409);
         }
         return ['number'=>$actual['Number'],'version'=>$actual['DataVersion']];
+    }
+
+    public function rollbackSource(array $body,?array $receipt): ?array
+    {
+        $key=$body['Ref_Key'];
+        $actual=$this->client->get('invoice',$key);
+        if ($actual===null) return null;
+        self::verified($body,$actual);
+        if ($receipt && (($actual['Number'] ?? null)!==$receipt['number']
+            || ($actual['Posted'] && $actual['DataVersion']!==$receipt['version']))) {
+            throw new RuntimeException('Счёт в 1С изменился после выпуска.',409);
+        }
+        if ($this->client->lookup('sale',"СчетНаОплатуПокупателю_Key eq guid'$key' and DeletionMark eq false",['Ref_Key'])) {
+            throw new RuntimeException('В 1С уже есть реализация по счёту. Сначала отмените её.',409);
+        }
+        return $actual;
+    }
+
+    public function rollback(array $body,?array $receipt): void
+    {
+        $actual=$this->rollbackSource($body,$receipt);
+        if (!$actual) return;
+        $key=$body['Ref_Key'];
+        if ($actual['Posted']) {
+            $this->client->setReferenceInvoicePosted($key,false);
+            $actual=$this->client->get('invoice',$key) ?? [];
+            self::verified($body,$actual);
+            if ($actual['Posted']) throw new RuntimeException('1С не подтвердила снятие проведения.',409);
+        }
+        $this->client->delete('invoice',$key,$actual['DataVersion']);
     }
 
     private static function verified(array $body,array $actual): void

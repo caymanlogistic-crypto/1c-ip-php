@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace Modules\Rental;
 
 use App\{DB,Http,View};
+use Modules\Integrations\YakovlevTestProgress;
 use RuntimeException;
 
 final class InvoiceBatchCard
@@ -17,7 +18,7 @@ final class InvoiceBatchCard
             $input = $_POST;
             unset($input['_csrf']);
             $action = (string)($input['action'] ?? '');
-            if (!in_array($action,[InvoiceBatch::SAVE,InvoiceCycle::SAVE,RentInvoiceRelease::RESUME],true))
+            if (!in_array($action,[InvoiceBatch::SAVE,InvoiceCycle::SAVE,RentInvoiceRelease::RESUME,RentInvoiceRelease::ROLLBACK],true))
                 throw new RuntimeException('Неизвестное действие.',422);
             $period = RegularInvoice::period((string)($input['period'] ?? ''));
             try {
@@ -41,6 +42,17 @@ final class InvoiceBatchCard
 
         $period = RegularInvoice::period((string)($_GET['period'] ?? date('Y-m')));
         $id = (int)($_GET['cycle'] ?? 0);
+        if ($period===JanuaryRentBilling::PERIOD && ($_GET['issue_status'] ?? null)==='1') {
+            $db=DB::pdo();
+            $busy=RentInvoiceRelease::busy($db);
+            $batch=RentInvoiceRelease::batch($db);
+            header('Cache-Control: no-store');
+            Http::json(['busy'=>$busy,'queue'=>self::januaryQueue((int)($_GET['target']??0)),
+                'progress'=>RentInvoiceRelease::progress($db,$batch,RentInvoiceRelease::jobs($db),$busy),
+                'statuses'=>[],'customerCharges'=>[],'rowActions'=>[],'toolbar'=>InvoiceBatchRegister::issueButton(),
+                'reloadRegistry'=>true]);
+        }
+        if ($period===JanuaryRentBilling::PERIOD && ($_GET['rollback_review'] ?? null)==='1') return self::rollbackReview();
         if ($period===InvoiceBatchRegister::PERIOD && !$id && ($_GET['issue']??null)!=='1')
             return InvoiceBatchRegister::page();
         $target=$period===JanuaryRentBilling::PERIOD ? (int)($_GET['target']??0) : 0;
@@ -120,6 +132,24 @@ final class InvoiceBatchCard
 
     private static function januaryPreview(int $target): string
     {
+        $queue=self::januaryQueue($target);
+        $db=DB::pdo();
+        $batch=RentInvoiceRelease::batch($db);
+        $busy=RentInvoiceRelease::busy($db);
+        $statusUrl=InvoiceBatchRegister::route().'&issue_status=1'.($target?'&target='.$target:'');
+        $showProgress=!empty($batch['key']) && ($busy || ($_SERVER['REQUEST_METHOD'] ?? 'GET')==='POST'
+            || ($_GET['progress'] ?? null)===$batch['key']);
+        return RentalUI::reviewModal('Выпуск счетов за январь',
+            '<div data-expense-queue="'.View::e($statusUrl).'" data-version="'.$queue['version'].'"'
+                .($showProgress?' data-expense-open-progress="'.View::e($batch['key']).'"':'').'>'.$queue['body'].'</div>'
+                .YakovlevTestProgress::dialog('variable-expense-progress',queueSummary:true),
+            '<div class="inline-actions" data-expense-queue-controls>'.$queue['actions'].'</div>','invoice-list',
+            returnUrl:InvoiceBatchRegister::route(),fullWidth:true,pageScripts:['variable-expense-issue.js?v=3'],
+            leadingActions:'<div data-expense-queue-footer>'.$queue['footer'].'</div>');
+    }
+
+    private static function januaryQueue(int $target): array
+    {
         $db=DB::pdo();
         $period=JanuaryRentBilling::PERIOD;
         $contracts=InvoiceBatch::contracts($db);
@@ -134,12 +164,17 @@ final class InvoiceBatchCard
         $names=$db->query('SELECT id,name FROM parties')->fetchAll(\PDO::FETCH_KEY_PAIR);
         $form='month-invoices-confirm';
         $resumeForm='january-resume';
-        $rows=[]; $eligible=false; $pending=[];
+        $rows=[]; $eligible=[]; $parties=[]; $choices=''; $pending=[];
+        $busy=RentInvoiceRelease::busy($db);
         foreach ($contracts as $contract) {
             $id=(int)$contract['id'];
             $number=(string)$contract['number'];
             $row=InvoiceBatch::row($db,$contract,$period,$archived[$id] ?? [],$history[$id] ?? []);
             $job=$jobs[$id] ?? null;
+            if (($job['state'] ?? '')==='rolled_back') $job=null;
+            if (!$target && !$job && !$row['existing']
+                && (($contract['start_date'] && $contract['start_date']>'2027-01-31')
+                    || ($contract['end_date'] && $contract['end_date']<'2027-01-01'))) continue;
             $selectable=$job===null && InvoiceBatch::januaryRelease($row)
                 && ($row['question']=$release->question($row))===null;
             $name=View::e($names[$contract['party_id']] ?? '—');
@@ -147,9 +182,15 @@ final class InvoiceBatchCard
             $amount=$quote['amount'] ?? null;
             $status=View::e($row['question'] ?? 'Выпуск по договору пока недоступен');
             if ($selectable) {
-                $eligible=true;
-                $name='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
-                    .View::e($row['token']).'" aria-label="'.View::e('Выбрать договор '.$number).'"><span>'.$name.'</span></label>';
+                $eligible[$id]=$contract;
+                $choices.=PremisesActsCard::hidden('choices['.$id.']',$row['token']);
+                $party=(int)$contract['party_id'];
+                if (!isset($parties[$party])) {
+                    $parties[$party]=true;
+                    $name='<label class="radio-item"><input type="radio" name="party" value="'.$party.'"'
+                        .($busy?' disabled':'').' aria-label="'.View::e('Выбрать контрагента по договору '.$number).'">'
+                        .'<span class="radio-mark" aria-hidden="true"></span><span>'.$name.'</span></label>';
+                }
                 $status='<span class="registry-ui-success">Готов к выпуску</span>'
                     .($release->manualPdf($row)?'<div class="registry-ui-reason">PDF вручную</div>':'');
             } elseif ($job) {
@@ -158,32 +199,72 @@ final class InvoiceBatchCard
                 if (isset($job['onec']['number'])) {
                     $status='<div class="registry-ui-success">Счёт в 1С № '.View::e($job['onec']['number']).'</div>'.$status;
                 }
-                if ($job['state']==='manual_pdf') {
+                if ($job['state']==='manual_pdf' && empty($job['rollback'])) {
                     $invoice=Service::get($db,'invoices',(int)$job['invoice_id']);
                     $url='/rental/invoice-preview?id='.(int)$invoice['id'].'&version='.(int)$invoice['version'].'&pdf=download';
                     $status.=' <a href="'.View::e($url).'">Скачать PDF</a>';
                 }
             } elseif ($row['existing']) {
-                $status=implode('<br>',array_map(static fn(array $invoice): string=>
-                    '<span class="registry-ui-success">'.View::e('Выставлен счёт '.$invoice['number'].' от '.Documents::dateText($invoice['issued'])).'</span>',$row['existing']));
+                $status=implode('<br>',array_map(InvoiceBatch::issuedLabel(...),$row['existing']));
             }
             $rooms=implode(', ',array_column(Occupancy::objects($db,$id,true),'name'));
             $rows[]=[$name,View::e($number),View::e($rooms ?: '—'),$amount===null?'—':Controller::money($amount),
                 $status,'_attrs'=>'data-contract-id="'.$id.'"'];
         }
-        $body=self::form($form,InvoiceBatch::SAVE,$period)
+        $body=self::form($form,InvoiceBatch::SAVE,$period).PremisesActsCard::hidden('confirmed','1').$choices
             .Controller::table(['Контрагент','Договор','Помещения','Сумма с НДС','Статус выпуска'],$rows,
                 ['flex','code','text','money','long'],inferRowLinks:false,profile:'rental-upd-closing',horizontalScroll:true)
-            .($eligible ? self::confirm('Подтверждаю выпуск выбранных счетов') : '').'</form>';
-        $actions=$eligible ? '<button class="btn btn-success-solid" type="submit" form="'.$form.'">Выставить счета</button>' : '';
+            .'</form>';
+        $actions='';
+        foreach (['one'=>'Пробный выпуск на одного','five'=>'Пробный выпуск на 5 контрагентов','mass'=>'Выпустить все готовые счета'] as $mode=>$label) {
+            $disabled=$busy || !$eligible || ($mode==='five' && count($parties)<5);
+            $actions.='<button class="btn btn-success-solid" type="submit" form="'.$form.'" name="mode" value="'.$mode.'"'
+                .($disabled?' disabled':'').'>'.View::e($label).'</button>';
+        }
         if ($pending) {
             $body.=self::form($resumeForm,RentInvoiceRelease::RESUME,$period);
             foreach ($pending as $id) $body.=PremisesActsCard::hidden('contract_ids[]',(string)$id);
             $body.='</form>';
-            $actions.='<button class="btn btn-success-solid" type="submit" form="'.$resumeForm.'">Продолжить выпуск</button>';
+            $actions.='<button class="btn btn-success-solid" type="submit" form="'.$resumeForm.'"'.($busy?' disabled':'').'>Продолжить выпуск</button>';
         }
-        return RentalUI::reviewModal('Выпуск счетов за январь',$body,$actions,'invoice-list',
-            returnUrl:InvoiceBatchRegister::route(),fullWidth:true);
+        if (!$busy && RentInvoiceRelease::rollbackOptions($jobs)) {
+            $url=View::e(InvoiceBatchRegister::route().'&rollback_review=1');
+            $actions.='<a class="btn btn-danger" href="'.$url.'" data-rental-open="'.$url.'">Откатить счета</a>';
+        }
+        $batch=RentInvoiceRelease::batch($db);
+        $progress=RentInvoiceRelease::progress($db,$batch,$jobs,$busy);
+        $footer=$busy ? View::e($progress['summary'] ?? 'Выполняется операция') : '';
+        return ['body'=>$body,'actions'=>$actions,'footer'=>$footer,
+            'version'=>hash('sha256',serialize([$rows,$choices,$pending,$busy,$batch['key'] ?? null,$footer]))];
+    }
+
+    private static function rollbackReview(): string
+    {
+        $db=DB::pdo();
+        if (RentInvoiceRelease::busy($db)) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
+        $options=RentInvoiceRelease::rollbackOptions(RentInvoiceRelease::jobs($db));
+        if (!$options) throw new RuntimeException('Нет счетов для отката.',409);
+        $form='january-rollback';
+        $body=self::form($form,RentInvoiceRelease::ROLLBACK,JanuaryRentBilling::PERIOD)
+            .PremisesActsCard::hidden('confirmed','1').'<p>Выберите счета. Будут удалены их черновики и счета в 1С.</p>';
+        foreach ($options as $id=>$job) {
+            $contract=RegularInvoice::contract((int)$id);
+            $label='Договор № '.$contract['number'].(isset($job['onec']['number'])?' · счёт № '.$job['onec']['number']:'')
+                .' · '.Documents::amountText($job['quote']['amount']).' ₽';
+            $body.='<div><label class="registry-ui-checkbox"><input type="checkbox" name="contract_ids[]" value="'.(int)$id.'"'
+                .(count($options)===1?' checked':'').'><span>'.View::e($label).'</span></label></div>';
+        }
+        $body.='</form>';
+        $actions='<button class="btn btn-danger" type="submit" form="'.$form.'">Откатить выбранные счета</button>';
+        if (count($options)>1) {
+            $all='january-rollback-all';
+            $body.=self::form($all,RentInvoiceRelease::ROLLBACK,JanuaryRentBilling::PERIOD).PremisesActsCard::hidden('confirmed','1');
+            foreach ($options as $id=>$job) $body.=PremisesActsCard::hidden('contract_ids[]',(string)$id);
+            $body.='</form>';
+            $actions.='<button class="btn btn-danger" type="submit" form="'.$all.'">Откатить все счета</button>';
+        }
+        return RentalUI::reviewModal('Откат счетов за январь',$body,$actions,
+            'invoice-list',closeLabel:'Отмена',returnUrl:InvoiceBatchRegister::route().'&issue=1');
     }
 
     private static function rows(array $row,string $period,bool $selectable): string

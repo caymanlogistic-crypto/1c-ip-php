@@ -17,6 +17,24 @@ function expectRelease(bool $condition,string $message): void
     if (!$condition) throw new RuntimeException($message);
 }
 
+$ready=[1=>['party_id'=>10],2=>['party_id'=>10],3=>['party_id'=>20],4=>['party_id'=>30],
+    5=>['party_id'=>40],6=>['party_id'=>50],7=>['party_id'=>60]];
+expectRelease(array_keys(RentInvoiceRelease::selection($ready,'one',10))===[1,2]
+    && array_keys(RentInvoiceRelease::selection($ready,'five'))===[1,2,3,4,5,6]
+    && RentInvoiceRelease::selection($ready,'mass')===$ready,
+    'Trial and mass selection must group all ready contracts by distinct counterparty.');
+$linkRef=Support::uuid(); $ownerRef=Support::uuid();
+$linkClient=new YakovlevSandbox([],Support::uuid(),1,
+    exchange:static fn()=>throw new LogicException('A forbidden contract-link operation reached transport.'),
+    closing:['contract'=>$linkRef,'rent_contract_link'=>['owner'=>$ownerRef,'number'=>'181','date'=>'2026-12-07']]);
+foreach ([['invoice',['Ref_Key'=>$linkRef]],['contract',['Ref_Key'=>$linkRef,'Owner_Key'=>Support::uuid()]]] as [$group,$body]) {
+    try {
+        $linkClient->create($group,$body);
+        throw new LogicException('The contract-link admission must reject an unrelated write.');
+    } catch (RuntimeException $error) {
+        expectRelease($error->getMessage()==='ONEC_JANUARY_CONTRACT_LINK_SCOPE','Only the exact approved contract may be created.');
+    }
+}
 $db=DB::pdo();
 expectRelease(PHP_SAPI==='cli' && !getenv('APP_STAND')
     && $db->query('SELECT DATABASE()')->fetchColumn()==='ip_ya_php_scratch_rent_batch',
@@ -73,13 +91,21 @@ $rows=[
 ];
 $created=0;
 $posted=0;
+$unposted=0;
+$deleted=0;
 $createdKey=null;
 $exchange=static function(string $method,string $url,array $headers,?array $body) use
-    (&$rows,&$created,&$posted,&$createdKey,$make,$bank): array {
+    (&$rows,&$created,&$posted,&$unposted,&$deleted,&$createdKey,$make,$bank): array {
     $path=rawurldecode(parse_url($url,PHP_URL_PATH));
     preg_match("/\(guid'([a-f0-9-]+)'\)/",$path,$matches);
     $key=$matches[1]??'';
+    if ($method==='GET' && str_contains($path,'Document_РеализацияТоваровУслуг')) return [200,['value'=>[]]];
     if ($method==='GET') return isset($rows[$key]) ? [200,$rows[$key]] : [404,[]];
+    if ($method==='DELETE') {
+        expectRelease($key===$createdKey && isset($rows[$key]) && !$rows[$key]['Posted'],'Deletion must target the unposted original.');
+        unset($rows[$key]); ++$deleted;
+        return [204,[]];
+    }
     expectRelease($method==='POST' && str_contains($path,'Document_СчетНаОплатуПокупателю'),'Only the customer invoice may be written.');
     if (str_ends_with($path,'/Post')) {
         expectRelease(isset($rows[$key]) && $key===$createdKey && !$rows[$key]['Posted'],'Posting must target the existing invoice once.');
@@ -87,6 +113,13 @@ $exchange=static function(string $method,string $url,array $headers,?array $body
         $rows[$key]['DataVersion']='BA==';
         $posted++;
         return [503,[]]; // The posting completed despite the lost response.
+    }
+    if (str_ends_with($path,'/Unpost')) {
+        expectRelease($key===$createdKey && $rows[$key]['Posted'],'Unposting must target the original.');
+        $rows[$key]['Posted']=false;
+        $rows[$key]['DataVersion']='CA==';
+        ++$unposted;
+        return [204,[]];
     }
     $line=$body['Товары'][0];
     expectRelease($body['СтруктурнаяЕдиница_Key']===$bank && $body['СуммаДокумента']->decimal==='300000.00'
@@ -102,14 +135,15 @@ $exchange=static function(string $method,string $url,array $headers,?array $body
 $sender=YakovlevDiadocApi::SELLER_BOX;
 $recipient=Support::uuid();
 $draftPosts=0;
+$draftRemovals=0;
 $drafts=[];
 $pdf=null;
 $diadocCalls=0;
-$diadoc=static function(Closure $work) use ($mode,$identity,$sender,$recipient,&$posted,&$draftPosts,&$drafts,&$pdf,&$diadocCalls): mixed {
+$diadoc=static function(Closure $work) use ($mode,$identity,$sender,$recipient,&$posted,&$draftPosts,&$draftRemovals,&$drafts,&$pdf,&$diadocCalls): mixed {
     $diadocCalls++;
     expectRelease(!in_array($mode,['individual','manual-company'],true),'Manual PDF must not contact Diadoc.');
     $exchange=static function(string $method,string $url,array $headers,?string $body) use
-        ($mode,$identity,$sender,$recipient,&$posted,&$draftPosts,&$drafts,&$pdf): array {
+        ($mode,$identity,$sender,$recipient,&$posted,&$draftPosts,&$draftRemovals,&$drafts,&$pdf): array {
         parse_str(parse_url($url,PHP_URL_QUERY) ?? '',$query);
         switch(parse_url($url,PHP_URL_PATH)) {
             case '/connect/token':
@@ -128,7 +162,7 @@ $diadoc=static function(Closure $work) use ($mode,$identity,$sender,$recipient,&
                 $request=Support::decode($body);
                 $attachment=$request['DocumentAttachments'][0];
                 $bytes=base64_decode($attachment['SignedContent']['Content'],true);
-                expectRelease($posted===1 && $method==='POST' && $request['IsDraft']===true
+                expectRelease($posted>=1 && $method==='POST' && $request['IsDraft']===true
                     && $request['FromBoxId']===$sender && $request['ToBoxId']===$recipient
                     && count($request['DocumentAttachments'])===1 && $attachment['NeedRecipientSignature']===false
                     && str_starts_with($bytes,'%PDF-'),'Only one unsigned PDF of the posted invoice may enter the sender drafts.');
@@ -145,6 +179,12 @@ $diadoc=static function(Closure $work) use ($mode,$identity,$sender,$recipient,&
                 return [503,[]]; // Diadoc accepted the draft, but the ID was lost.
             case '/V6/GetMessage':
                 foreach ($drafts as $draft) if ($draft['MessageId']===$query['messageId']) return [200,$draft];
+                return [404,[]];
+            case '/RecycleDraft':
+                foreach ($drafts as $operation=>$draft) if ($draft['MessageId']===$query['draftId']) {
+                    unset($drafts[$operation]); ++$draftRemovals;
+                    return [200,[]];
+                }
                 return [404,[]];
             default:
                 throw new LogicException('Unexpected Diadoc method or endpoint.');
@@ -164,8 +204,8 @@ $release=new RentInvoiceRelease($db,[
     'issued'=>'2026-12-18',
     'settings'=>['bank_account'=>$bank,'contracts'=>[$id=>['sample'=>$sample,'item'=>$item,'contract'=>$contractRef]
         +($mode==='manual-company'?['manual_pdf'=>true]:[])]],
-    'onec'=>static fn(int $id,string $key,int $actor): RentInvoiceOnec=>new RentInvoiceOnec(new YakovlevSandbox(
-        [],$item,$actor,exchange:$exchange,closing:['invoice'=>$key,'rent_invoice'=>true])),
+    'onec'=>static fn(int $id,string $key,int $actor,bool $rollback=false): RentInvoiceOnec=>new RentInvoiceOnec(new YakovlevSandbox(
+        [],$item,$actor,exchange:$exchange,closing:['invoice'=>$key,'rent_invoice'=>true,'rent_invoice_rollback'=>$rollback])),
     'diadoc'=>$diadoc,
     'assert_available'=>static function(PDO $db,array $contract,array $months,string $own) use (&$checks,&$competingInvoice): void {
         FixedRentInvoiceHistory::assertCurrent($db,$contract,$months,$own);
@@ -228,11 +268,24 @@ if ($manual) {
     expectRelease(hash('sha256',$saved['bytes'])===basename($job['pdf']),'The manual download must be the same stored PDF.');
     $_GET=['period'=>$period,'issue'=>'1'];
     expectRelease(str_contains(InvoiceBatchCard::page(),'Скачать PDF'),'Manual PDF must be available from the release window.');
-    echo "Manual delivery ($mode): one 1C invoice, one posting, downloadable PDF, zero drafts.\n";
+    Service::command(RentInvoiceRelease::ROLLBACK,['period'=>$period,'confirmed'=>'1','contract_ids'=>[(string)$id],'command_key'=>Support::uuid()]);
+    $job=$release->run($id);
+    expectRelease($job['state']==='rolled_back' && $unposted===1 && $deleted===1 && $draftRemovals===0
+        && Service::get($db,'invoices',$job['invoice_id'])['status']==='revoked',
+        'Rolling back a manual invoice must delete the 1C invoice and retain a revoked ERP record. '.($job['question']??''));
+    echo "Manual delivery ($mode): one 1C invoice, one posting, PDF, confirmed rollback, zero drafts.\n";
     exit;
 }
 expectRelease($job['state']==='drafting' && isset($job['invoice_id']) && $posted===1 && count($drafts)===1,
     'A lost draft response must retain the operation and PDF after the posted invoice was read back. '.($job['question'] ?? ''));
+if ($mode==='rollback-unknown') {
+    Service::command(RentInvoiceRelease::ROLLBACK,['period'=>$period,'confirmed'=>'1','contract_ids'=>[(string)$id],'command_key'=>Support::uuid()]);
+    $job=$release->run($id);
+    expectRelease($job['state']==='drafting' && !empty($job['rollback']) && $unposted===0 && $deleted===0 && $draftRemovals===0
+        && count($drafts)===1 && str_contains($job['question'],'не подтверждён'),'Unknown draft outcome must stop rollback.');
+    echo "Unknown draft outcome: rollback held, 1C invoice and draft retained.\n";
+    exit;
+}
 $job=$release->run($id);
 expectRelease($job['state']==='draft' && $draftPosts===2 && count($drafts)===1
     && array_key_first($drafts)===$job['key'] && $checks===2,'A retry needs the same Diadoc operation ID and never creates another draft.');
@@ -257,8 +310,56 @@ $db->prepare("INSERT INTO external_documents
         hash('sha256',$raw),Config::store()->put('invoice-fixture',$raw),Support::uuid()]);
 $archived=InvoiceBatch::archivedInvoices($db,[$lease],$period);
 expectRelease(($archived[$id][$createdKey]['id'] ?? null)===$job['invoice_id']
-    && substr_count(InvoiceBatchCard::page(),'Выставлен счёт АЯИП-009142')===1,
+    && !InvoiceBatch::externalInvoice($archived[$id][$createdKey])
+    && str_contains(InvoiceBatchCard::page(),'registry-ui-status registry-ui-success">Выставлен счёт АЯИП-009142'),
     'The archive refresh must attach the original to the same ERP invoice.');
+if ($mode==='rollback-sent') {
+    $drafts[$job['key']]['DraftIsTransformedToMessageIdList']=[Support::uuid()];
+    Service::command(RentInvoiceRelease::ROLLBACK,['period'=>$period,'confirmed'=>'1','contract_ids'=>[(string)$id],'command_key'=>Support::uuid()]);
+    $job=$release->run($id);
+    expectRelease($job['state']==='draft' && !empty($job['rollback']) && $unposted===0 && $deleted===0 && $draftRemovals===0
+        && str_contains($job['question'],'уже отправлен'),'A transformed draft must stop rollback before the invoice changes.');
+    echo "Sent draft: rollback held, 1C invoice retained.\n";
+    exit;
+}
+if ($mode==='rollback') {
+    $initialKey=$job['key'];
+    $invoiceId=(int)$job['invoice_id'];
+    $_GET=['period'=>$period,'rollback_review'=>'1'];
+    expectRelease(str_contains(InvoiceBatchCard::page(),'Откатить выбранные счета'),'The standard rollback dialog must expose the owned invoice.');
+    $db->prepare('UPDATE invoices SET paid=1 WHERE id=?')->execute([$invoiceId]);
+    try {
+        Service::command(RentInvoiceRelease::ROLLBACK,['period'=>$period,'confirmed'=>'1','contract_ids'=>[(string)$id],'command_key'=>Support::uuid()]);
+        throw new LogicException('Expected paid invoice rollback to be rejected.');
+    } catch (RuntimeException $error) {
+        expectRelease($error->getCode()===409 && $unposted===0 && $draftRemovals===0,'A paid invoice must not be changed.');
+    }
+    $db->prepare('UPDATE invoices SET paid=0 WHERE id=?')->execute([$invoiceId]);
+    $undo=['period'=>$period,'confirmed'=>'1','contract_ids'=>[(string)$id],'command_key'=>Support::uuid()];
+    Service::command(RentInvoiceRelease::ROLLBACK,$undo);
+    $job=$release->run($id);
+    expectRelease($job['state']==='rolled_back' && $unposted===1 && $deleted===1 && $draftRemovals===1
+        && !$drafts && !isset($rows[$initialKey]) && Service::get($db,'invoices',$invoiceId)['status']==='revoked',
+        'Rollback must confirm absence in 1C and Diadoc while retaining revoked ERP history. '.($job['question']??''));
+    $release->run($id);
+    expectRelease($unposted===1 && $deleted===1 && $draftRemovals===1,'Repeating a complete rollback must not write again.');
+    $refreshed=InvoiceBatch::archiveHistory($db,[$lease])[$id];
+    expectRelease(!isset($refreshed[$initialKey]),'A verified rolled-back original must not block a new invoice while the archive is stale.');
+    $plan=InvoiceBatch::row($db,$lease,$period,[],$refreshed,$release->issued());
+    expectRelease(isset($plan['token']) && $release->question($plan)===null,'The rolled back contract must be available again.');
+    $result=DB::transaction(static fn(PDO $db): array=>InvoiceBatch::save($db,$actor,[
+        'period'=>$period,'confirmed'=>'1','choices'=>[$id=>$plan['token']],'command_key'=>Support::uuid(),
+    ],$release));
+    $current=$release->job($id);
+    $release->run($id,'stale-command-key',$initialKey);
+    expectRelease($release->job($id)['key']===$current['key'] && $created===1,'An old worker cannot start a replacement invoice.');
+    for ($step=0;$step<4;$step++) $job=$release->run($id);
+    expectRelease($job['state']==='draft' && $job['key']!==$initialKey && (int)$job['invoice_id']!==$invoiceId
+        && $created===2 && $posted===2 && count($drafts)===1
+        && (int)$db->query("SELECT COUNT(*) FROM invoices WHERE contract_id=901042 AND period='2027-01' AND status='active'")->fetchColumn()===1,
+        'Reissue after rollback must have a new operation and one active invoice. '.($job['question']??''));
+    echo "January rollback: new GUID, one active invoice, one draft, original history retained.\n";
+}
 $manager=(int)$db->query("SELECT id FROM users WHERE username='rent-batch-manager'")->fetchColumn();
 $_SESSION=['user_id'=>$manager,'auth_version'=>(int)Auth::activeUser($manager)['auth_version']];
 try {

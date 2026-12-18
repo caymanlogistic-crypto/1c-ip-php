@@ -2,15 +2,19 @@
 declare(strict_types=1);
 namespace Modules\Rental;
 
-use App\{Auth,DB,SafeErrors};
-use Modules\Integrations\{Config,OnecMapping,Support,YakovlevDiadocApi,YakovlevSandbox};
+use App\{Auth,DB};
+use Modules\Integrations\{Config,OnecMapping,Support,YakovlevDiadocApi,YakovlevSandbox,YakovlevTestProgress};
 use PDO;
 use RuntimeException;
 
 final class RentInvoiceRelease
 {
     public const RESUME = 'invoice.resume-january-release';
+    public const ROLLBACK = 'invoice.rollback-january-release';
     private const NS = 'rental_january_invoice_release';
+    private const HISTORY = 'rental_january_invoice_release_history';
+    private const LOCK = 'january-rent-release';
+    private const BATCH = 'rental_january_invoice_release_batch';
 
     public function __construct(private readonly PDO $db,private readonly ?array $local=null)
     {
@@ -21,7 +25,8 @@ final class RentInvoiceRelease
 
     private function settings(): array
     {
-        return $this->local['settings'] ?? YakovlevSandbox::rentInvoiceSettings(JanuaryRentBilling::PERIOD);
+        return $this->local['settings'] ?? (YakovlevSandbox::rentInvoiceSettings(JanuaryRentBilling::PERIOD)
+            ?:YakovlevSandbox::localRentInvoicePreview(JanuaryRentBilling::PERIOD));
     }
 
     public function issued(): string
@@ -43,7 +48,8 @@ final class RentInvoiceRelease
         }
         $bindings=InvoiceContractAssignment::contractBindings($this->db);
         if (array_map('intval',$bindings[$rule['contract']] ?? [])!==[(int)$contract['id']]
-            || (isset($quote['source']['reference']) && $quote['source']['reference']!==$rule['sample'])) {
+            || (isset($quote['source']['reference']) && $quote['source']['reference']!==$rule['sample'])
+            || ($quote['source']['sample_contract']??null)!==($rule['sample_contract']??null)) {
             throw new RuntimeException('Договор или образец счёта 1С отличается от основания январского расчёта.',409);
         }
         $query=$this->db->prepare('SELECT * FROM parties WHERE id=?');
@@ -111,6 +117,9 @@ final class RentInvoiceRelease
     public function reserve(array $row): int
     {
         self::requireOperator();
+        if ($this->local===null && getenv('APP_JANUARY_LOCAL_PREVIEW')==='1' && !getenv('APP_STAND')) {
+            throw new RuntimeException('Локальная копия доступна для просмотра расчёта.',409);
+        }
         if (!$this->db->inTransaction()) throw new RuntimeException('Резервирование счёта требует транзакции.',409);
         $contract=$row['contract'];
         $id=(int)$contract['id'];
@@ -118,6 +127,14 @@ final class RentInvoiceRelease
         $details=$this->details($contract,$quote);
         $job=['key'=>Support::uuid(),'state'=>'queued','quote'=>$quote,'version'=>(int)$contract['version'],
             'epoch'=>$this->epoch(),'basis'=>self::fingerprint($details)];
+        $previous=$this->job($id,true);
+        if ($previous) {
+            if ($previous['state']!=='rolled_back') throw new RuntimeException('По договору уже есть операция выпуска.',409);
+            $this->db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)')
+                ->execute([self::HISTORY,$previous['key'],Importer::json($previous)]);
+            $this->store($id,$job);
+            return $id;
+        }
         $this->db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)')
             ->execute([self::NS,(string)$id,Importer::json($job)]);
         return $id;
@@ -130,17 +147,207 @@ final class RentInvoiceRelease
         return array_map(Importer::decodeExact(...),$q->fetchAll(PDO::FETCH_KEY_PAIR));
     }
 
-    public function job(int $id): ?array
+    public function job(int $id,bool $lock=false): ?array
     {
-        $q=$this->db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND source_key=? AND operative=1');
+        $q=$this->db->prepare('SELECT fact_json FROM rental_facts WHERE namespace=? AND source_key=? AND operative=1'
+            .($lock?' FOR UPDATE':''));
         $q->execute([self::NS,(string)$id]);
         $data=$q->fetchColumn();
         return $data===false ? null : Importer::decodeExact($data);
     }
 
+    public static function selection(array $contracts,string $mode,int $party=0): array
+    {
+        if ($mode==='mass') return $contracts;
+        if (!in_array($mode,['one','five'],true)) throw new RuntimeException('Выберите способ выпуска счетов.',422);
+        $parties=$mode==='one' ? [$party] : array_slice(array_unique(array_map(
+            static fn(array $contract): int=>(int)$contract['party_id'],$contracts)),0,5);
+        if ($mode==='five' && count($parties)!==5) return [];
+        return array_filter($contracts,static fn(array $contract): bool=>in_array((int)$contract['party_id'],$parties,true));
+    }
+
+    public static function busy(PDO $db): bool
+    {
+        $q=$db->prepare('SELECT IS_USED_LOCK(?)');
+        $q->execute([self::LOCK]);
+        if ($q->fetchColumn()!==null) return true;
+        $batch=self::batch($db);
+        return getenv('APP_STAND')==='ui' && ($batch['state'] ?? '')==='starting'
+            && (int)(microtime(true)*1000)-$batch['requested_ms']<20000;
+    }
+
+    public static function batch(PDO $db): array
+    {
+        return UpdEvidence::fact($db,self::BATCH,JanuaryRentBilling::PERIOD);
+    }
+
+    public static function progress(PDO $db,array $batch,array $jobs,bool $busy): ?array
+    {
+        if (empty($batch['targets'])) return null;
+        $events=[]; $done=0; $failed=0; $running=0; $last=0; $current=null;
+        $numbers=$db->query('SELECT id,number FROM contracts')->fetchAll(PDO::FETCH_KEY_PAIR);
+        foreach ($batch['targets'] as $id=>$key) {
+            $job=$jobs[$id] ?? [];
+            $progress=$job['progress'] ?? [];
+            if (($job['key'] ?? '')!==$key || ($progress['batch'] ?? '')!==$batch['key']) continue;
+            $offset=max(0,$progress['started_at']-$batch['requested_ms']);
+            foreach ($progress['events'] ?? [] as $event) {
+                $event['elapsedMs']=$offset+($event['elapsedMs'] ?? 0);
+                $last=max($last,$event['elapsedMs']);
+                if (isset($event['label'])) $event['label']='Договор № '.($numbers[$id]??$id).' · '.$event['label'];
+                $events[]=$event;
+                if ($event['type']==='step') $current=$event['label'];
+            }
+            if (isset($progress['finished_at'])) {
+                $done++;
+                if (!self::complete($job)) $failed++;
+                $events[]=['type'=>'note','label'=>'Договор № '.($numbers[$id]??$id),
+                    'result'=>self::status($job).' '.($job['question']??''),'failed'=>!self::complete($job)];
+            } else $running++;
+        }
+        $total=count($batch['targets']);
+        $failure=(!$busy && $done!==$total) || $failed>0;
+        $message=$busy ? ($current ? 'Текущий шаг — '.$current : 'Ожидаем начала обработки…')
+            : ($failure?'Есть незавершённые договоры. Смотрите состояние в списке.':(!empty($batch['rollback'])?'Откат завершён.':'Выпуск завершён.'));
+        return ['batch'=>$batch['key'],'title'=>!empty($batch['rollback'])?'Откат счетов за январь':'Выпуск счетов за январь',
+            'events'=>$events,'summary'=>'Обработано '.$done.' из '.$total.' · в работе '.$running.' · в очереди '.max(0,$total-$done-$running),
+            'elapsedMs'=>max($last,($busy?(int)(microtime(true)*1000):($batch['finished_ms']??$batch['requested_ms']))-$batch['requested_ms']),
+            'running'=>$busy,'failed'=>$failure,'attention'=>false,'message'=>$message];
+    }
+
+    private static function writeBatch(PDO $db,array $batch): void
+    {
+        $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+            ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1')
+            ->execute([self::BATCH,JanuaryRentBilling::PERIOD,Importer::json($batch)]);
+    }
+
+    public static function rolledBackReferences(PDO $db): array
+    {
+        $q=$db->prepare('SELECT fact_json FROM rental_facts WHERE namespace IN (?,?) AND operative=1');
+        $q->execute([self::NS,self::HISTORY]);
+        $refs=[];
+        foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $raw) {
+            $job=Importer::decodeExact($raw);
+            if ($job['state']==='rolled_back' && !empty($job['rollback_verified'])) $refs[$job['key']]=true;
+        }
+        return $refs;
+    }
+
+    public static function rollbackOptions(array $jobs): array
+    {
+        return array_filter($jobs,static fn(array $job): bool=>!in_array($job['state'],['sent','rolled_back'],true)
+            && empty($job['rollback']));
+    }
+
+    public static function reserveRollback(PDO $db,array $actor,array $input): array
+    {
+        self::requireOperator();
+        if (self::busy($db)) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
+        $ids=$input['contract_ids'] ?? [];
+        if (!is_array($ids) || !$ids || count($ids)>250 || ($input['confirmed'] ?? '')!=='1') {
+            throw new RuntimeException('Выберите счета для отката.',422);
+        }
+        $release=new self($db);
+        $targets=[];
+        foreach ($ids as $value) {
+            if (!is_scalar($value) || !ctype_digit((string)$value) || (int)$value<1) throw new RuntimeException('Неверный договор.',422);
+            $id=(int)$value;
+            if (isset($targets[$id])) continue;
+            RegularInvoice::contract($id);
+            $job=$release->job($id,true);
+            if (!$job || !self::rollbackOptions([$job]) || $job['epoch']!==$release->epoch()) {
+                throw new RuntimeException('Откат этой операции недоступен.',409);
+            }
+            $release->assertRollbackInvoice($id,$job);
+            $job['rollback']=['requested_at'=>date(DATE_ATOM),'actor'=>(int)$actor['id']];
+            unset($job['question']);
+            $release->store($id,$job);
+            $targets[$id]=$id;
+        }
+        return self::commandResult(array_values($targets),$actor,$input['command_key'] ?? '',true);
+    }
+
+    public static function assertNotRollingBack(PDO $db,array $invoice): void
+    {
+        if (($invoice['period'] ?? '')!==JanuaryRentBilling::PERIOD) return;
+        $job=(new self($db))->job((int)$invoice['contract_id']);
+        if (!empty($job['rollback']) && (int)($job['invoice_id'] ?? 0)===(int)$invoice['id']) {
+            throw new RuntimeException('По счёту выполняется откат.',409);
+        }
+    }
+
+    private function assertRollbackInvoice(int $id,array $job): ?array
+    {
+        if (!isset($job['invoice_id'])) return null;
+        $invoice=Service::get($this->db,'invoices',(int)$job['invoice_id']);
+        $source=Importer::decodeExact($invoice['source_json']);
+        $paid=$this->db->prepare('SELECT COUNT(*) FROM payment_allocations WHERE invoice_id=?');
+        $paid->execute([$invoice['id']]);
+        $delivery=$this->db->prepare("SELECT COUNT(*) FROM rental_delivery_intents WHERE entity_type='invoice' AND entity_id=?
+            AND status IN ('prepared','claimed','unknown','accepted','manual')");
+        $delivery->execute([$invoice['id']]);
+        if ((int)$invoice['contract_id']!==$id || $invoice['status']!=='active' || $invoice['sent']
+            || bccomp((string)$invoice['paid'],'0',2)!==0 || (int)$paid->fetchColumn()!==0
+            || (int)$delivery->fetchColumn()!==0 || !empty(InvoiceDelivery::presentation($this->db,(int)$invoice['id'])['handed'])
+            || UpdClosing::hasReservedInvoice($this->db,JanuaryRentBilling::PERIOD,(int)$invoice['id'])
+            || ($source['Ref_Key'] ?? null)!==$job['key'] || $invoice['number']!==$job['onec']['number']
+            || $invoice['issued']!==$job['quote']['issued'] || $invoice['due']!==$job['quote']['due']
+            || bccomp($invoice['amount'],$job['quote']['amount'],2)!==0) {
+            throw new RuntimeException('Счёт изменён, оплачен, отправлен или по нему начато оформление УПД. Откат недоступен.',409);
+        }
+        return $invoice;
+    }
+
+    private function rollback(int $id,array &$job,array $actor,YakovlevTestProgress $progress): void
+    {
+        $this->assertRollbackInvoice($id,$job);
+        if ($job['state']!=='queued') {
+            if ($job['state']==='drafting' && empty($job['draft'])) {
+                throw new RuntimeException('Исход сохранения черновика в Диадоке не подтверждён. Требуется сверка.',409);
+            }
+            [, $details]=$this->current($id,$job);
+            $onec=$this->local['onec'] ?? static fn(int $id,string $key,int $actor,bool $rollback): RentInvoiceOnec=>
+                new RentInvoiceOnec(YakovlevSandbox::configuredRentInvoice(JanuaryRentBilling::PERIOD,$id,$key,$actor,$rollback));
+            $transport=$onec($id,$job['key'],(int)$actor['id'],true);
+            $transport->reportProgress($progress);
+            $body=$transport->body(['key'=>$job['key'],'party_ref'=>$details['partyRef']]+$details,
+                $details['invoice'],$details['print'],$details['rule']);
+            $transport->rollbackSource($body,$job['onec'] ?? null);
+            if (!empty($job['draft'])) {
+                $diadoc=$this->local['diadoc'] ?? YakovlevDiadocApi::januaryRentDrafts(...);
+                $files=[['path'=>Config::store()->verifiedPath($job['pdf']),'sha256'=>basename($job['pdf']),
+                    'filename'=>$job['filename'],'need_recipient_signature'=>false]];
+                $diadoc(static fn(YakovlevDiadocApi $api)=>$api->rollbackRentalDraft($job['draft'],$files),$progress);
+                $progress->note('Черновик Диадока','Черновик удалён.');
+            }
+            $transport->rollback($body,$job['onec'] ?? null);
+            $progress->note('Счёт в 1С','Счёт отсутствует.');
+        }
+        $job=DB::transaction(function(PDO $db) use ($id,$job,$actor): array {
+            $db->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
+            $invoice=$this->assertRollbackInvoice($id,$job);
+            if ($invoice) {
+                FinanceService::remember($db,$invoice,(int)$actor['id']);
+                RegularInvoice::retireJanuaryResult($db,$id,(int)$invoice['id'],$job['key']);
+                $db->prepare("UPDATE invoices SET status='revoked',coverage_key=?,version=version+1 WHERE id=?")
+                    ->execute(['rolled-back:'.$job['key'],$invoice['id']]);
+                Service::event($db,$actor,self::ROLLBACK,'Откат счёта '.$invoice['number'].' подтверждён в 1С и Диадоке.',$id,
+                    ['invoice_id'=>(int)$invoice['id']]);
+            }
+            $job['rollback_verified']=date(DATE_ATOM);
+            $job['state']='rolled_back';
+            unset($job['rollback'],$job['question']);
+            $this->store($id,$job);
+            return $job;
+        });
+        $progress->note('ERP','Откат завершён.');
+    }
+
     public static function resume(PDO $db,array $actor,array $input): array
     {
         self::requireOperator();
+        if (self::busy($db)) throw new RuntimeException('Выпуск или откат уже выполняется.',409);
         $requested=$input['contract_ids'] ?? [$input['contract_id'] ?? 0];
         if (!is_array($requested) || !$requested) throw new RuntimeException('Выберите операции выпуска.',422);
         $release=new self($db);
@@ -155,13 +362,22 @@ final class RentInvoiceRelease
             if (!$job || $job['epoch']!==$release->epoch()) throw new RuntimeException('Операция по договору недоступна.',409);
             if (!self::complete($job)) $ids[$id]=$id;
         }
-        return self::commandResult(array_values($ids),$actor);
+        $rollback=$ids && !array_filter($ids,static fn(int $id): bool=>empty($release->job($id)['rollback']));
+        return self::commandResult(array_values($ids),$actor,$input['command_key'] ?? '',(bool)$rollback);
     }
 
-    public static function commandResult(array $ids,array $actor): array
+    public static function commandResult(array $ids,array $actor,string $command='',bool $rollback=false): array
     {
+        $db=DB::pdo();
+        $release=new self($db);
+        $keys=[];
+        foreach ($ids as $id) $keys[$id]=$release->job($id)['key'];
+        if ($ids && preg_match('/\A[a-zA-Z0-9-]{16,100}\z/D',$command)) {
+            self::writeBatch($db,['key'=>$command,'targets'=>$keys,'state'=>'starting','rollback'=>$rollback,
+                'requested_ms'=>(int)(microtime(true)*1000)]);
+        }
         return ['release_contracts'=>$ids,'release_actor'=>(int)$actor['id'],'auth_version'=>(int)$actor['auth_version'],
-            'message'=>'','invoice_ids'=>[]];
+            'release_keys'=>$keys,'message'=>'','invoice_ids'=>[]];
     }
 
     public static function launch(string $command): void
@@ -170,31 +386,43 @@ final class RentInvoiceRelease
         $php=PHP_BINDIR.'/php';
         $script=APP_ROOT.'/bin/january-rent-release.php';
         if (!is_executable($php) || !is_readable($script) || !function_exists('proc_open')) {
-            throw new RuntimeException('Выпуск сохранён в очереди. Повторите запуск из строки договора.',409);
+            throw new RuntimeException('Операция сохранена в очереди. Нажмите «Продолжить выпуск».',409);
         }
         $process=proc_open(['/bin/sh','-c','"$@" </dev/null >/dev/null 2>&1 &','january-rent',$php,$script,$command],[],$pipes,APP_ROOT);
         if (!is_resource($process) || proc_close($process)!==0) {
-            throw new RuntimeException('Выпуск сохранён в очереди. Повторите запуск из строки договора.',409);
+            throw new RuntimeException('Операция сохранена в очереди. Нажмите «Продолжить выпуск».',409);
         }
     }
 
-    public static function work(string $command): void
+    public static function work(string $command,?self $training=null): void
     {
+        if ($training!==null && (getenv('APP_STAND') || $training->local===null)) throw new RuntimeException('Учебный транспорт недоступен.',403);
         $db=DB::pdo();
-        $q=$db->prepare('SELECT result_json FROM rental_commands WHERE command_key=? AND action IN (?,?)');
-        $q->execute([$command,InvoiceBatch::SAVE,self::RESUME]);
+        $q=$db->prepare('SELECT result_json FROM rental_commands WHERE command_key=? AND action IN (?,?,?)');
+        $q->execute([$command,InvoiceBatch::SAVE,self::RESUME,self::ROLLBACK]);
         $result=Importer::decodeExact($q->fetchColumn() ?: '{}');
-        if (empty($result['release_contracts'])) return;
+        if (empty($result['release_keys'])) return;
+        $lock=$db->prepare('SELECT GET_LOCK(?,0)');
+        $lock->execute([self::LOCK]);
+        if (!(int)$lock->fetchColumn()) return;
         $_SESSION=['user_id'=>$result['release_actor'],'auth_version'=>$result['auth_version']];
         try {
-            $release=new self($db);
-            foreach ($result['release_contracts'] as $id) $release->run((int)$id);
+            $batch=self::batch($db);
+            if (($batch['key'] ?? '')!==$command || ($batch['state'] ?? '')!=='starting') return;
+            $batch['state']='running';
+            self::writeBatch($db,$batch);
+            $release=$training ?? new self($db);
+            foreach ($result['release_keys'] as $id=>$key) $release->run((int)$id,$command,$key);
+            $batch['state']='finished';
+            $batch['finished_ms']=(int)(microtime(true)*1000);
+            self::writeBatch($db,$batch);
         } finally {
             unset($_SESSION);
+            $db->prepare('SELECT RELEASE_LOCK(?)')->execute([self::LOCK]);
         }
     }
 
-    public function run(int $id): ?array
+    public function run(int $id,?string $batch=null,?string $expectedKey=null): ?array
     {
         $actor=self::requireOperator();
         if ($this->db->inTransaction()) throw new RuntimeException('Внешний выпуск требует зафиксированной очереди.',409);
@@ -203,19 +431,29 @@ final class RentInvoiceRelease
         $lock->execute([$key]);
         if (!(int)$lock->fetchColumn()) return $this->job($id);
         try {
-            $job=$this->job($id);
-            if (!$job || self::complete($job)) return $job;
+            $job=DB::transaction(fn()=> $this->job($id,true));
+            if (!$job || ($expectedKey!==null && $job['key']!==$expectedKey) || self::complete($job)) return $job;
+            $job['progress']=['batch'=>$batch ?? $job['key'],'started_at'=>(int)(microtime(true)*1000),'events'=>[]];
+            $this->store($id,$job);
+            $progress=YakovlevTestProgress::recording(function(array $event) use ($id,&$job): void {
+                if ($event['type']==='heartbeat') return;
+                $job['progress']['events'][]=$event;
+                $this->store($id,$job);
+            });
             try {
-                $this->process($id,$job,$actor);
+                if (!empty($job['rollback'])) $this->rollback($id,$job,$actor,$progress);
+                else $this->process($id,$job,$actor,$progress);
                 unset($job['question']);
             } catch (\Throwable $error) {
-                if ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) {
-                    if ($this->local===null) SafeErrors::record($error);
+                if ($this->local===null) {
+                    $job['question']=VariableExpenseIssue::error($error);
+                } elseif ($error instanceof \PDOException || !in_array($error->getCode(),[409,422],true)) {
                     $job['question']='Проверьте результат последнего шага через «Продолжить выпуск».';
                 } else {
                     $job['question']=$error->getMessage();
                 }
             }
+            $job['progress']['finished_at']=(int)(microtime(true)*1000);
             $this->store($id,$job);
             return $job;
         } finally {
@@ -234,13 +472,14 @@ final class RentInvoiceRelease
         return [$contract,$details];
     }
 
-    private function process(int $id,array &$job,array $actor): void
+    private function process(int $id,array &$job,array $actor,YakovlevTestProgress $progress): void
     {
         [$contract,$details]=$this->current($id,$job);
         $onec=$this->local['onec'] ?? static fn(int $id,string $key,int $actor): RentInvoiceOnec=>
             new RentInvoiceOnec(YakovlevSandbox::configuredRentInvoice(JanuaryRentBilling::PERIOD,$id,$key,$actor));
         $diadoc=$this->local['diadoc'] ?? YakovlevDiadocApi::januaryRentDrafts(...);
         $transport=$onec($id,$job['key'],(int)$actor['id']);
+        $transport->reportProgress($progress);
         $body=$transport->body(['key'=>$job['key'],'party_ref'=>$details['partyRef']]+$details,
             $details['invoice'],$details['print'],$details['rule']);
         $saveState=function(string $state) use ($id,&$job): void {
@@ -259,7 +498,7 @@ final class RentInvoiceRelease
                 $job['manual_pdf']=true;
             } else {
                 $exchange=$diadoc(static fn(YakovlevDiadocApi $api): array=>
-                    $api->rentalInvoiceExchange($details['identity']));
+                    $api->rentalInvoiceExchange($details['identity']),$progress);
                 $job['manual_pdf']=$exchange['recipient']===null;
                 $job['recipient']=$exchange['recipient'];
                 $job['edo_identity']=$exchange['identity'];
@@ -286,7 +525,10 @@ final class RentInvoiceRelease
         }
         if (!isset($job['invoice_id'])) {
             $job['onec']=$verified;
-            $this->recordInvoice($id,$job,$actor);
+            $progress->measure('Сохранение проведённого счёта в ERP',function() use ($id,&$job,$actor): void {
+                $this->recordInvoice($id,$job,$actor);
+            });
+            $progress->note('Счёт в ERP','Сохранён номер '.$verified['number']);
         }
         $invoice=Service::get($this->db,'invoices',$job['invoice_id']);
         $source=Importer::decodeExact($invoice['source_json']);
@@ -297,9 +539,10 @@ final class RentInvoiceRelease
         }
         if (!isset($job['pdf'])) {
             $html=InvoiceDocument::html($this->db,$invoice,$body['Товары'][0]['Содержание']);
-            $job['pdf']=Config::store()->put('rent-invoice-pdf',Documents::renderPdf($html));
+            $job['pdf']=$progress->measure('Формирование PDF счёта',fn()=>Config::store()->put('rent-invoice-pdf',Documents::renderPdf($html)));
             $job['filename']=InvoiceDocument::filename($invoice);
             $this->store($id,$job);
+            $progress->note('PDF счёта','Сформирован и сохранён.');
         }
         if (!empty($job['manual_pdf'])) {
             $saveState('manual_pdf');
@@ -320,7 +563,7 @@ final class RentInvoiceRelease
                     $this->store($id,$job);
                 },$job['recipient']);
             $saveState('draft');
-        });
+        },$progress);
     }
 
     private function recordInvoice(int $id,array &$job,array $actor): void
@@ -358,6 +601,7 @@ final class RentInvoiceRelease
 
     public static function status(array $job): string
     {
+        if (!empty($job['rollback'])) return 'Откат счёта.';
         return match($job['state']) {
             'queued'=>'Ожидает выпуска в 1С.',
             'creating'=>'Создание или сверка счёта в 1С.',
@@ -367,12 +611,13 @@ final class RentInvoiceRelease
             'draft'=>'PDF сохранён в черновиках Диадока.',
             'manual_pdf'=>'Счёт проведён в 1С. PDF для ручной передачи.',
             'sent'=>'Диадок подтвердил исходящий документ.',
+            'rolled_back'=>'Откат завершён.',
         };
     }
 
     public static function complete(array $job): bool
     {
-        return in_array($job['state'],['draft','sent','manual_pdf'],true);
+        return empty($job['rollback']) && in_array($job['state'],['draft','sent','manual_pdf','rolled_back'],true);
     }
 
     public static function manualInvoicePdf(PDO $db,array $invoice): ?array

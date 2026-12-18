@@ -32,12 +32,14 @@ final class FinanceService {
         if ($action === InvoiceCycle::SAVE) return InvoiceCycle::save($p,$u,$in);
         if ($action === InvoiceBatch::SAVE) return InvoiceBatch::save($p,$u,$in);
         if ($action === RentInvoiceRelease::RESUME) return RentInvoiceRelease::resume($p,$u,$in);
+        if ($action === RentInvoiceRelease::ROLLBACK) return RentInvoiceRelease::reserveRollback($p,$u,$in);
         if ($action === 'invoice.issue') {
             RegularInvoice::requireAccess(2);
             RegularInvoice::contract((int)($in['contract_id'] ?? 0));
         }
         $id = (int)($in['id'] ?? 0);
         $i = $action === 'invoice.issue'?null:Service::get($p, 'invoices', $id);
+        if ($i) RentInvoiceRelease::assertNotRollingBack($p,$i);
         if ($i)Service::version($i, $in);
         $c = Service::get($p, 'contracts', (int)($i['contract_id'] ?? $in['contract_id'] ?? 0));
         $raw = json_decode($c['source_json'], true);

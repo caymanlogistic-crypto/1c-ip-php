@@ -72,13 +72,13 @@ final class YakovlevDiadocApi
         return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,null);
     }
 
-    public static function januaryRentDrafts(Closure $work): mixed
+    public static function januaryRentDrafts(Closure $work,?YakovlevTestProgress $progress=null): mixed
     {
         \Modules\Rental\RegularInvoice::requireAccess(2);
         if (!YakovlevSandbox::rentInvoiceSettings(\Modules\Rental\JanuaryRentBilling::PERIOD)) {
             throw new RuntimeException('Выпуск счетов за январь не настроен.',409);
         }
-        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,null);
+        return self::draftSession(self::RENTAL_DRAFT_JOURNAL,$work,$progress);
     }
 
     /** The scheduled reader exposes only the status query, never transport writes. */
@@ -100,10 +100,10 @@ final class YakovlevDiadocApi
         }
         $attachments=YakovlevRentalDraft::attachments($files);
         $beforePost();
-        $result=$this->request('POST','/V3/PostMessage',['operationId'=>$key],[
+        $result=$this->measure('Создание черновика в Диадоке',fn()=>$this->request('POST','/V3/PostMessage',['operationId'=>$key],[
             'FromBoxId'=>$sender,'ToBoxId'=>$recipient,'IsDraft'=>true,
             'StrictDraftValidation'=>true,'DocumentAttachments'=>$attachments,
-        ]);
+        ]));
         if (($result['IsDraft'] ?? null)!==true || !($id=self::boxId($result['MessageId'] ?? null))) {
             throw new RuntimeException('Диадок не подтвердил создание черновика.',409);
         }
@@ -186,10 +186,32 @@ final class YakovlevDiadocApi
         return $this->closingSellerBox()['box'];
     }
 
+    public function rollbackRentalDraft(array $receipt,array $files): void
+    {
+        $sender=$this->rentalDraftSender();
+        $id=self::boxId($receipt['draft_id'] ?? null);
+        $recipient=self::boxId($receipt['recipient'] ?? null);
+        if ($receipt['sender']!==$sender || !$id || !$recipient) throw new RuntimeException('Не подтверждён исходный черновик счёта.',409);
+        $draft=$this->readRentalDraft($sender,$id);
+        if (!$this->absentDraft($draft)) {
+            if (!empty($draft['DraftIsTransformedToMessageIdList']) || ($draft['IsDraft'] ?? null)!==true) {
+                throw new RuntimeException('Счёт уже отправлен из Диадока. Откат недоступен.',409);
+            }
+            if (YakovlevRentalDraft::message($draft,$sender,$recipient,$files,true)!==$id) throw new RuntimeException('Черновик изменился.',409);
+            $this->measure('Удаление черновика в Диадоке',fn()=>
+                $this->request('POST','/RecycleDraft',['boxId'=>$sender,'draftId'=>$id],allowed:[200,404,409],emptySuccess:true));
+            $draft=$this->readRentalDraft($sender,$id);
+        }
+        if (!empty($draft['DraftIsTransformedToMessageIdList']) || !$this->absentDraft($draft)) {
+            throw new RuntimeException('Диадок не подтвердил удаление исходного черновика.',409);
+        }
+    }
+
     private function readRentalDraft(string $sender,string $id): array
     {
-        return $this->request('GET','/V6/GetMessage',['boxId'=>$sender,'messageId'=>$id,'injectEntityContent'=>'true'],
-            allowed:[200,404],responseLimit:16*1024*1024);
+        return $this->measure('Контрольное чтение черновика Диадока',fn()=>
+            $this->request('GET','/V6/GetMessage',['boxId'=>$sender,'messageId'=>$id,'injectEntityContent'=>'true'],
+                allowed:[200,404],responseLimit:16*1024*1024));
     }
 
     public static function expenseUpd(int $contract,string $month,Closure $work,?YakovlevTestProgress $progress=null,

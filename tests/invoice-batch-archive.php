@@ -5,7 +5,7 @@ require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
 use Modules\Integrations\{Config,Support,YakovlevImport};
-use Modules\Rental\{DocumentSchedulePage,FixedRentInvoiceHistory,InvoiceBatch,InvoiceBatchCard,JanuaryRentBilling,
+use Modules\Rental\{DocumentSchedulePage,FixedRentInvoiceHistory,InitialInvoice,InvoiceBatch,InvoiceBatchCard,JanuaryRentBilling,
     LeasePaymentTerms,MonthlyBilling,PaymentDayCalendar,YakovlevInvoiceCoverage};
 
 function expectBatch(bool $condition, string $message): void
@@ -111,11 +111,14 @@ try {
     $html = InvoiceBatchCard::page();
     expectBatch(str_contains($html,'УЧ-СЧ-52') && !str_contains($html,'УЧ-ОТМЕНЁН')
         && !str_contains($html,'УЧ-ЧУЖОЙ') && !str_contains($html,'УЧ-ФЕВРАЛЬ'),'Preview must show only the matching January bill.');
+    expectBatch(str_contains($html,'registry-ui-status registry-ui-system">Выставлен счёт УЧ-СЧ-52 от 04.12.2026 · напрямую в 1С'),
+        'An invoice issued outside ERP must use the system brown status.');
     expectBatch(str_contains($html,'За январь 2027') && str_contains($html,'registry-ui-card--full-width')
         && str_contains($html,'45 000,00 ₽') && str_contains($html,'Требуют сверки'),'January uses the standard full-page register with the contract calculation.');
     expectBatch(str_contains($html,'В архиве 1С счёт за январь не найден')
         && str_contains($html,'Создание счёта остановлено')
-        && str_contains($html,'ERP не подтвердила, за какие месяцы выставлены прежние счета.')
+        && (str_contains($html,'В архиве 1С не подтверждён период счёта')
+            || str_contains($html,'В архиве 1С отсутствуют оригиналы прежних счетов по договору.'))
         && !str_contains($html,'Нужны оригинал прежнего счёта'),
         'The register distinguishes the archive result from the ERP block without requiring duplicate evidence.');
     $original('УЧ-МЕСЯЦ-НЕИЗВЕСТЕН','Проведён',$partyRef,'расчётный период',$previousContractRef);
@@ -129,7 +132,7 @@ try {
         InvoiceBatch::save($db,Auth::user(),['period'=>'2027-01','confirmed'=>'1','choices'=>[901004=>str_repeat('a',64)]]);
         throw new LogicException('Expected historical coverage block.');
     } catch (RuntimeException $error) {
-        expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'покрытие не подтверждено'),
+        expectBatch($error->getCode()===409 && str_contains($error->getMessage(),'В архиве 1С'),
             'Archive evidence in the UI does not alter the payment authorization guard.');
     }
     $_GET=['period'=>'2027-01','schedule'=>'2026-11','tab'=>'issued'];
@@ -164,6 +167,8 @@ try {
     expectBatch(str_contains($html,'Выставлен счёт УЧ-СЧ-52 от 04.12.2026')
         && !str_contains($html,'/rental/invoice?id=901003'),
         'The issued invoice number and date remain plain text when it has an ERP card.');
+    expectBatch(str_contains($html,'registry-ui-status registry-ui-system">Выставлен счёт УЧ-СЧ-52'),
+        'An imported invoice remains brown even after its ERP card is linked.');
 
     $_SESSION=['user_id'=>$managerId,'auth_version'=>(int)Auth::activeUser($managerId)['auth_version']];
     try {
@@ -239,6 +244,42 @@ try {
         && $quote['billing']['coverage'][0]['start_date']==='2027-01-01'
         && $quote['billing']['coverage'][0]['end_date']==='2027-01-31',
         'The verified ERP and 1C sources allow one January bill with three following working days.');
+    $db->exec('SAVEPOINT missing_historical_coverage');
+    $db->exec('DELETE FROM invoice_coverage WHERE invoice_id=901043');
+    expectBatch(!FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history)
+        && FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$history,'2027-01'),
+        'An exact old original supplies the omitted historical period for January only.');
+    $oldPeriodPlan=InvoiceBatch::row($db,$lease,'2027-01',[],$history,'2026-12-18');
+    expectBatch(isset($oldPeriodPlan['token']) && $oldPeriodPlan['documents'][0]['quote']['amount']==='300000.00',
+        'Old missing ERP intervals cannot require a manual January confirmation when 1C proves the period.');
+    $historical=$db->query('SELECT * FROM invoices WHERE id=901043')->fetch();
+    $oldOriginal=FixedRentInvoiceHistory::storedOriginal($historical,$history);
+    $historicalProof=['sourceInvoiceRef'=>$oldOriginal['reference'],'verifiedSourceScope'=>[
+        'sourceInvoiceRef'=>$oldOriginal['reference'],'targetScopeMethod'=>'VERIFIED_V3_SOURCE109',
+        'authorInvoice'=>['id'=>901043,'contract'=>901042,'period'=>$historical['period'],'number'=>$historical['number'],
+            'issued'=>$historical['issued'],'amount'=>$historical['amount']],
+        'sourceLineFacts'=>[['description'=>'Аренда офиса за октябрь 2026 г.']]]];
+    $db->prepare('UPDATE invoices SET source_json=? WHERE id=901043')->execute([Support::json($historicalProof)]);
+    $recentHistory=array_filter($history,static fn(array $original): bool=>$original['reference']!==$oldOriginal['reference']);
+    expectBatch(FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$recentHistory,'2027-01'),
+        'The verified migration source can prove a historical month before the original reaches the current archive.');
+    expectBatch(isset(InvoiceBatch::row($db,$lease,'2027-01',[],$recentHistory,'2026-12-18')['token']),
+        'The January register does not require the user to confirm the same verified source line.');
+    $historicalProof['verifiedSourceScope']['sourceLineFacts'][0]['description']='Аренда офиса за январь 2027 г.';
+    $db->prepare('UPDATE invoices SET source_json=? WHERE id=901043')->execute([Support::json($historicalProof)]);
+    expectBatch(!FixedRentInvoiceHistory::matchesStoredCoverage($db,901042,$recentHistory,'2027-01'),
+        'A historical card cannot hide a January period in its source lines.');
+    $db->exec('ROLLBACK TO SAVEPOINT missing_historical_coverage');
+    $lateStart=array_replace($lease,['start_date'=>'2026-12-25']);
+    $firstPeriod=array_replace($december,['intervals'=>['2026-12-25:2026-12-31']]);
+    expectBatch(InitialInvoice::assertBeyondInitial($db,$lateStart,'2027-01',[],[$firstPeriod])===['2026-12-25'],
+        'A posted December first period in the archive permits January without an ERP first-invoice receipt.');
+    try {
+        InitialInvoice::assertBeyondInitial($db,$lateStart,'2027-01',[],[$december]);
+        throw new LogicException('An unrelated archive interval must not clear the first-period check.');
+    } catch (RuntimeException $error) {
+        expectBatch($error->getCode()===409,'Unproved first period remains protected.');
+    }
     $_GET=['period'=>'2027-01','issue'=>'1'];
     $issuePreview=InvoiceBatchCard::page();
     expectBatch(str_contains($issuePreview,'Выпуск счетов за январь')
