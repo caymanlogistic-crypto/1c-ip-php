@@ -636,8 +636,8 @@ a.nav-item{text-decoration:none;outline:none;}
    ============================================================ */
 .radio-group{display:flex;flex-direction:column;gap:7px;}
 .radio-group.is-horizontal{flex-direction:row;flex-wrap:wrap;gap:14px;}
-.radio-item{display:inline-flex;align-items:flex-start;gap:8px;cursor:default;user-select:none;}
-.radio-item input[type=radio]{position:absolute;opacity:0;pointer-events:none;}
+.radio-item{position:relative;display:inline-flex;align-items:flex-start;gap:8px;cursor:default;user-select:none;}
+.radio-item input[type=radio]{position:absolute;top:0;left:0;opacity:0;pointer-events:none;}
 .radio-mark{width:15px;height:15px;flex-shrink:0;border-radius:50%;border:1.5px solid var(--tone-c2bbb0);background:linear-gradient(180deg,var(--surface-field) 0%,var(--tone-f7f5f0) 100%);display:grid;place-items:center;transition:border-color 90ms,background 90ms;box-shadow:inset 0 1px 1px rgb(from var(--tone-000000) r g b / 0.05);margin-top:1px;}
 .radio-item:hover .radio-mark{border-color:var(--tone-a49d92);}
 .radio-item input:checked+.radio-mark{border-color:var(--accent);background:var(--accent);}
@@ -652,8 +652,8 @@ a.nav-item{text-decoration:none;outline:none;}
    ============================================================ */
 .checkbox-group{display:flex;flex-direction:column;gap:7px;}
 .checkbox-group.is-horizontal{flex-direction:row;flex-wrap:wrap;gap:14px;}
-.checkbox-item{display:inline-flex;align-items:flex-start;gap:8px;cursor:default;user-select:none;}
-.checkbox-item input[type=checkbox]{position:absolute;width:auto;height:auto;opacity:0;pointer-events:none;}
+.checkbox-item{position:relative;display:inline-flex;align-items:flex-start;gap:8px;cursor:default;user-select:none;}
+.checkbox-item input[type=checkbox]{position:absolute;top:0;left:0;width:auto;height:auto;opacity:0;pointer-events:none;}
 .checkbox-mark{width:14px;height:14px;flex-shrink:0;border-radius:2px;border:1.5px solid var(--tone-c2bbb0);background:linear-gradient(180deg,var(--surface-field) 0%,var(--tone-f7f5f0) 100%);display:grid;place-items:center;transition:border-color 90ms,background 90ms;box-shadow:inset 0 1px 1px rgb(from var(--tone-000000) r g b / 0.05);margin-top:1px;}
 .checkbox-item:hover .checkbox-mark{border-color:var(--tone-a49d92);}
 .checkbox-item input:checked+.checkbox-mark{background:var(--accent);border-color:var(--accent-deep);}
