@@ -53,6 +53,13 @@ final class VariableExpensePartTwo
         '409'=>['125'=>[1,10],'158'=>[11,30]],
         '413'=>['130'=>[1,30]],
     ];
+    // Уточнение бухгалтера для ноября: объём отопления по итогу строки с перерасчётом.
+    // Остальные офисы проверены по прежнему порядку.
+    private const HEATING_PAYABLE_ACCOUNTS = [
+        '406'=>['110505600203','110505600221'],
+        '409'=>['110505600203','110505600219'],
+        '414'=>['110505600203','110505600223'],
+    ];
 
     public static function offices(?array $rules=null): array
     {
@@ -217,7 +224,7 @@ final class VariableExpensePartTwo
     }
 
     /** Each invoice input line retains its receipt, rate and unnormalised allocation. */
-    public static function allocate(array $rules,array $sources,int $before,int $days,int $monthDays): array
+    public static function allocate(array $rules,array $sources,int $before,int $days,int $monthDays,?string $office=null): array
     {
         $lines=$needs=$water=$explanation=[];
         foreach ($rules as $rule) {
@@ -243,6 +250,7 @@ final class VariableExpensePartTwo
                 $positive=bccomp($row['correction'],'0',2)>0?$row['correction']:'0.00';
                 $correction=self::share($positive,$rule,$before,$days,$monthDays);
                 $allocatedQuantity=null;
+                $heatingVolume=null;
                 if ($rule['provider']==='mosenergo' && isset($row['amount_without_supplier_vat'])) {
                     $price=self::mesInvoiceRate($row['amount'],$row['quantity']);
                     $allocatedQuantity=self::share($row['quantity'],$rule,$before,$days,$monthDays,scale:3);
@@ -252,6 +260,22 @@ final class VariableExpensePartTwo
                 } else {
                     $net=self::share($row['amount'],$rule,$before,$days,$monthDays);
                     $monthNet=self::share($row['amount'],$rule,0,$monthDays,$monthDays);
+                }
+                if ($rule['provider']==='pik' && $service==='heating'
+                    && in_array($rule['key'],self::HEATING_PAYABLE_ACCOUNTS[$office] ?? [],true)) {
+                    $payable=bcadd($row['amount'],$row['correction'],2);
+                    if (bccomp($payable,'0',2)<0 || bccomp($row['rate'],'0',6)<=0) {
+                        $needs[$sourceId]='Сверьте сумму отопления с перерасчётом по ЛС '.$receipt['account'].'.';
+                        continue;
+                    }
+                    $correction=bcsub(self::share($payable,$rule,$before,$days,$monthDays),$net,2);
+                    $monthNet=self::share($payable,$rule,0,$monthDays,$monthDays);
+                    // Сначала полный объём с перерасчётом, затем доля площади и дни.
+                    // Округление выполняется после сложения ЛС с одним тарифом.
+                    $denominator=bcmul(bcmul($row['rate'],$rule['denominator'],12),(string)$monthDays,12);
+                    $numerator=bcmul($payable,$rule['numerator'],12);
+                    $through=static fn(int $d): string=>bcdiv(bcmul($numerator,(string)$d,12),$denominator,12);
+                    $heatingVolume=['before'=>$through($before),'through'=>$through($before+$days)];
                 }
                 if ($isWater && bccomp($net,'0',2)>0 && $service!=='hot_water') {
                     // Одноимённые строки с тем же объёмом из разных источников требуют сверки
@@ -274,6 +298,7 @@ final class VariableExpensePartTwo
                     $line['allocated_quantity']=$allocatedQuantity;
                     $line['source_amount_without_supplier_vat']=$row['amount_without_supplier_vat'];
                 }
+                if ($heatingVolume!==null) $line['heating_cumulative_quantity']=$heatingVolume;
                 $lines[$key]=$line;
                 $explanation[$ruleId]['lines'][]=$line;
             }
@@ -345,20 +370,30 @@ final class VariableExpensePartTwo
             $problem=self::mesTariffProblem($row,$rate);
             if ($problem!==null) throw new RuntimeException($problem,409);
             $expected=bcadd($expected,$row['gross'],2);
-            $quantity=$row['allocated_quantity'] ?? OnecMapping::expenseQuantity(bcdiv($net,$rate,8));
-            if (isset($row['allocated_quantity']) && bccomp($row['correction'],'0',2)>0) {
-                $quantity=bcadd($quantity,OnecMapping::expenseQuantity(bcdiv($row['correction'],$rate,8)),3);
+            $heatingVolume=$row['heating_cumulative_quantity'] ?? null;
+            if ($heatingVolume===null) {
+                $quantity=$row['allocated_quantity'] ?? OnecMapping::expenseQuantity(bcdiv($net,$rate,8));
+                if (isset($row['allocated_quantity']) && bccomp($row['correction'],'0',2)>0) {
+                    $quantity=bcadd($quantity,OnecMapping::expenseQuantity(bcdiv($row['correction'],$rate,8)),3);
+                }
+                if (bccomp($quantity,'0',3)<=0) continue;
             }
-            if (bccomp($quantity,'0',3)<=0) continue;
             $template=$templates[$row['service']] ?? $catalog[$row['service']] ?? null;
             if (!$template) throw new RuntimeException('Для услуги из квитанции надо сверить наименование в 1С.',409);
             $key=$row['provider'].':'.$row['service'];
             $providers[$row['service']][$row['provider']]=true;
             $services[$key] ??= ['template'=>$template,'provider'=>$row['provider'],'service'=>$row['service']];
             $services[$key]['rooms'][(string)$room]=true;
-            $services[$key]['parts'][]=['quantity'=>$quantity,'tariff'=>$rate];
+            if ($heatingVolume!==null) {
+                $volume=&$services[$key]['heating'][$room][$rate];
+                $volume ??= ['before'=>'0.00','through'=>'0.00'];
+                $volume['before']=bcadd($volume['before'],$heatingVolume['before'],12);
+                $volume['through']=bcadd($volume['through'],$heatingVolume['through'],12);
+                unset($volume);
+            } else {
+                $services[$key]['parts'][]=['quantity'=>$quantity,'tariff'=>$rate];
+            }
         }
-        if (!$services) throw new RuntimeException('Начисления слишком малы для количества с тремя знаками в 1С.',409);
         $lines=[];
         foreach ($services as $service) {
             $template=$service['template'];
@@ -366,7 +401,13 @@ final class VariableExpensePartTwo
                 $template['print_label']=($template['print_label'] ?? $template['item_name']).' · '.self::PROVIDERS[$service['provider']];
             }
             $rooms=array_map('strval',array_keys($service['rooms']));
-            $parts=$service['parts'];
+            $parts=$service['parts'] ?? [];
+            foreach ($service['heating'] ?? [] as $byRate) foreach ($byRate as $rate=>$volume) {
+                // Накопительное округление сохраняет объём месяца при смене договора.
+                $quantity=bcsub(bcadd($volume['through'],'0.0005',3),bcadd($volume['before'],'0.0005',3),3);
+                if (bccomp($quantity,'0',3)>0) $parts[]=['quantity'=>$quantity,'tariff'=>(string)$rate];
+            }
+            if (!$parts) continue;
             if (count($parts)===1) {
                 $lines[]=$template+['room'=>$rooms[0]]+$parts[0];
                 continue;
@@ -375,6 +416,7 @@ final class VariableExpensePartTwo
             $lines[]=$template+['rooms'=>$rooms,'quantity'=>$combined['quantity'],
                 'tariff'=>$combined['tariff'],'expense_parts'=>$parts];
         }
+        if (!$lines) throw new RuntimeException('Начисления слишком малы для количества с тремя знаками в 1С.',409);
         $total=OnecMapping::expenseInvoiceTotal($lines);
         return ['lines'=>$lines,'total'=>$total,'rounding'=>VariableExpenseInvoiceLines::assessRounding($expected,$total,$limit)];
     }
