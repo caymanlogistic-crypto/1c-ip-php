@@ -14,6 +14,9 @@ final class VacantAreasReport
 
     public static function generate(string $today,array $parameters,array $actor): array
     {
+        if (($parameters['source_basis'] ?? 'legacy') === 'onec') {
+            return OnecReports::vacant($today);
+        }
         $read = new ObjectReadModel($today);
         [$items] = ObjectDirectory::listing($read);
         $visible = array_filter($items,self::isVacant(...));

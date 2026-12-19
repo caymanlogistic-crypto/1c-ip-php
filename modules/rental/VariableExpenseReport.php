@@ -47,8 +47,34 @@ final class VariableExpenseReport
         return null;
     }
 
+    public static function partTwoParameters(\DateTimeImmutable $now): array
+    {
+        $months=[];
+        try {
+            $months=(new OnecReports(DB::pdo(),Config::store()))->expenseMonths($now->format('Y-m-d'),2);
+        } catch (RuntimeException|\InvalidArgumentException $error) {
+            // Keep the catalog available; the report itself will disclose unavailable source evidence.
+        }
+        $months=array_values(array_unique([VariableExpenses::MONTH,...$months]));
+        sort($months);
+        return ['month'=>['default'=>end($months),'values'=>$months],
+            'source_basis'=>['default'=>'onec','values'=>['onec']],
+            'amount_basis'=>['default'=>'net','values'=>['gross','net']]];
+    }
+
+    public static function generatePartTwo(string $today,array $parameters,array $actor): array
+    {
+        return (new OnecReports(DB::pdo(),Config::store()))->expenses($parameters['month'],$today,$parameters['amount_basis'],2);
+    }
+
     public static function generate(string $today,array $parameters,array $actor): array
     {
+        if (($parameters['source_basis'] ?? 'legacy') === 'onec') {
+            return (new OnecReports(DB::pdo(),Config::store()))->expenses($parameters['month'],$today,$parameters['amount_basis'] ?? 'gross');
+        }
+        if (($parameters['amount_basis'] ?? 'gross') !== 'gross') {
+            throw new RuntimeException('Выберите источник 1С для отчёта без НДС.',422);
+        }
         $report = self::forMonth(DB::pdo(),$parameters['month'],$today);
         $totals = $report['totals'];
         foreach ($totals as $key=>&$amount) {

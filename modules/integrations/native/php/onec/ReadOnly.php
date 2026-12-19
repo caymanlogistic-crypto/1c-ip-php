@@ -17,6 +17,12 @@ final class Reader
         'organizations'=>'Catalog_Организации','items'=>'Catalog_Номенклатура',
     ];
     private const YAKOVLEV_ROOT = '/yakovlev/odata/standard.odata/';
+    private const REPORT_COLLECTIONS = [
+        'invoice_payments'=>'AccumulationRegister_ОплатаСчетов_RecordType',
+        'contracts'=>'Catalog_ДоговорыКонтрагентов',
+        'sales'=>'Document_РеализацияТоваровУслуг',
+        'issued_invoices'=>'Document_СчетФактураВыданный',
+    ];
     private bool $yakovlev = false;
     private float $deadline;
     private int $bytes=0;
@@ -82,9 +88,15 @@ final class Reader
         return $rows;
     }
 
+    public function yakovlevReportPage(string $kind,array $query): string
+    {
+        if (!$this->yakovlev || !isset(self::REPORT_COLLECTIONS[$kind])) throw new \RuntimeException('READ_ROUTE_REJECTED');
+        return $this->get(self::REPORT_COLLECTIONS[$kind],$query)['body'];
+    }
+
     private function get(string $resource,array $query=[]):array
     {
-        if(!in_array($resource,['','$metadata',...self::FRESH_CATALOGS,...self::SUPPLEMENT_CATALOGS,...array_values(self::COLLECTIONS)],true))throw new \RuntimeException('READ_ROUTE_REJECTED');
+        if(!in_array($resource,['','$metadata',...self::FRESH_CATALOGS,...self::SUPPLEMENT_CATALOGS,...array_values(self::COLLECTIONS),...array_values(self::REPORT_COLLECTIONS)],true))throw new \RuntimeException('READ_ROUTE_REJECTED');
         if(count($this->requests)>=($this->yakovlev?102:12)||$this->bytes>=32*1024*1024)throw new \RuntimeException('REQUEST_BUDGET');
         $seconds=min($this->requestTimeout,$this->deadline-hrtime(true)/1e9);if($seconds<=0)throw new \RuntimeException('TIME_LIMIT');
         $cap=min($resource==='$metadata'?16*1024*1024:8*1024*1024,32*1024*1024-$this->bytes);

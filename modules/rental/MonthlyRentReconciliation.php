@@ -110,9 +110,11 @@ final class MonthlyRentReconciliation
         $customers = MonthlyInvoiceArchive::customers($this->db);
         $verified = [];
         $originals = array_column((new MonthlyInvoiceArchive($this->db,$this->store))->rows(),null,'reference');
+        $rolledBack = RentInvoiceRelease::rolledBackReferences($this->db);
         foreach ($originals as $archived) {
             $periods = $archived['periods'];
-            if ($archived['status'] !== 'Проведён' || $periods === [] || $archived['document_date'] > $today) continue;
+            if ($archived['status'] !== 'Проведён' || $periods === [] || $archived['document_date'] > $today
+                || isset($rolledBack[$archived['reference']])) continue;
             $contractId = InvoiceContractAssignment::resolveContractId($archived,$bindings,$manual);
             $contract = $contracts[$contractId] ?? null;
             $sourceParty = $archived['party_ref'];
