@@ -46,7 +46,7 @@ final class VariableExpenseAnalytics
         foreach (self::PARTS as $id=>$scope) {
             $parts[$id]=$report->part($month,$today,$basis,$scope,$invoices[self::partNumber($scope)]);
         }
-        return self::combine($parts);
+        return self::combine($parts)+['available_months'=>self::parameters()['month']['values']];
     }
 
     private static function assertMonth(string $month): void

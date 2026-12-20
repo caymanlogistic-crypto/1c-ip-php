@@ -149,7 +149,7 @@ final class YakovlevReportEvidence
         $row=$query->fetch();
         if (!$row) return null;
         $coverage=Support::decode($row['coverage_json']);
-        $snapshot=Support::decode($store->read($coverage['original_path']));
+        $snapshot=Support::decodeValidatedSnapshot($store->read($coverage['original_path']));
         if (($snapshot['organization'] ?? null)!==YakovlevImport::ORGANIZATION
             || ($snapshot['as_of'] ?? null)!==($coverage['last_date'] ?? null)
             || count($snapshot['payments'] ?? [])!==(int)($coverage['payment_records']??-1)

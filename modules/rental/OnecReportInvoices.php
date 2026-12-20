@@ -37,7 +37,8 @@ final class OnecReportInvoices
             }
             if (!$newDays) continue;
             if (empty($coverage['original_path'])) continue;
-            $batch=Support::decode($this->store->read($coverage['original_path']));
+            // Registry::import validated the original before recording a successful run.
+            $batch=Support::decodeValidatedSnapshot($this->store->read($coverage['original_path']));
             if (($batch['provider']??null)!==YakovlevImport::PROVIDER
                 || Support::canonical($batch['scope']??null)!==Support::canonical($scope)
                 || count($batch['documents']??[])!==(int)($coverage['records_imported']??-1)) {
