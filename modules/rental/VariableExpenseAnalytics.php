@@ -38,16 +38,32 @@ final class VariableExpenseAnalytics
     {
         $db=DB::pdo();
         $report=new self($db,new OnecReports($db,Config::store()));
+        $month=$parameters['month'];
+        $basis=$parameters['amount_basis'];
+        self::assertMonth($month);
+        $invoices=$report->onec->expenseParts($month,$today,$basis,[1,2]);
         $parts=[];
-        foreach (self::PARTS as $id=>$scope) $parts[$id]=$report->part($parameters['month'],$today,$parameters['amount_basis'],$scope);
+        foreach (self::PARTS as $id=>$scope) {
+            $parts[$id]=$report->part($month,$today,$basis,$scope,$invoices[self::partNumber($scope)]);
+        }
         return self::combine($parts);
     }
 
-    private function part(string $month,string $today,string $basis,VariableExpenseScope $scope): array
+    private static function assertMonth(string $month): void
     {
         if ($month!==VariableExpenses::MONTH) throw new RuntimeException('Расчёт ERP пока доступен только за ноябрь 2026 года.',422);
-        $part=$scope===VariableExpenseScope::First?1:2;
-        $data=$this->onec->expenses($month,$today,$basis,$part);
+    }
+
+    private static function partNumber(VariableExpenseScope $scope): int
+    {
+        return $scope===VariableExpenseScope::First?1:2;
+    }
+
+    private function part(string $month,string $today,string $basis,VariableExpenseScope $scope,?array $data=null): array
+    {
+        self::assertMonth($month);
+        $part=self::partNumber($scope);
+        $data??=$this->onec->expenses($month,$today,$basis,$part);
         $registry=VariableExpenses::registry($this->db,$month,$scope);
         $erp=VariableExpenseReport::read($this->db,$registry,VariableExpenseIssue::current($this->db,$scope),$today,readBank:false);
         $receipts=$registry['supplierSources']??array_merge(...array_map(static fn(array $room): array=>array_values($room['sources']),array_values($registry['rooms'])));

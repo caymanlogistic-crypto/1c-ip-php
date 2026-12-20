@@ -294,9 +294,13 @@ final class OnecReports
 
     public function expenses(string $month,string $today,string $basis,int $part=1): array
     {
+        return $this->expenseParts($month,$today,$basis,[$part])[$part];
+    }
+
+    /** Project the requested parts against the same invoice and payment evidence. */
+    public function expenseParts(string $month,string $today,string $basis,array $parts): array
+    {
         $source=$this->source($today);
-        $rows=$amounts=$withVat=$taxes=$nets=[];
-        $ambiguousPart=$unknownAmount=0;
         $closingCoverage=$source['closing']?[
             'first_date'=>$source['closing']['first_date'],'last_date'=>$source['closing']['last_date'],
             'finished_at'=>$source['closing_finished_at'],
@@ -306,6 +310,18 @@ final class OnecReports
             && $closingCoverage['last_date']>=$source['coverage']['last_date']
             && $closingCoverage['finished_at']>=$source['coverage']['finished_at'];
         $closing=new OnecClosingDocuments($source['closing'],$closingComplete?$source['coverage']['last_date']:null);
+        $reports=[];
+        foreach ($parts as $part) {
+            $reports[$part]=self::expensePart($month,$basis,$part,$source,$closing,$closingCoverage,(bool)$closingComplete);
+        }
+        return $reports;
+    }
+
+    private static function expensePart(string $month,string $basis,int $part,array $source,
+        OnecClosingDocuments $closing,?array $closingCoverage,bool $closingComplete): array
+    {
+        $rows=$amounts=$withVat=$taxes=$nets=[];
+        $ambiguousPart=$unknownAmount=0;
         foreach ($source['documents'] as $doc) {
             $scope=self::variablePart($doc);
             if (!$scope || ($scope['month']!==null && $scope['month']!==$month)) continue;

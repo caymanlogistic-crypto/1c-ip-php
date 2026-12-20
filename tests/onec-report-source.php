@@ -38,9 +38,11 @@ $batch=static function(string $day,array $records,string $time)use($store,&$file
 $db=new class extends PDO {
     public array $runs=[];
     public array $reportEvidence=[];
+    public int $invoiceSnapshotReads=0;
     public function __construct() {}
     public function prepare(string $query,array $options=[]): PDOStatement|false
     {
+        if (str_contains($query,'ROW_NUMBER()')) $this->invoiceSnapshotReads++;
         $rows=match(true) {
             str_contains($query,'ROW_NUMBER()')=>$this->runs,
             str_contains($query,'operation=?')=>$this->reportEvidence,
@@ -62,8 +64,12 @@ try {
     same(isset($current['documents'][$old['Ref_Key']]),false);
     same($current['uncovered_days'],0);
     $report=new OnecReports($db,$store);
+    $before=$db->invoiceSnapshotReads;
+    $bothParts=$report->expenseParts('2026-11',$today,'net',[1,2]);
+    same($db->invoiceSnapshotReads-$before,1);
     foreach ([1,2] as $part) {
         $data=$report->expenses('2026-11',$today,'net',$part);
+        same($bothParts[$part],$data);
         same(count($data['rows']),1);
         same($data['ambiguous_part_count'],1);
         same($data['invoices_complete'],false);
