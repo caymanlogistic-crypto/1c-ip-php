@@ -11,7 +11,7 @@ use RuntimeException;
 final class VariableExpenseReport
 {
     private const ZERO = '0.00';
-    private const OVERDUE_WORKDAYS = 3;
+    public const OVERDUE_WORKDAYS = 3;
 
     public static function authorize(array $actor): void
     {
@@ -58,17 +58,23 @@ final class VariableExpenseReport
         $months=array_values(array_unique([VariableExpenses::MONTH,...$months]));
         sort($months);
         return ['month'=>['default'=>end($months),'values'=>$months],
-            'source_basis'=>['default'=>'onec','values'=>['onec']],
+            'source_basis'=>['default'=>'onec','values'=>['onec','erp']],
             'amount_basis'=>['default'=>'net','values'=>['gross','net']]];
     }
 
     public static function generatePartTwo(string $today,array $parameters,array $actor): array
     {
+        if (($parameters['source_basis']??'onec')==='erp') {
+            return VariableExpenseAnalytics::generatePart($today,$parameters,VariableExpenseScope::Second);
+        }
         return (new OnecReports(DB::pdo(),Config::store()))->expenses($parameters['month'],$today,$parameters['amount_basis'],2);
     }
 
     public static function generate(string $today,array $parameters,array $actor): array
     {
+        if (($parameters['source_basis']??'legacy')==='erp') {
+            return VariableExpenseAnalytics::generatePart($today,$parameters,VariableExpenseScope::First);
+        }
         if (($parameters['source_basis'] ?? 'legacy') === 'onec') {
             return (new OnecReports(DB::pdo(),Config::store()))->expenses($parameters['month'],$today,$parameters['amount_basis'] ?? 'gross');
         }
@@ -160,7 +166,7 @@ final class VariableExpenseReport
             'known'=>$report['known'],'incomplete'=>$report['incomplete']+['vat'=>$missingVat]];
     }
 
-    public static function read(PDO $db,array $registry,array $batch,string $today,?array $coverage=null): array
+    public static function read(PDO $db,array $registry,array $batch,string $today,?array $coverage=null,bool $readBank=true): array
     {
         $store=Config::store();
         $rows=$targets=$duplicates=[];
@@ -197,10 +203,10 @@ final class VariableExpenseReport
                 'invoice'=>$invoice,'to_bill'=>$toBill,'difference'=>$difference,'paid'=>null,'balance'=>null,'payment_state'=>null];
         }
 
-        $coverage??=self::bankCoverage($db);
+        $coverage??=$readBank?self::bankCoverage($db):[];
         $review=$settled=[];
         $targets=array_diff_key($targets,$duplicates);
-        if ($targets) {
+        if ($readBank && $targets) {
             $since=min(array_column($targets,'date'));
             $settled=(new MonthlyBankEvidence($db,$store))->settled($targets,$targets,$today,since:$since,review:$review);
         }
@@ -273,7 +279,7 @@ final class VariableExpenseReport
             + array_fill_keys(['charged','adjustment','net','payable','positive_adjustments','negative_adjustments'],self::ZERO);
     }
 
-    private static function supplierTotals(array $rooms): array
+    public static function supplierTotals(array $rooms): array
     {
         $totals=[];
         foreach ($rooms as $room) foreach ($room['sources'] as $provider=>$source) {

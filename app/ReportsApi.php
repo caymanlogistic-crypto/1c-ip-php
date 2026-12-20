@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace App;
 
 use DateTimeImmutable;
-use Modules\Rental\{MonthlyRentInvoiceReport, VacantAreasReport, VariableExpenseReport, VariableExpenses};
+use Modules\Rental\{MonthlyRentInvoiceReport, VacantAreasReport, VariableExpenseAnalytics, VariableExpenseReport, VariableExpenses};
 use RuntimeException;
 use Throwable;
 
@@ -19,10 +19,19 @@ final class ReportsApi
             'authorize' => [VacantAreasReport::class,'authorize'],
             'generate' => [VacantAreasReport::class,'generate'],
         ],
+        'variable-expenses' => [
+            'title' => 'Переменные расходы',
+            'schema_version' => 1,
+            'parameters' => [VariableExpenseAnalytics::class,'parameters'],
+            'scopes' => ['variable-expenses-part-one','variable-expenses-part-two'],
+            'authorize' => [VariableExpenseReport::class,'authorize'],
+            'generate' => [VariableExpenseAnalytics::class,'generateCombined'],
+        ],
         'variable-expenses-part-one' => [
             'title' => 'Переменные расходы · часть 1',
             'schema_version' => 1,
             'parameters' => ['month'=>['default'=>VariableExpenses::MONTH,'values'=>[VariableExpenses::MONTH]],
+                'source_basis'=>['default'=>'legacy','values'=>['legacy','onec','erp'],'optional'=>true],
                 'amount_basis'=>['default'=>'gross','values'=>['gross','net'],'optional'=>true]],
             'authorize' => [VariableExpenseReport::class,'authorize'],
             'generate' => [VariableExpenseReport::class,'generate'],
@@ -137,7 +146,7 @@ final class ReportsApi
 
     private static function allowed(string $id,array $report,array $scopes,array $actor): bool
     {
-        if (!in_array($id,$scopes,true)) return false;
+        if (array_diff($report['scopes']??[$id],$scopes)) return false;
         try {
             ($report['authorize'])($actor);
             return true;
