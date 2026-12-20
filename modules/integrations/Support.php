@@ -16,6 +16,19 @@ final class Support
         for($i=0;$i<$length;$i++){$c=$raw[$i];if($quoted){$out.=$c;if($escape)$escape=false;elseif($c==='\\')$escape=true;elseif($c==='"')$quoted=false;continue;}if($c==='"'){$quoted=true;$out.=$c;continue;}if($c==='-'||ctype_digit($c)){$start=$i;while($i+1<$length&&str_contains('0123456789.eE+-',$raw[$i+1]))$i++;$n=substr($raw,$start,$i-$start+1);if(!preg_match('/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/D',$n))throw new \InvalidArgumentException('INVALID_JSON_NUMBER');if(str_contains(strtolower($n),'e')){$parts=preg_split('/[eE]/',$n);$power=(int)$parts[1];if(abs($power)>1000)throw new \InvalidArgumentException('EXPONENT_TOO_LARGE');$negative=str_starts_with($parts[0],'-');$mantissa=ltrim($parts[0],'-');$dot=strpos($mantissa,'.');$point=($dot===false?strlen($mantissa):$dot)+$power;$digits=str_replace('.','',$mantissa);$n=($negative?'-':'').($point<=0?'0.'.str_repeat('0',-$point).$digits:($point>=strlen($digits)?$digits.str_repeat('0',$point-strlen($digits)):substr($digits,0,$point).'.'.substr($digits,$point)));$out.='"'.$n.'"';}else $out.=str_contains($n,'.')?'"'.$n.'"':$n;}else $out.=$c;}
         return json_decode($out,true,64,JSON_THROW_ON_ERROR|JSON_BIGINT_AS_STRING);
     }
+    /** Decode an immutable envelope already validated on import or produced by json(). */
+    public static function decodeValidatedSnapshot(string $raw): mixed {
+        $data=json_decode($raw,true,64,JSON_THROW_ON_ERROR|JSON_BIGINT_AS_STRING);
+        // A legacy stored number may still use a decimal or exponent token.
+        return self::containsFloat($data) ? self::decode($raw) : $data;
+    }
+    private static function containsFloat(mixed $value): bool {
+        if (!is_array($value)) return is_float($value);
+        foreach ($value as $item) {
+            if (self::containsFloat($item)) return true;
+        }
+        return false;
+    }
     private static function uniqueKeys(string $raw): void {
         $position=0;$length=strlen($raw);$ws=static function()use(&$position,$raw,$length){while($position<$length&&str_contains(" \r\n\t",$raw[$position]))$position++;};
         $string=static function()use(&$position,$raw,$length):string {$start=$position++;while($position<$length){if($raw[$position]==='\\'){$position+=2;continue;}if($raw[$position++]==='"')return json_decode(substr($raw,$start,$position-$start),true,8,JSON_THROW_ON_ERROR);}throw new \InvalidArgumentException('INVALID_JSON_STRING');};

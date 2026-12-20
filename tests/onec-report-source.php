@@ -10,6 +10,11 @@ function same(mixed $actual,mixed $expected): void
     if ($actual!==$expected) throw new RuntimeException('Unexpected report value: '.var_export([$actual,$expected],true));
 }
 
+$storedSnapshot='{"documents":[{"Amount":"123456789012345.67","Optional":null}],"batch_id":9223372036854775808}';
+same(Support::decodeValidatedSnapshot($storedSnapshot),Support::decode($storedSnapshot));
+$legacySnapshot='{"documents":[{"Amount":123456789012345.67,"Optional":1e-8}]}';
+same(Support::decodeValidatedSnapshot($legacySnapshot),Support::decode($legacySnapshot));
+
 $root=sys_get_temp_dir().'/onec-report-source-'.bin2hex(random_bytes(6));
 $store=new PrivateStore($root,str_repeat('x',32));
 $today='2026-09-16';
