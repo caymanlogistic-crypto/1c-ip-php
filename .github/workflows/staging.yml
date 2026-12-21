@@ -26,6 +26,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      actions: write
       id-token: write
       packages: write
     environment:
@@ -57,6 +58,14 @@ jobs:
           docker buildx build --load "${cache_args[@]}" --build-arg SOURCE_COMMIT="$GITHUB_SHA" -t "ipphp:$GITHUB_SHA" -f deploy/container/Dockerfile .
           docker image inspect "ipphp:$GITHUB_SHA" --format '{{.Id}}' > image-id.txt
           docker run --rm --entrypoint php "ipphp:$GITHUB_SHA" -r 'foreach(["pdo_mysql","bcmath","gd","intl","zip","mbstring"] as $e)if(!extension_loaded($e))exit(1); echo PHP_VERSION,"\n";'
+      - name: Start independent new-server deployment
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run deploy-new.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f source_run="$GITHUB_RUN_ID" -f source_attempt="$GITHUB_RUN_ATTEMPT" -f source_sha="$GITHUB_SHA"
       - name: Publish tested main image to private registry
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: |
