@@ -37,7 +37,7 @@ final class ContractRevision
         $action='contract.edo-status';
         if ($actor['role']==='accountant' && Auth::can('finance.write')
             && PagePolicy::level(PagePolicy::commandPage($action),$actor)>=2
-            && PacketEdoDelivery::canCheck(PacketEdoDelivery::latest($db,'contract',$id))) {
+            && PacketEdoDelivery::canCheck(PacketEdoDelivery::forPacket($db,'contract',$contract))) {
             return Controller::form($action,$id,(int)$contract['version'],'','Проверить отправку в ЭДО');
         }
         return '';

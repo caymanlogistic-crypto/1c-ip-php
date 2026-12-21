@@ -29,7 +29,7 @@ final class PacketSendCard
         $file = $packet['context']['file'];
         $mode = PartyDeliveryChannel::read($db,(int)$packet['party']['id'])['mode'];
         if ($activeContract && $mode==='email') throw new RuntimeException('Выберите ЭДО в карточке контрагента.',409);
-        $edo = $mode==='email' ? null : PacketEdoDelivery::latest($db,$kind,$id);
+        $edo = $mode==='email' ? null : PacketEdoDelivery::forPacket($db,$kind,$record);
         $edoStatus = $edo['status'] ?? '';
         $draftReady = in_array($edoStatus,['draft','accepted'],true);
         $checkReady = PacketEdoDelivery::canCheck($edo);
