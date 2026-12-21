@@ -91,14 +91,14 @@ final class YakovlevDiadocApi
     }
 
     public function createRentalDraft(string $key,array $identity,array $files,Closure $beforePost,Closure $onDraft,
-        ?string $expectedRecipient=null): array
+        ?string $expectedRecipient=null,bool $allowWord=false): array
     {
         $sender=$this->rentalDraftSender();
         $recipient=$this->rentalDraftRecipient($identity);
         if ($expectedRecipient!==null && $recipient!==$expectedRecipient) {
             throw new RuntimeException('Ящик получателя в Диадоке изменился.',409);
         }
-        $attachments=YakovlevRentalDraft::attachments($files);
+        $attachments=YakovlevRentalDraft::attachments($files,$allowWord);
         $beforePost();
         $result=$this->measure('Создание черновика в Диадоке',fn()=>$this->request('POST','/V3/PostMessage',['operationId'=>$key],[
             'FromBoxId'=>$sender,'ToBoxId'=>$recipient,'IsDraft'=>true,

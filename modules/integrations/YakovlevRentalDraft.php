@@ -52,7 +52,7 @@ final class YakovlevRentalDraft
         return array_key_first($matches);
     }
 
-    public static function attachments(array $files): array
+    public static function attachments(array $files,bool $allowWord=false): array
     {
         if (!$files || count($files)>10) throw new RuntimeException('В черновик можно приложить до десяти файлов.',422);
         $result=[];
@@ -61,11 +61,15 @@ final class YakovlevRentalDraft
         foreach ($files as $index=>$file) {
             $name=$file['filename'];
             $contents=file_get_contents($file['path']);
-            if (!is_string($contents) || !str_starts_with($contents,'%PDF-')
+            $extension=strtolower(pathinfo($name,PATHINFO_EXTENSION));
+            $word=$allowWord && $extension==='docx';
+            if (!is_string($contents) || (!$word && ($extension!=='pdf' || !str_starts_with($contents,'%PDF-')))
                 || !hash_equals($file['sha256'],hash('sha256',$contents))
-                || !preg_match('/\A[^\/\\\\\x00-\x1f]+\.pdf\z/uiD',$name) || isset($names[$name])) {
-                throw new RuntimeException('Проверьте PDF и имена вложений перед сохранением черновика.',409);
+                || !preg_match('/\A[^\/\\\\\x00-\x1f]+\.(?:pdf|docx)\z/uiD',$name) || isset($names[$name])) {
+                throw new RuntimeException($allowWord?'Проверьте формат и имена вложений перед сохранением черновика.'
+                    :'Проверьте PDF и имена вложений перед сохранением черновика.',409);
             }
+            if ($word) \Modules\Rental\Documents::validateFile($file['path'],'docx');
             $names[$name]=true;
             $bytes+=strlen($contents);
             if ($bytes>10*1024*1024) throw new RuntimeException('Размер файлов в черновике превышает 10 МБ.',422);

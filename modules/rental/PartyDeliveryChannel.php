@@ -34,7 +34,7 @@ final class PartyDeliveryChannel
         if ($mode!=='email') self::edoRecipient($party);
         $query=$db->prepare("SELECT i.id FROM rental_delivery_intents i
             LEFT JOIN rental_documents d ON i.entity_type='document' AND d.id=i.entity_id
-            JOIN contracts c ON c.id=IF(i.entity_type='contract',i.entity_id,d.contract_id)
+            JOIN contracts c ON c.id=IF(i.entity_type IN ('contract','termination'),i.entity_id,d.contract_id)
             WHERE c.party_id=? AND i.operation IN ('contract-packet','addendum-packet','rental-edo-draft')
             AND i.status IN ('claimed','unknown') LIMIT 1 FOR UPDATE");
         $query->execute([$id]);

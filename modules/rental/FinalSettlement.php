@@ -59,12 +59,14 @@ final class FinalSettlement
         $review=$data['agreement_review'] ?? [];
         if (!self::scheduled($contract,$today)
             && ($agreement!=='unresolved' || !empty($contract['legal_review']) || !$data)) return null;
+        if ($agreement==='unresolved' && ($review['state']??null)==='signing') {
+            return TerminationAgreementEdo::position($db,$contract,$review)+['review'=>$review];
+        }
         [$state,$stage,$owner]=match ($agreement) {
             'signed'=>['resolved','Соглашение подписано',null],
             'not_required'=>['resolved','Соглашение не требуется',null],
             default=>match ($review['state'] ?? '') {
                 'legal'=>['legal','Проект на проверке','lawyer'],
-                'signing'=>['signing','Ожидает подписания','lawyer'],
                 'returned'=>['returned','Проект возвращён на доработку','manager'],
                 default=>['draft','Подготовить соглашение','manager'],
             },
@@ -122,7 +124,7 @@ final class FinalSettlement
         $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
         return ['id'=>$id,'message'=>match($action) {
             self::SUBMIT_AGREEMENT=>'Проект соглашения передан юристу.',
-            self::REVIEW_AGREEMENT=>'Проект соглашения согласован. Ожидается подписанный файл.',
+            self::REVIEW_AGREEMENT=>'Проект соглашения согласован. Следующий шаг указан в карточке.',
             default=>'Проект соглашения возвращён менеджеру.',
         }];
     }
@@ -307,6 +309,10 @@ final class FinalSettlement
         $before=self::read($db,$id);
         $finish=$contract['finish_date'];
         if ($kind==='timeline') {
+            $delivery=PacketEdoDelivery::latest($db,'termination',$id,true);
+            if (in_array($delivery['status']??null,['claimed','unknown'],true)) {
+                throw new RuntimeException('Сначала проверьте результат сохранения соглашения в Диадоке.',409);
+            }
             $reason=DirectoryDetails::text($input,'reason',1500);
             if ($reason==='') throw new RuntimeException('Укажите основание завершения.',422);
             $value=self::timeline($input);

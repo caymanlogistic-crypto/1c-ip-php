@@ -139,6 +139,10 @@ final class FinalSettlementCard
         }
         if ($draft) $body.='<div class="demo-row">'.Controller::link('/rental/download?id='.$draft['id'],$draft['filename']).'</div>';
         $user=Auth::user();
+        if (!empty($progress['archive_id']) && Auth::can('integrations.read')
+            && PagePolicy::level('connections.diadoc',$user)>0) {
+            $body.='<div class="demo-row">'.Controller::link('/connections/diadoc?document='.$progress['archive_id'],'Исходящее в Диадоке').'</div>';
+        }
         if (PagePolicy::level('rental.approvals',$user)<2) return $body;
         $id=(int)$contract['id'];
         if (in_array($user['role'],['manager','admin'],true) && Auth::can('rental.write')
@@ -150,6 +154,21 @@ final class FinalSettlementCard
             $body.=AuxController::uploadForm($contract,FinalSettlement::REPLACE_DRAFT,'Заменить проект соглашения')
                 .'<div class="demo-row">'.self::link($id,FinalSettlement::REVIEW_AGREEMENT)
                 .self::link($id,FinalSettlement::RETURN_AGREEMENT).'</div>';
+        }
+        if ($user['role']==='accountant' && Auth::can('finance.write')) {
+            if (!empty($progress['draft'])) {
+                $body.=Controller::form(TerminationAgreementEdo::DRAFT,$id,(int)$contract['version'],
+                    self::confirm('Проверил черновики и исходящие Диадока. Этого соглашения там нет.'),
+                    'Создать черновик в Диадоке');
+            }
+            if (!empty($progress['check'])) {
+                $body.=Controller::form(TerminationAgreementEdo::CHECK,$id,(int)$contract['version'],
+                    '','Проверить отправку в ЭДО');
+            }
+            if ($progress['state']==='ready_to_send' && empty($progress['draft'])) {
+                $body.='<p class="registry-ui-modal-help">В карточке контрагента выбрана электронная почта. '
+                    .'Скачайте согласованный файл для отправки.</p>';
+            }
         }
         return $body;
     }
