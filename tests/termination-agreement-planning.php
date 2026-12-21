@@ -3,8 +3,10 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use App\{Auth,DB};
+use Modules\Integrations\{Config,Registry,Support,YakovlevDiadocApi};
 use Modules\Rental\{ApprovalRegistry, Availability, CustomerBookings, DirectoryScope, Evidence, FileOrder, FinalSettlement,
-    NativePacket, Occupancy, ReconciliationRegistry, Service};
+    DirectoryDetails, FinalSettlementCard, NativePacket, Occupancy, PacketEdoDelivery, ReconciliationRegistry, Service,
+    TerminationAgreementEdo};
 
 set_exception_handler(static function (Throwable $error): void {
     fwrite(STDERR,$error->getMessage().PHP_EOL.$error->getTraceAsString().PHP_EOL);
@@ -61,6 +63,20 @@ function draftFixture(PDO $db,int $id,string &$path,string $heading='Training le
     $db->prepare('INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
         VALUES(?,\'contract\',?,1,?,?,?, ?,\'application/pdf\')')
         ->execute([$file,$id,FinalSettlement::DRAFT_FILE,'Учебный проект расторжения.pdf',basename($path),hash_file('sha256',$path)]);
+    FileOrder::assign($db,$file);
+    return $file;
+}
+
+function draftWord(PDO $db,int $id,string &$path): string
+{
+    $file=bin2hex(random_bytes(16));
+    $path=APP_ROOT.'/.local/documents/'.$file.'.docx';
+    $word=new PhpOffice\PhpWord\PhpWord();
+    $word->addSection()->addText('Revised training lease termination');
+    $word->save($path);
+    $db->prepare("INSERT INTO rental_files(id,entity_type,entity_id,version,kind,filename,path,sha256,mime)
+        VALUES(?,'contract',?,1,?,'Учебный проект расторжения.docx',?,?,'application/vnd.openxmlformats-officedocument.wordprocessingml.document')")
+        ->execute([$file,$id,FinalSettlement::DRAFT_FILE,basename($path),hash_file('sha256',$path)]);
     FileOrder::assign($db,$file);
     return $file;
 }
@@ -177,7 +193,7 @@ try {
     rejected(fn()=>FinalSettlement::draftUpload($db,$current),'подготовки');
     FinalSettlement::draftUpload($db,$current,true);
     $replacementPath='';
-    $replacement=draftFixture($db,$old,$replacementPath,'Revised training lease termination');
+    $replacement=draftWord($db,$old,$replacementPath);
     $paths[]=$replacementPath;
     $replacementHash=hash_file('sha256',$replacementPath);
     FinalSettlement::replaceDraft($db,Auth::user(),$current,$replacement,$replacementHash);
@@ -187,16 +203,113 @@ try {
         'The new draft is pinned for the same lawyer and the previous file remains available.');
     rejected(fn()=>$command(FinalSettlement::REVIEW_AGREEMENT,5),'актуальный проект');
     $command(FinalSettlement::REVIEW_AGREEMENT,5,['file_id'=>$replacement]);
-    verify(FinalSettlement::agreementProgress($db,Service::get($db,'contracts',$old))['state']==='signing',
-        'Draft approval must wait for the signed agreement.');
+    $current=Service::get($db,'contracts',$old);
+    $progress=FinalSettlement::agreementProgress($db,$current);
+    verify($progress['state']==='ready_to_send' && $progress['owner']==='accountant' && !$progress['draft'],
+        'Approval must pass the agreement to accounting and respect the configured channel.');
     rejected(fn()=>FinalSettlement::draftUpload($db,Service::get($db,'contracts',$old),true),'этапе проверки');
     $db->prepare('UPDATE contracts SET finish_date=? WHERE id=?')->execute([day(0),$old]);
     $_GET=['flag'=>'open','q'=>$oldNumber];
     verify(str_contains(ReconciliationRegistry::page(),'data-rental-url="/rental/contract?id='.$old.'"'),'The contract is missing from final review on its termination date.');
-    verify(FinalSettlement::agreementProgress($db,Service::get($db,'contracts',$old))['state']==='signing',
+    verify(FinalSettlement::agreementProgress($db,Service::get($db,'contracts',$old))['state']==='ready_to_send',
         'A pending agreement must not disappear when the termination date arrives.');
     $db->prepare('UPDATE contracts SET finish_date=? WHERE id=?')->execute([day(5),$old]);
     echo "PASS: manager to lawyer, return and retry, signed agreement pending, role guards and due-date transition.\n";
+
+    $recipient='22222222-2222-4222-8222-222222222222';
+    $db->prepare("UPDATE parties SET inn='7701234560',kpp='770101001',edo='Диадок',edo_id=? WHERE id=?")
+        ->execute([$recipient,$party]);
+    DirectoryDetails::store($db,'party_delivery',$party,['mode'=>'edo','revision'=>1]);
+    $current=Service::get($db,'contracts',$old)+['party_name'=>'Учебный прежний арендатор 80'];
+    $version=(int)$current['version'];
+    rejected(fn()=>$command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1']),'Недостаточно');
+    verify(!str_contains(FinalSettlementCard::agreementCard($current),'Создать черновик в Диадоке'),'Lawyer must not see the draft control.');
+    useRole($db,'accountant');
+    verify(str_contains(FinalSettlementCard::agreementCard($current),'Создать черновик в Диадоке'),'Accountant needs the draft control.');
+    rejected(fn()=>$command(TerminationAgreementEdo::DRAFT,$version),'Подтвердите проверку');
+
+    $archiveId=Support::uuid();
+    $sourceId=Support::uuid().'/'.Support::uuid();
+    $archiveRaw='{"fields":{"record":{"direction":"Outbound","transport":"diadoc_api"}}}';
+    $store=Config::store();
+    $rawPath=$store->put('raw',$archiveRaw);
+    $db->prepare("INSERT INTO external_documents(id,provider,source_id,account_id,document_date,title,status,raw_sha256,raw_path,batch_id)
+        VALUES(?,'diadoc',?,?,CURRENT_DATE(),'Учебное соглашение','Ожидается подпись контрагента',?,?,?)")
+        ->execute([$archiveId,$sourceId,YakovlevDiadocApi::SELLER_BOX,hash('sha256',$archiveRaw),$rawPath,$archiveId]);
+    $original=(new Registry($db,$store))->attach($archiveId,$sourceId,'original.bin',
+        file_get_contents($replacementPath),$replacementHash,'original');
+    $progress=FinalSettlement::agreementProgress($db,$current);
+    verify($progress['state']==='awaiting_signature' && $progress['owner']===null && $progress['archive_id']===$archiveId,
+        'The exact archived outgoing original must resolve the apparent legal queue task.');
+    verify(!str_contains(FinalSettlementCard::agreementCard($current),'Создать черновик в Диадоке'),'The archive match must hide the draft control.');
+    rejected(fn()=>$command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1']),'уже найден');
+    $db->prepare("UPDATE external_files SET provenance='native' WHERE id=?")->execute([$original]);
+    $result=$command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1']);
+    verify($command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1'])===$result,'A second command must reuse the prepared intent.');
+    $intent=PacketEdoDelivery::latest($db,'termination',$old);
+    $attachment=PacketEdoDelivery::payload($intent)['attachments'][0];
+    verify($attachment['sha256']===$replacementHash && $intent['status']==='prepared','Only the exact approved file may be prepared.');
+    echo "PASS: accountant controls, exact outgoing archive match and duplicate guard.\n";
+
+    $draftId='33333333-3333-4333-8333-333333333333';
+    $sentId='44444444-4444-4444-8444-444444444444';
+    $entityId='55555555-5555-4555-8555-555555555555';
+    $draftMessage=[];$sent=false;$posts=0;
+    $exchange=static function(string $method,string $url,array $headers,?string $body) use (
+        $recipient,$draftId,$sentId,$entityId,$attachment,&$draftMessage,&$sent,&$posts
+    ): array {
+        $path=parse_url($url,PHP_URL_PATH);
+        if ($path==='/connect/token') return [200,['token_type'=>'Bearer','access_token'=>'fixture']];
+        if ($path==='/GetMyOrganizations') return [200,['Organizations'=>[[
+            'Inn'=>'390613939405','FnsParticipantId'=>'2BM-390613939405-202201010000000000000',
+            'Boxes'=>[['BoxIdGuid'=>YakovlevDiadocApi::SELLER_BOX]],
+        ]]]];
+        if ($path==='/V3/GetCounteragents') return [200,['Counteragents'=>[['CurrentStatus'=>'IsMyCounteragent','Organization'=>[
+            'Inn'=>'7701234560','Kpp'=>'770101001','IsActive'=>true,'Boxes'=>[['BoxIdGuid'=>$recipient]],
+        ]]]]];
+        if ($path==='/V3/PostMessage') {
+            $payload=json_decode($body,true,512,JSON_THROW_ON_ERROR);
+            $file=$payload['DocumentAttachments'][0];
+            $bytes=base64_decode($file['SignedContent']['Content'],true);
+            verify($method==='POST' && $payload['IsDraft']===true && count($payload['DocumentAttachments'])===1
+                && hash('sha256',$bytes)===$attachment['sha256'] && $file['NeedRecipientSignature'],
+                'Only the exact approved Word may reach the draft endpoint.');
+            $posts++;
+            $draftMessage=['IsDraft'=>true,'MessageId'=>$draftId,'FromBoxId'=>YakovlevDiadocApi::SELLER_BOX,'ToBoxId'=>$recipient,
+                'Entities'=>[['EntityType'=>'Attachment','EntityId'=>$entityId,'FileName'=>$attachment['filename'],
+                    'NeedRecipientSignature'=>true,'Content'=>['Data'=>base64_encode($bytes)]]]];
+            return [200,$draftMessage];
+        }
+        if ($path==='/V6/GetMessage' && $method==='GET') {
+            parse_str(parse_url($url,PHP_URL_QUERY),$query);
+            if ($sent && $query['messageId']===$sentId) return [200,array_replace($draftMessage,['IsDraft'=>false,'MessageId'=>$sentId])];
+            return [200,$draftMessage+($sent?['DraftIsTransformedToMessageIdList'=>[$sentId]]:[])];
+        }
+        if ($path==='/V3/GetDocument' && $method==='GET' && $sent) return [200,[
+            'MessageId'=>$sentId,'EntityId'=>$entityId,'CounteragentBoxId'=>$recipient,'DocumentDirection'=>'Outbound',
+            'SendTimestampTicks'=>'1','TypeNamedId'=>'Nonformalized','RecipientResponseStatus'=>'WaitingForRecipientSignature',
+        ]];
+        throw new LogicException('Unexpected Diadoc request: '.$method.' '.$path);
+    };
+    $api=(Closure::bind(static function(Closure $exchange): YakovlevDiadocApi {
+        $api=new YakovlevDiadocApi(['client_id'=>YakovlevDiadocApi::CLIENT,'client_secret'=>'fixture','refresh_token'=>'fixture'],
+            APP_ROOT.self::RENTAL_DRAFT_JOURNAL,$exchange,true);
+        $api->authorize();
+        return $api;
+    },null,YakovlevDiadocApi::class))($exchange);
+    $transport=static fn(Closure $work)=>$work($api);
+    PacketEdoDelivery::run($intent['id'],false,$transport);
+    PacketEdoDelivery::run($intent['id'],false,$transport);
+    verify($posts===1,'A second click must leave a single unsent draft.');
+    $command(TerminationAgreementEdo::CHECK,$version);
+    PacketEdoDelivery::run($intent['id'],true,$transport);
+    verify(FinalSettlement::agreementProgress($db,$current)['state']==='edo_draft','A draft does not mean the tenant is signing.');
+    $sent=true;
+    PacketEdoDelivery::run($intent['id'],true,$transport);
+    verify(FinalSettlement::agreementProgress($db,$current)['state']==='awaiting_signature'
+        && (FinalSettlement::read($db,$old)['agreement']['state']??'unresolved')==='unresolved',
+        'Confirmed sending advances only the delivery status and does not attest a legal signature.');
+    echo "PASS: exact Word, one draft on retry, confirmed outbound status and no premature signature.\n";
 
     $db->rollBack();
 } finally {

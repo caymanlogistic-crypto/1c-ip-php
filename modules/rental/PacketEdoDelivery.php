@@ -12,12 +12,12 @@ use Throwable;
 final class PacketEdoDelivery
 {
     public const OPERATION = 'rental-edo-draft';
-    public const ACTIONS = ['contract.edo-draft','document.edo-draft','contract.edo-status','document.edo-status'];
+    public const ACTIONS = ['contract.edo-draft','document.edo-draft','contract.edo-status','document.edo-status',...TerminationAgreementEdo::ACTIONS];
 
     private static function record(string $kind,int $id): array
     {
         return match($kind) {
-            'contract'=>Access::contract($id,2),
+            'contract','termination'=>Access::contract($id,2),
             'document'=>Access::document($id,2),
             default=>throw new RuntimeException('Неизвестный вид пакета.',403),
         };
@@ -101,6 +101,7 @@ final class PacketEdoDelivery
         $id=(int)($input['id'] ?? 0);
         $record=self::record($kind,$id);
         Service::version($record,$input);
+        if ($kind==='termination') return self::reserveTermination($db,$actor,$id,$record,$step,$input);
         $old=self::forPacket($db,$kind,$record,true);
         if ($step==='edo-status') {
             if (!self::canCheck($old)) throw new RuntimeException('Черновик Диадока ещё не подтверждён.',409);
@@ -161,6 +162,43 @@ final class PacketEdoDelivery
         return ['id'=>$id,'edo_intent'=>$intent];
     }
 
+    private static function reserveTermination(PDO $db,array $actor,int $id,array $record,string $step,array $input): array
+    {
+        if ($actor['role']!=='accountant') throw new RuntimeException('Черновик соглашения доступен бухгалтеру.',403);
+        FileOrder::lock($db);
+        $payload=TerminationAgreementEdo::payload($db,$record);
+        $old=self::latest($db,'termination',$id,true);
+        $same=$old && hash_equals($old['baseline_hash'],hash('sha256',Importer::canonicalJson($payload)));
+        if ($step==='edo-status') {
+            if (!$same || !self::canCheck($old)) throw new RuntimeException('Нет черновика для этой редакции соглашения.',409);
+            return ['id'=>$id,'edo_intent'=>$old['id'],'edo_check'=>true];
+        }
+        if (TerminationAgreementEdo::archive($db,$payload['attachments'][0]['sha256'])) {
+            throw new RuntimeException('Этот файл уже найден в исходящих Диадока. Откройте карточку соглашения.',409);
+        }
+        if ($old && in_array($old['status'],['claimed','unknown'],true)) {
+            throw new RuntimeException('Сначала проверьте результат прежней попытки в Диадоке.',409);
+        }
+        if ($old && in_array($old['status'],['draft','accepted'],true) && !$same) {
+            throw new RuntimeException('В Диадоке уже есть другая редакция. Проверьте прежний документ.',409);
+        }
+        if (($input['confirmed']??null)!=='1') {
+            throw new RuntimeException('Подтвердите проверку черновиков и исходящих в Диадоке.',422);
+        }
+        if ($same) {
+            if ($old['status']==='failed') self::store($db,$old['id'],'prepared',[]);
+            return ['id'=>$id,'edo_intent'=>$old['id']];
+        }
+        $intent=bin2hex(random_bytes(16));
+        $hash=hash('sha256',Importer::canonicalJson($payload));
+        $key='rental-edo:termination:'.$id.':'.$hash;
+        $db->prepare("INSERT INTO rental_delivery_intents
+            (id,request_key,provider,operation,entity_type,entity_id,entity_version,baseline_hash,actor_id,payload_json,status)
+            VALUES (?,?,'diadoc',?,'termination',?,?,?,?,?,'prepared')")
+            ->execute([$intent,$key,self::OPERATION,$id,$record['version'],$hash,$actor['id'],Importer::json($payload)]);
+        return ['id'=>$id,'edo_intent'=>$intent];
+    }
+
     private static function intent(PDO $db,string $id): array
     {
         $q=$db->prepare("SELECT * FROM rental_delivery_intents WHERE id=? AND provider='diadoc' AND operation=? FOR UPDATE");
@@ -171,6 +209,15 @@ final class PacketEdoDelivery
     private static function verify(PDO $db,array $intent,array $record,array $payload,bool $check=false): void
     {
         $kind=$intent['entity_type'];
+        if ($kind==='termination') {
+            $current=TerminationAgreementEdo::payload($db,$record);
+            if (!hash_equals($intent['baseline_hash'],hash('sha256',Importer::canonicalJson($current)))
+                || Importer::canonicalJson($current)!==Importer::canonicalJson($payload)
+                || (!$check && TerminationAgreementEdo::archive($db,$current['attachments'][0]['sha256']))) {
+                throw new RuntimeException('Согласованное соглашение или его состояние в Диадоке изменилось.',409);
+            }
+            return;
+        }
         if (!hash_equals($intent['baseline_hash'],hash('sha256',Importer::canonicalJson($payload)))
             || (int)$record['version']!==(int)$intent['entity_version']
             || ($record['status']!=='approved' && !self::activeUnsignedContract($kind,$record))) {
@@ -194,9 +241,12 @@ final class PacketEdoDelivery
     public static function notice(?array $intent): string
     {
         $observation=json_decode($intent['receipt_json'] ?? 'null',true)['observation']['status'] ?? null;
-        if (($intent['entity_type']??null)==='contract') {
+        if (in_array($intent['entity_type']??null,['contract','termination'],true)) {
             if ($observation==='rejected') return 'Контрагент отказал в подписи в Диадоке.';
             if ($observation==='revoked') return 'Пакет аннулирован в Диадоке.';
+        }
+        if (($intent['entity_type']??null)==='termination' && $observation==='signed') {
+            return 'Диадок подтвердил подписи. Приложите подписанный файл к соглашению.';
         }
         return match($intent['status'] ?? '') {
             'draft'=>'Пакет в черновиках Диадока. Проверьте и отправьте его из Диадока.',
@@ -245,8 +295,8 @@ final class PacketEdoDelivery
             $record=self::record($kind,(int)$intent['entity_id']);
             if ($check) {
                 if (!self::canCheck($intent)) throw new RuntimeException('Черновик Диадока ещё не подтверждён.',409);
-                $intent['check_signature']=self::activeUnsignedContract($kind,$record);
-                if ($record['status']==='approved' || self::activeUnsignedContract($kind,$record)) {
+                $intent['check_signature']=$kind==='termination' || self::activeUnsignedContract($kind,$record);
+                if ($kind==='termination' || $record['status']==='approved' || self::activeUnsignedContract($kind,$record)) {
                     self::verify($db,$intent,$record,self::payload($intent),true);
                 }
             } elseif ($intent['status']==='prepared') {
@@ -271,9 +321,10 @@ final class PacketEdoDelivery
         $execute=$transport ?? static fn(Closure $work)=>YakovlevDiadocApi::rentalDrafts($work);
         try {
             $contractCheck=$intent['check_signature']??false;
-            $result=$execute(static function(YakovlevDiadocApi $api) use ($check,$contractCheck,$id,$payload,$receipt,$mark,$persist): mixed {
+            $termination=$intent['entity_type']==='termination';
+            $result=$execute(static function(YakovlevDiadocApi $api) use ($check,$contractCheck,$termination,$id,$payload,$receipt,$mark,$persist): mixed {
                 return $check?$api->rentalDraftStatus($receipt,$payload['attachments'],$contractCheck?'contract':null)
-                    :$api->createRentalDraft($id,$payload['recipient'],$payload['attachments'],$mark,$persist);
+                    :$api->createRentalDraft($id,$payload['recipient'],$payload['attachments'],$mark,$persist,allowWord:$termination);
             });
         } catch (Throwable $error) {
             if ($check) throw $error;
@@ -300,7 +351,7 @@ final class PacketEdoDelivery
                 return 'Пакет ещё в черновиках Диадока.';
             }
             if ($contractCheck) {
-                $contract=self::record('contract',(int)$current['entity_id']);
+                $contract=self::record($current['entity_type'],(int)$current['entity_id']);
                 self::verify($db,$current,$contract,$payload,true);
                 $checked=AddendumEdoStatus::observed($receipt,$result);
                 $checked['accepted']=true;
