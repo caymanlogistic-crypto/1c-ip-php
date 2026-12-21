@@ -1,0 +1,43 @@
+name: Deploy 1C-IP to new server
+run-name: Deploy 1C-IP ${{ inputs.source_sha }} from build ${{ inputs.source_run }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Actions run that built the source
+        required: true
+        type: string
+      source_attempt:
+        description: Attempt that passed the build
+        required: true
+        type: string
+      source_sha:
+        description: Exact main commit
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  deploy_new:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ipphp-new-server
+      cancel-in-progress: false
+    environment: new-server
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Publish checked code on new server
+        env:
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          DEPLOY_HOST: ${{ secrets.NATIVE_DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.NATIVE_DEPLOY_PORT }}
+          DEPLOY_KNOCK: ${{ secrets.NATIVE_DEPLOY_KNOCK }}
+          DEPLOY_KEY: ${{ secrets.NATIVE_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.NATIVE_DEPLOY_KNOWN_HOSTS }}
+        run: bash .github/deploy-native.sh ip "$SOURCE_RUN" "$SOURCE_ATTEMPT" "$SOURCE_SHA"
