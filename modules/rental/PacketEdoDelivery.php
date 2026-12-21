@@ -57,6 +57,22 @@ final class PacketEdoDelivery
         return $q->fetch(PDO::FETCH_ASSOC) ?: null;
     }
 
+    public static function forPacket(PDO $db,string $kind,array $record,bool $lock=false): ?array
+    {
+        $id=(int)$record['id'];
+        $intent=self::latest($db,$kind,$id,$lock);
+        if (!$intent || !self::activeUnsignedContract($kind,$record)
+            || (int)$intent['entity_version']>=(int)$record['version']) return $intent;
+
+        $revision=ContractRevision::state($db,$id);
+        if (empty($revision['retain_occupancy'])
+            || (int)($revision['from_version']??0)!==(int)$intent['entity_version']
+            || (int)($revision['version']??0)!==(int)$intent['entity_version']+1
+            || (int)($revision['version']??0)>(int)$record['version']) return $intent;
+
+        return self::confirmedContractEnd($intent) ? null : $intent;
+    }
+
     public static function payload(array $intent): array
     {
         return json_decode($intent['payload_json'],true,128,JSON_THROW_ON_ERROR);
@@ -85,7 +101,7 @@ final class PacketEdoDelivery
         $id=(int)($input['id'] ?? 0);
         $record=self::record($kind,$id);
         Service::version($record,$input);
-        $old=self::latest($db,$kind,$id,true);
+        $old=self::forPacket($db,$kind,$record,true);
         if ($step==='edo-status') {
             if (!self::canCheck($old)) throw new RuntimeException('Черновик Диадока ещё не подтверждён.',409);
             return ['id'=>$id,'edo_intent'=>$old['id'],'edo_check'=>true];
@@ -107,6 +123,11 @@ final class PacketEdoDelivery
         }
         if ($old && in_array($old['status'],['claimed','unknown'],true)) {
             throw new RuntimeException('Сначала проверьте результат прежней попытки в Диадоке.',409);
+        }
+        if ($old && self::activeUnsignedContract($kind,$record)
+            && (int)$old['entity_version']!==(int)$record['version']
+            && in_array($old['status'],['draft','accepted'],true)) {
+            throw new RuntimeException('Сначала проверьте прежний пакет в Диадоке.',409);
         }
         if ($old && (int)$old['entity_version']===(int)$record['version']) {
             $payload=self::payload($old);
@@ -195,7 +216,12 @@ final class PacketEdoDelivery
     public static function endedForRevision(PDO $db,array $contract): bool
     {
         $intent=self::latest($db,'contract',(int)$contract['id']);
-        if (!$intent || $intent['status']!=='accepted' || (int)$intent['entity_version']!==(int)$contract['version']) return false;
+        return $intent && (int)$intent['entity_version']===(int)$contract['version'] && self::confirmedContractEnd($intent);
+    }
+
+    private static function confirmedContractEnd(array $intent): bool
+    {
+        if ($intent['status']!=='accepted') return false;
         $payload=self::payload($intent);
         $receipt=Importer::decodeExact($intent['receipt_json']??'{}');
         $observation=$receipt['observation']??[];

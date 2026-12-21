@@ -7,6 +7,7 @@ set_exception_handler(static function(Throwable $error): void {
 });
 
 use App\{Auth, DB, PagePolicy};
+use Modules\Integrations\YakovlevDiadocApi;
 use Modules\Rental\{AccountantReviewCard, ContractPacketNext, ContractReviewFiles, Controller, DirectoryDetails, Documents, FileOrder, Importer, InitialInvoice, InitialInvoiceCard, LeasePaymentTerms, LegalHandoff, LegalReview, NativePacket, PacketEdoDelivery, PacketSendCard, PartyDeliveryChannel, PartyLegalReview, Service, SourceCards, WorkflowEvents};
 use Modules\Rental\{AddendumController, ApprovalRegistry, Evidence, ExpiryNotice, ExpiryNoticeCard, ManagerPacketReview, ManagerPacketReviewCard};
 
@@ -210,10 +211,91 @@ try {
     check(str_contains(ContractPacketNext::party(),'data-onec-subject'),'Counterparty operation is scoped to the approved contract.');
     $active=record($id);
     check(str_contains(PacketSendCard::render('contract',$active),'Сохранить в черновиках Диадока'),'An unsigned active contract can open the EDO draft form.');
-    $binding=NativePacket::current($db,'contract',$id,Auth::user(),'prepare')['b_packet'];
-    $edo=command('contract.edo-draft',['id'=>$id,'version'=>$active['version'],'send_packet_sha'=>$binding['sha256']]);
-    check(PacketEdoDelivery::latest($db,'contract',$id)['id']===$edo['edo_intent'] && record($id)===$active,
+    $currentPacket=NativePacket::current($db,'contract',$id,Auth::user(),'prepare');
+    $draftInput=['id'=>$id,'version'=>$active['version'],'send_packet_sha'=>$currentPacket['b_packet']['sha256']];
+    $oldVersion=(int)$active['version']-2;
+    DirectoryDetails::store($db,'contract_revision',$id,[
+        'from_version'=>$oldVersion,'version'=>$oldVersion+1,'retain_occupancy'=>true,
+    ]);
+    $priorId=bin2hex(random_bytes(16));
+    $priorPayload=['binding'=>['version'=>$oldVersion],'invoice_ids'=>[]];
+    $priorReceipt=['draft_id'=>'prior-draft','outgoing_id'=>'prior-message',
+        'observation'=>['status'=>'rejected','entity_id'=>'prior-pdf','outgoing_id'=>'prior-message']];
+    $db->prepare("INSERT INTO rental_delivery_intents
+        (id,request_key,provider,operation,entity_type,entity_id,entity_version,baseline_hash,actor_id,payload_json,status,receipt_json)
+        VALUES (?,?,'diadoc',?,'contract',?,?,?,?,?,'accepted',?)")->execute([
+        $priorId,$priorId,PacketEdoDelivery::OPERATION,$id,$oldVersion,
+        hash('sha256',Importer::canonicalJson($priorPayload)),Auth::user()['id'],
+        Importer::json($priorPayload),Importer::json($priorReceipt),
+    ]);
+    $updateReceipt=$db->prepare('UPDATE rental_delivery_intents SET receipt_json=? WHERE id=?');
+    $updateReceipt->execute([Importer::json(array_replace($priorReceipt,[
+        'observation'=>array_replace($priorReceipt['observation'],['status'=>'sent']),
+    ])),$priorId]);
+    denied(fn()=>command('contract.edo-draft',$draftInput),'Сначала проверьте прежний пакет',409);
+    check(str_contains(PacketSendCard::render('contract',$active),'Проверить отправку в ЭДО'),
+        'A previous packet awaiting signature still blocks a new draft.');
+    $updateReceipt->execute([Importer::json($priorReceipt),$priorId]);
+    $sendCard=PacketSendCard::render('contract',$active);
+    check(str_contains($sendCard,'Сохранить в черновиках Диадока') && !str_contains($sendCard,'Проверить отправку в ЭДО')
+        && str_contains($sendCard,$currentPacket['file']['id']),'A rejected earlier packet does not hide the draft action for the reapproved file.');
+    denied(fn()=>command('contract.edo-status',$draftInput),'Черновик Диадока ещё не подтверждён',409);
+    $edo=command('contract.edo-draft',$draftInput);
+    $intent=PacketEdoDelivery::latest($db,'contract',$id);
+    check($intent['id']===$edo['edo_intent'] && record($id)===$active,
         'The draft intent uses the approved version and leaves the active contract intact.');
+    $currentAttachment=PacketEdoDelivery::payload($intent)['attachments'][0];
+    check($currentAttachment['sha256']===$currentPacket['file']['sha256'],'The draft uses the exact reapproved file.');
+    $buyer='00000000-0000-0000-0000-000000000002';
+    $draftId='00000000-0000-0000-0000-000000000007';
+    $draftMessage=null;
+    $posts=0;
+    $exchange=static function(string $method,string $url,array $headers,?string $body) use (
+        $buyer,$draftId,$currentAttachment,&$draftMessage,&$posts
+    ): array {
+        $path=parse_url($url,PHP_URL_PATH);
+        if ($path==='/connect/token') return [200,['token_type'=>'Bearer','access_token'=>'fixture']];
+        if ($path==='/GetMyOrganizations') return [200,['Organizations'=>[[
+            'Inn'=>'390613939405','FnsParticipantId'=>'2BM-390613939405-202201010000000000000',
+            'Boxes'=>[['BoxIdGuid'=>YakovlevDiadocApi::SELLER_BOX]],
+        ]]]];
+        if ($path==='/V3/GetCounteragents') return [200,['Counteragents'=>[['CurrentStatus'=>'IsMyCounteragent','Organization'=>[
+            'Inn'=>'7701234560','Kpp'=>'770101001','IsActive'=>true,'Boxes'=>[['BoxIdGuid'=>$buyer]],
+        ]]]]];
+        if ($path==='/V3/PostMessage') {
+            $payload=json_decode($body,true,512,JSON_THROW_ON_ERROR);
+            $content=$payload['DocumentAttachments'][0]['SignedContent']['Content'];
+            check($method==='POST' && $payload['IsDraft']===true && count($payload['DocumentAttachments'])===1
+                && hash('sha256',base64_decode($content,true))===$currentAttachment['sha256'],'Only the approved attachment may be sent to the draft endpoint.');
+            $posts++;
+            $draftMessage=['IsDraft'=>true,'MessageId'=>$draftId,'FromBoxId'=>YakovlevDiadocApi::SELLER_BOX,'ToBoxId'=>$buyer,
+                'Entities'=>[['EntityType'=>'Attachment','FileName'=>$currentAttachment['filename'],
+                    'NeedRecipientSignature'=>true,'Content'=>['Data'=>$content]]]];
+            return [200,$draftMessage];
+        }
+        if ($path==='/V6/GetMessage' && $method==='GET') return [200,$draftMessage];
+        throw new LogicException('Unexpected Diadoc request: '.$method.' '.$path);
+    };
+    $api=(Closure::bind(static function(Closure $exchange): YakovlevDiadocApi {
+        $api=new YakovlevDiadocApi(['client_id'=>YakovlevDiadocApi::CLIENT,'client_secret'=>'fixture','refresh_token'=>'fixture'],
+            APP_ROOT.self::RENTAL_DRAFT_JOURNAL,$exchange,true);
+        $api->authorize();
+        return $api;
+    },null,YakovlevDiadocApi::class))($exchange);
+    $transport=static fn(Closure $work)=>$work($api);
+    PacketEdoDelivery::run($edo['edo_intent'],false,$transport);
+    $currentIntent=PacketEdoDelivery::latest($db,'contract',$id);
+    check($currentIntent['status']==='draft' && json_decode($currentIntent['receipt_json'],true)['draft_id']===$draftId,
+        'The current approval has a verified draft receipt.');
+    check(command('contract.edo-status',$draftInput)['edo_intent']===$currentIntent['id'],
+        'Checking the new draft targets the current version.');
+    check(command('contract.edo-draft',$draftInput)['edo_intent']===$currentIntent['id'],'Retry must use the current draft intent.');
+    PacketEdoDelivery::run($edo['edo_intent'],false,$transport);
+    check($posts===1,'Retry must not create another draft.');
+    $priorQuery=$db->prepare('SELECT receipt_json FROM rental_delivery_intents WHERE id=?');
+    $priorQuery->execute([$priorId]);
+    check(Importer::canonicalJson(json_decode($priorQuery->fetchColumn(),true))===Importer::canonicalJson($priorReceipt),
+        'Keep the earlier refusal unchanged.');
     actor('manager');
     denied(fn()=>ContractPacketNext::page(),'доступны бухгалтеру',403);
     $db->exec('ROLLBACK TO SAVEPOINT packet_next');
