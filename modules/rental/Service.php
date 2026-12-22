@@ -110,6 +110,7 @@ final class Service {
         }
         return match ($action) {
             FinalSettlement::SUBMIT_AGREEMENT => 'rental.write',
+            FinalSettlement::ACCOUNTANT_RETURN_AGREEMENT => 'finance.write',
             FinalSettlement::REVIEW_AGREEMENT, FinalSettlement::RETURN_AGREEMENT => 'rental.approve.legal',
             'contract.legal', 'contract.forward', 'template.edit', OwnerWordTemplates::REPLACE, 'document.legal', 'reconcile.legal' => 'rental.approve.legal', 'contract.packet', 'contract.send', 'contract.close', 'document.packet', 'document.apply', 'payment.allocate', 'payment.create', 'invoice.issue', InvoiceBatch::SAVE, RentInvoiceRelease::RESUME, RentInvoiceRelease::ROLLBACK, InvoiceCycle::SAVE, 'organization.save', 'organization.bank.save', 'reconcile.finance' => 'finance.write', 'template.approve', 'party.unblock' => 'rental.approve.executive', default => match ($actor['role']) {
                 'lawyer' => 'rental.approve.legal', 'accountant' => 'finance.write', 'director' => 'rental.approve.executive', default => 'rental.write'

@@ -22,7 +22,8 @@ final class FinalSettlement
     public const SUBMIT_AGREEMENT='closing.submit-agreement';
     public const REVIEW_AGREEMENT='closing.review-agreement';
     public const RETURN_AGREEMENT='closing.return-agreement';
-    public const AGREEMENT_ACTIONS=[self::SUBMIT_AGREEMENT,self::REVIEW_AGREEMENT,self::RETURN_AGREEMENT];
+    public const ACCOUNTANT_RETURN_AGREEMENT='closing.accountant-return-agreement';
+    public const AGREEMENT_ACTIONS=[self::SUBMIT_AGREEMENT,self::REVIEW_AGREEMENT,self::RETURN_AGREEMENT,self::ACCOUNTANT_RETURN_AGREEMENT];
     public const ACTIONS=[self::TERMS,self::CONTINUATION,self::FINANCE,self::AGREEMENT,...self::AGREEMENT_ACTIONS];
     public const VARIABLES=['open'=>'Открытый расчёт','counted'=>'Сумма подтверждена','exempt'=>'Не применяется по подтверждённому основанию'];
     public const AGREEMENT_STATES=['signed'=>'Отдельное соглашение подписано','not_required'=>'Отдельное соглашение не требуется','unresolved'=>'Применимость требует решения'];
@@ -97,12 +98,30 @@ final class FinalSettlement
         $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
     }
 
+    public static function agreementActionRole(string $action): string
+    {
+        return match($action) {
+            self::SUBMIT_AGREEMENT=>'manager',
+            self::ACCOUNTANT_RETURN_AGREEMENT=>'accountant',
+            default=>'lawyer',
+        };
+    }
+
+    public static function agreementActionAllowed(string $action,?array $progress): bool
+    {
+        return match($action) {
+            self::SUBMIT_AGREEMENT=>in_array($progress['state'] ?? '',['draft','returned'],true),
+            self::ACCOUNTANT_RETURN_AGREEMENT=>!empty($progress['accountant_return']),
+            default=>($progress['state'] ?? '')==='legal',
+        };
+    }
+
     private static function reviewAgreement(PDO $db,array $actor,string $action,array $contract,array $input): array
     {
         $manager=$action===self::SUBMIT_AGREEMENT;
-        Service::roles([$manager?'manager':'lawyer']);
+        Service::roles([self::agreementActionRole($action)]);
         $progress=self::agreementProgress($db,$contract);
-        if (!in_array($progress['state'] ?? '',$manager?['draft','returned']:['legal'],true)) {
+        if (!self::agreementActionAllowed($action,$progress)) {
             throw new RuntimeException('Этап соглашения изменился. Откройте карточку заново.',409);
         }
         $file=self::draftFile($db,$contract);
@@ -112,7 +131,7 @@ final class FinalSettlement
         }
         Evidence::integrity($file);
         $comment=DirectoryDetails::text($input,'comment',1500);
-        if ($action===self::RETURN_AGREEMENT && $comment==='') {
+        if (!$manager && $action!==self::REVIEW_AGREEMENT && $comment==='') {
             throw new RuntimeException('Укажите, что нужно исправить.',422);
         }
         $id=(int)$contract['id'];
