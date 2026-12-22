@@ -224,7 +224,14 @@ try {
     $version=(int)$current['version'];
     rejected(fn()=>$command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1']),'Недостаточно');
     verify(!str_contains(FinalSettlementCard::agreementCard($current),'Создать черновик в Диадоке'),'Lawyer must not see the draft control.');
+    $returnAction=FinalSettlement::ACCOUNTANT_RETURN_AGREEMENT;
+    rejected(fn()=>$command($returnAction,$version,['file_id'=>$replacement,'comment'=>'Указать дату']),'Недостаточно');
+    verify(!str_contains(FinalSettlementCard::agreementCard($current),'Вернуть на доработку'),'Lawyer must not see the accountant return control.');
     useRole($db,'accountant');
+    verify(str_contains(FinalSettlementCard::agreementCard($current),'Вернуть на доработку')
+        && str_contains(FinalSettlementCard::action($current,$returnAction),'Что нужно исправить'),
+        'Accountant needs the return control and its comment form.');
+    rejected(fn()=>$command($returnAction,$version,['file_id'=>$replacement,'comment'=>'  ']),'Укажите, что нужно исправить');
     verify(str_contains(FinalSettlementCard::agreementCard($current),'Создать черновик в Диадоке'),'Accountant needs the draft control.');
     rejected(fn()=>$command(TerminationAgreementEdo::DRAFT,$version),'Подтвердите проверку');
 
@@ -243,13 +250,38 @@ try {
         'The exact archived outgoing original must resolve the apparent legal queue task.');
     verify(!str_contains(FinalSettlementCard::agreementCard($current),'Создать черновик в Диадоке'),'The archive match must hide the draft control.');
     rejected(fn()=>$command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1']),'уже найден');
+    rejected(fn()=>$command($returnAction,$version,['file_id'=>$replacement,'comment'=>'Указать дату']),'Этап соглашения изменился');
     $db->prepare("UPDATE external_files SET provenance='native' WHERE id=?")->execute([$original]);
+
+    $returnInput=['id'=>$old,'version'=>$version,'file_id'=>$replacement,'comment'=>'Указать дату передачи',
+        'command_key'=>bin2hex(random_bytes(16))];
+    $returned=Service::command($returnAction,$returnInput);
+    verify(Service::command($returnAction,$returnInput)===$returned,'A repeated return must reuse its receipt.');
+    $afterReturn=Service::get($db,'contracts',$old);
+    $progress=FinalSettlement::agreementProgress($db,$afterReturn);
+    verify($progress['state']==='returned' && $progress['owner']==='manager'
+        && $progress['review']['comment']===$returnInput['comment'] && $progress['review']['sha256']===$replacementHash,
+        'Return must preserve the attached file and hand the comment to the manager.');
+    verify($afterReturn['status']===$current['status'] && $afterReturn['finish_date']===$current['finish_date']
+        && $afterReturn['amount']===$current['amount'] && (int)$afterReturn['version']===$version+1
+        && !PacketEdoDelivery::latest($db,'termination',$old),
+        'Returning the agreement must leave contract terms unchanged and create no delivery intent.');
+    useRole($db,'manager');
+    $_GET=['flag'=>'mine','q'=>$oldNumber];
+    verify(str_contains(ApprovalRegistry::page(),$returnInput['comment']),'Manager must see the accountant comment in their queue.');
+    $command(FinalSettlement::SUBMIT_AGREEMENT,$version+1,['file_id'=>$replacement]);
+    useRole($db,'lawyer');
+    $command(FinalSettlement::REVIEW_AGREEMENT,$version+2,['file_id'=>$replacement]);
+    useRole($db,'accountant');
+    $current=Service::get($db,'contracts',$old)+['party_name'=>'Учебный прежний арендатор 80'];
+    $version=(int)$current['version'];
     $result=$command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1']);
     verify($command(TerminationAgreementEdo::DRAFT,$version,['confirmed'=>'1'])===$result,'A second command must reuse the prepared intent.');
     $intent=PacketEdoDelivery::latest($db,'termination',$old);
     $attachment=PacketEdoDelivery::payload($intent)['attachments'][0];
     verify($attachment['sha256']===$replacementHash && $intent['status']==='prepared','Only the exact approved file may be prepared.');
-    echo "PASS: accountant controls, exact outgoing archive match and duplicate guard.\n";
+    rejected(fn()=>$command($returnAction,$version,['file_id'=>$replacement,'comment'=>'Указать дату']),'Этап соглашения изменился');
+    echo "PASS: accountant return and comment, manager resubmission, archive match and duplicate guard.\n";
 
     $draftId='33333333-3333-4333-8333-333333333333';
     $sentId='44444444-4444-4444-8444-444444444444';

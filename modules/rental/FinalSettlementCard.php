@@ -17,6 +17,7 @@ final class FinalSettlementCard
         FinalSettlement::SUBMIT_AGREEMENT=>'Передать проект юристу',
         FinalSettlement::REVIEW_AGREEMENT=>'Согласовать проект соглашения',
         FinalSettlement::RETURN_AGREEMENT=>'Вернуть проект менеджеру',
+        FinalSettlement::ACCOUNTANT_RETURN_AGREEMENT=>'Вернуть на доработку',
         ReturnAct::RECORD_ONE=>'Односторонний акт возврата',
     ];
 
@@ -156,6 +157,9 @@ final class FinalSettlementCard
                 .self::link($id,FinalSettlement::RETURN_AGREEMENT).'</div>';
         }
         if ($user['role']==='accountant' && Auth::can('finance.write')) {
+            if ($draft && FinalSettlement::agreementActionAllowed(FinalSettlement::ACCOUNTANT_RETURN_AGREEMENT,$progress)) {
+                $body.='<div class="demo-row">'.self::link($id,FinalSettlement::ACCOUNTANT_RETURN_AGREEMENT).'</div>';
+            }
             if (!empty($progress['draft'])) {
                 $body.=Controller::form(TerminationAgreementEdo::DRAFT,$id,(int)$contract['version'],
                     self::confirm('Проверил черновики и исходящие Диадока. Этого соглашения там нет.'),
@@ -276,9 +280,9 @@ final class FinalSettlementCard
         $id=(int)$contract['id'];
         Access::contract($id,2);
         PagePolicy::requireCommand($action);
-        $role=match($action) {
+        $role=in_array($action,FinalSettlement::AGREEMENT_ACTIONS,true)?FinalSettlement::agreementActionRole($action):match($action) {
             FinalReview::RETURN_FINANCE,FinalSettlement::FINANCE,FinalSettlement::APPROVE_FINANCE=>'accountant',
-            FinalReview::RETURN_LEGAL,FinalSettlement::AGREEMENT,FinalSettlement::REVIEW_AGREEMENT,FinalSettlement::RETURN_AGREEMENT=>'lawyer',
+            FinalReview::RETURN_LEGAL,FinalSettlement::AGREEMENT=>'lawyer',
             default=>'manager',
         };
         Service::roles([$role]);
@@ -292,12 +296,15 @@ final class FinalSettlementCard
         if (in_array($action,FinalSettlement::AGREEMENT_ACTIONS,true)) {
             $draft=FinalSettlement::draftFile(DB::pdo(),$contract) ?? throw new RuntimeException('Приложите проект соглашения.',409);
             $progress=FinalSettlement::agreementProgress(DB::pdo(),$contract);
-            if (!in_array($progress['state'] ?? '',$role==='manager'?['draft','returned']:['legal'],true)) {
+            if (!FinalSettlement::agreementActionAllowed($action,$progress)) {
                 throw new RuntimeException('Этап соглашения изменился. Откройте карточку заново.',409);
             }
             $fields='<div class="demo-row">'.Controller::link('/rental/download?id='.$draft['id'],$draft['filename']).'</div>'
                 .PremisesActsCard::hidden('file_id',$draft['id'])
-                .Controller::input('comment','Комментарий к проекту','', 'text',$action===FinalSettlement::RETURN_AGREEMENT);
+                .($action===FinalSettlement::ACCOUNTANT_RETURN_AGREEMENT
+                    ? '<label class="field"><span class="field-label">Что нужно исправить</span>'
+                        .'<textarea class="field-input" name="comment" rows="4" maxlength="1500" required></textarea></label>'
+                    : Controller::input('comment','Комментарий к проекту','', 'text',$action===FinalSettlement::RETURN_AGREEMENT));
             $label=self::TITLES[$action];
         } elseif (in_array($action,FinalReview::ACTIONS,true)) {
             $fields='<label class="field"><span class="field-label">Комментарий необязателен</span>'

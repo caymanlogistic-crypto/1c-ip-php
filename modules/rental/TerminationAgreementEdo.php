@@ -65,7 +65,8 @@ final class TerminationAgreementEdo
             return ['state'=>'signing','stage'=>'Передать на подпись лично','owner'=>'manager'];
         }
         $mode=PartyDeliveryChannel::read($db,$partyId)['mode'];
-        return ['state'=>'ready_to_send','stage'=>'Готово к отправке','owner'=>'accountant','draft'=>$mode!=='email'];
+        return ['state'=>'ready_to_send','stage'=>'Готово к отправке','owner'=>'accountant','draft'=>$mode!=='email',
+            'accountant_return'=>($intent['status'] ?? null)!=='prepared'];
     }
 
     private static function outgoingPosition(string $status): array
