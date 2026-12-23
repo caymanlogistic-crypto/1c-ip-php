@@ -10,6 +10,11 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+if __package__:
+    from .native_receipt import MAX_RECEIPT_BYTES, validate_native_receipt
+else:
+    from native_receipt import MAX_RECEIPT_BYTES, validate_native_receipt
+
 REPO = 'caymanlogistic-crypto/1c-ip-php'
 WORKFLOW = 'staging.yml'
 MARKER = '<!-- ipphp-merge-queue-v1 '
@@ -128,9 +133,22 @@ def validate_receipt(raw, sha):
     return receipt
 
 
+def native_artifact_receipt(raw, sha, run_id, run_attempt):
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if archive.namelist() != ['deployment.json'] or archive.getinfo('deployment.json').file_size > MAX_RECEIPT_BYTES:
+                raise QueueError('NATIVE_DEPLOYMENT_ARTIFACT_INVALID')
+            return validate_native_receipt(archive.read('deployment.json'), sha, run_id, run_attempt)
+    except (ValueError, KeyError, zipfile.BadZipFile):
+        raise QueueError('NATIVE_DEPLOYMENT_RECEIPT_MISMATCH') from None
+
+
 class Queue:
-    def __init__(self, api, sleep=time.sleep):
+    def __init__(self, api, sleep=time.sleep, deployment_target='docker'):
+        if deployment_target not in ('docker', 'native'):
+            raise QueueError('INVALID_IPPHP_DEPLOY_TARGET')
         self.api, self.sleep = api, sleep
+        self.deployment_target = deployment_target
 
     def pr(self, number):
         return self.api.request('GET', f'pulls/{number}')
@@ -187,12 +205,13 @@ class Queue:
         queued = [s for s in states if s['stage'] == 'queued']
         return sorted(active or queued, key=lambda s: (s['requested_at'], s['comment_id']))
 
-    def find_run(self, nonce):
+    def find_run(self, nonce, ref):
         runs = self.api.request('GET', f'actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=100')['workflow_runs']
-        return next((r for r in runs if r['display_title'] == nonce), None)
+        title = 'native:'+nonce if ref == 'main' and self.deployment_target == 'native' else nonce
+        return next((r for r in runs if r['display_title'] == title), None)
 
     def dispatch(self, ref, sha, nonce):
-        run = self.find_run(nonce)
+        run = self.find_run(nonce, ref)
         if run:
             return run['id']
         result = self.api.request('POST', f'actions/workflows/{WORKFLOW}/dispatches',
@@ -200,7 +219,7 @@ class Queue:
         if result and result.get('workflow_run_id'):
             return result['workflow_run_id']
         for _ in range(20):
-            run = self.find_run(nonce)
+            run = self.find_run(nonce, ref)
             if run:
                 return run['id']
             self.sleep(3)
@@ -223,19 +242,33 @@ class Queue:
                 if run['conclusion'] != 'success':
                     raise QueueError('WORKFLOW_FAILED_'+str(run_id))
                 if deployment:
-                    artifacts = self.api.request('GET', f'actions/runs/{run_id}/artifacts')['artifacts']
-                    artifact = next((a for a in artifacts if a['name'] == 'release-'+str(run_id) and not a['expired']), None)
-                    if not artifact:
-                        raise QueueError('DEPLOYMENT_ARTIFACT_REQUIRED')
-                    return validate_receipt(self.api.artifact(artifact['id']), sha)
+                    return self.deployment_receipt(run, run_id, sha)
                 return None
             self.sleep(POLL_SECONDS)
         raise QueueError('WORKFLOW_WAIT_TIMEOUT_'+str(run_id))
 
+    def deployment_receipt(self, run, run_id, sha):
+        native = self.deployment_target == 'native'
+        run_attempt = run.get('run_attempt')
+        name = f'release-native-{run_id}-{run_attempt}' if native else f'release-{run_id}'
+        if native and (run.get('id') != run_id or run.get('head_branch') != 'main'
+                or run.get('event') not in ('push', 'workflow_dispatch')
+                or not run.get('display_title', '').startswith('native:')
+                or type(run_attempt) is not int or run_attempt <= 0):
+            raise QueueError('NATIVE_DEPLOYMENT_RUN_MISMATCH')
+        artifacts = self.api.request('GET', f'actions/runs/{run_id}/artifacts')['artifacts']
+        matches = [a for a in artifacts if a['name'] == name and not a['expired']]
+        if len(matches) != 1:
+            raise QueueError('DEPLOYMENT_ARTIFACT_REQUIRED')
+        raw = self.api.artifact(matches[0]['id'])
+        return native_artifact_receipt(raw, sha, run_id, run_attempt) if native else validate_receipt(raw, sha)
+
     def baseline(self):
         sha = self.main_sha()
         runs = self.api.request('GET', f'actions/workflows/{WORKFLOW}/runs?branch=main&head_sha={sha}&per_page=100')['workflow_runs']
-        runs = [r for r in runs if r['head_sha'] == sha and r['event'] in ('push', 'workflow_dispatch')]
+        native = self.deployment_target == 'native'
+        runs = [r for r in runs if r['head_sha'] == sha and r['event'] in ('push', 'workflow_dispatch')
+                and r.get('display_title', '').startswith('native:') == native]
         if runs:
             self.wait_run(max(runs, key=lambda r: r['id'])['id'], sha, deployment=True)
         else:
@@ -299,13 +332,21 @@ class Queue:
         sha = state['merged_sha']
         if self.main_sha() != sha:
             raise QueueError('MAIN_CHANGED_OUTSIDE_QUEUE')
+        if state.get('deploy_target', self.deployment_target) != self.deployment_target:
+            raise QueueError('DEPLOY_TARGET_CHANGED_WITH_MERGED_RELEASE')
+        if 'deploy_target' not in state:
+            state['deploy_target'] = self.deployment_target
+            self.save(state, 'deploying')
         nonce = f"queue-{state['comment_id']}-deploy-{sha[:12]}"
         state['deploy_run'] = self.dispatch('main', sha, nonce)
         self.save(state, 'deploying')
         receipt = self.wait_run(state['deploy_run'], sha, deployment=True)
         if self.main_sha() != sha:
             raise QueueError('MAIN_CHANGED_OUTSIDE_QUEUE')
-        state['image_id'] = receipt['image_id']
+        if self.deployment_target == 'native':
+            state['deploy_run_attempt'] = receipt['run_attempt']
+        else:
+            state['image_id'] = receipt['image_id']
         self.save(state, 'done')
 
     def drain_one(self):
@@ -331,7 +372,7 @@ class Queue:
 
 def main():
     import sys
-    queue = Queue(GitHub())
+    queue = Queue(GitHub(), deployment_target=os.environ.get('IPPHP_DEPLOY_TARGET') or 'docker')
     if sys.argv[1:] == ['enqueue']:
         queue.enqueue(int(os.environ['QUEUE_PR']), os.environ['QUEUE_HEAD'],
                       os.environ['GITHUB_ACTOR'], os.environ['GITHUB_RUN_ID'])

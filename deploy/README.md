@@ -8,9 +8,19 @@
 
 Свой worktree → локальная проверка → кандидат пользователю → «выкладывай» → PR → `./Queue-PR.ps1 -PullRequest <номер>` → автоматические обновление/проверка/слияние/выкладка → проверка своего сценария.
 
-Новая .github/workflows/staging.yml сохраняет имя файла, но публикует только main (push либо точный workflow_dispatch очереди) через существующий environment ui. Task/codex-ветки и PR собираются в build без деплоя. Повторно используются UI_DEPLOY_SSH_KEY и DEPLOY_HOST/DEPLOY_KNOWN_HOSTS. Интеграционный ключ workflow не использует.
+`.github/workflows/staging.yml` публикует только main (push либо точный workflow_dispatch очереди). Task/codex-ветки и PR собираются в `build`. Цель задаёт переменная репозитория `IPPHP_DEPLOY_TARGET`. При пустом значении или `docker` общий сайт публикуется через прежний environment `ui` с `UI_DEPLOY_SSH_KEY` и `DEPLOY_HOST`/`DEPLOY_KNOWN_HOSTS`. Для `native` используется environment `new-server`.
 
 Receiver допускает только ui release с GitHub OIDC: repository/owner, refs/heads/main, точный commit/run_id, event=push/workflow_dispatch и .github/workflows/staging.yml@refs/heads/main. Staging/task/PR и второй target отвергаются. Сохранены проверка digest (SHA256 архива для старого протокола), OCI commit, точный image_id, server flock, highest-run и возврат предыдущего образа. Main concurrency group не отменяет выполняющийся деплой; перед отправкой проверяется актуальный main. Следующая задача не сливается до проверки предыдущей публикации; локальная работа остальных продолжается.
+
+## Публикация нативного рабочего сайта
+
+Сначала выложите поддержку переключения с текущей целью и проверьте подготовительную копию на Debian. Перед переключением завершите активную публикацию очереди и проверьте готовность рабочего экземпляра. Установите `IPPHP_DEPLOY_TARGET=native` в переменных репозитория и запустите `staging.yml` с точным текущим SHA main через `workflow_dispatch` либо запустите worker очереди для первой заявки. Worker сам запросит нативную публикацию текущего main, если для него есть только квитанция Docker. Для возврата к Docker дождитесь завершения активной публикации и согласуйте возврат сайта и данных, затем снимите переменную или поставьте `docker`.
+
+В режиме native сборка `image` и шаг `Build exact commit with reusable layers` сохраняют имена для проверки на хосте. После успешно завершившегося `image` обязательный job `native_site` сверяет head main и по штатному SSH с проверкой ключа хоста отправляет `release-production <run_id> <run_attempt> <sha>`. Команда `release` сохранена для подготовительной копии. Выкладка на старый сервер и автоматический запуск подготовительной выкладки пропускаются. Для `queue:done` нужен результат `native_site` из текущей попытки того же `staging.yml`.
+
+Хост возвращает в stdout единственный объект JSON с полями `schema=1`, `target=native`, `project=ip`, `stand=ui`, `commit`, `site_commit`, целыми `run_id` и `run_attempt`, а также булевыми `site_ready=true` и `database_ready=true`. `commit` и `site_commit` совпадают с SHA запроса. Publisher выдаёт квитанцию после проверки исходной сборки и актуального main, читающего HTTPS-запроса к рабочему vhost с доверенным сертификатом, проверки SQL в рабочей схеме, процесса и указателя активного выпуска. Внутренние имена, адреса, реквизиты подключения и данные диагностики остаются на хосте.
+
+Workflow проверяет stdout перед загрузкой `deployment.json` в artifact `release-native-<run_id>-<run_attempt>`. Worker сверяет artifact по метаданным текущей попытки GitHub, проверяет квитанцию повторно и останавливает очередь при любом расхождении. При сбое после merge повторите весь соответствующий run, чтобы успешный шаг сборки принадлежал той же попытке, что и публикация. Разбор инцидента и миграции данных выполняются отдельно.
 
 ## Тикеты в MAX
 
@@ -30,11 +40,11 @@ Receiver допускает только ui release с GitHub OIDC: repository/o
 ./Queue-PR.ps1 -PullRequest 15
 ```
 
-Быстрый просмотр заявки: `gh pr view <номер> --repo caymanlogistic-crypto/1c-ip-php --json labels,url`. Подробный stage, проверенный head, deploy_run и image_id находятся в комментарии Actions этого PR. Статус всего intake workflow может быть cancelled, если GitHub заменил ожидающий worker: durable ticket и очередь при этом сохраняются; ориентируйся на ticket.
+Быстрый просмотр заявки: `gh pr view <номер> --repo caymanlogistic-crypto/1c-ip-php --json labels,url`. Комментарий Actions содержит этап, проверенный head, `deploy_target`, `deploy_run` и `image_id` для Docker либо `deploy_run_attempt` для native. GitHub может заменить ожидающий worker. Сохранённая заявка остаётся в очереди.
 
 Эквивалент: `gh workflow run merge-queue.yml --repo caymanlogistic-crypto/1c-ip-php --ref main -f pr=15 -f head=<полный-одобренный-SHA>`. Существующие открытые PR автоматически не принимаются. Постановка проверяет право отправителя, открытый ready PR из этого репозитория в main и точное совпадение head. Изменённый после постановки код без нового запроса не сливается.
 
-Intake сохраняет ticket в комментарии Actions и ставит queue:ready до ожидания worker. Один worker concurrency `ipphp-merge-deploy-queue` выполняет весь цикл для одного PR: подтверждает доставку текущего main, обновляет ветку через GitHub (только merge существующего main), запускает сборку точного нового head, перепроверяет head/base, сливает и явно dispatch-ит публикацию main. Это важно: merge через GITHUB_TOKEN сам по себе не запускает push workflow. Первый GET нового run может кратковременно вернуть 404: выполняются до 8 коротких повторов только чтения статуса, без повторного dispatch/merge. Публикация проверяет expected_sha; receiver принимает только OIDC точного main workflow. Для перехода к следующему PR нужны успешный run и artifact с deployment.json, совпадающими commit/image_id, ui, database_ready и registry transport. Одного зелёного run с пропущенным деплоем недостаточно.
+Intake сохраняет ticket в комментарии Actions и ставит queue:ready до ожидания worker. Один worker concurrency `ipphp-merge-deploy-queue` выполняет весь цикл для одного PR: подтверждает доставку текущего main на выбранную цель, обновляет ветку через GitHub, запускает сборку точного head, перепроверяет head/base, сливает и явно запускает публикацию main. Merge через GITHUB_TOKEN сам по себе не запускает push workflow. При временном 404 повторяется только чтение статуса до восьми раз. Переход к следующему PR требует успешного run и квитанции выбранной цели. Docker сверяет commit, image_id, `ui`, `database_ready` и registry transport. Native сверяет commit, run, attempt и подтверждение активной версии сайта и рабочей БД.
 
 Обычный pull_request workflow запускается при opened/reopened; новые commits task/codex проверяются по push. Обновление ветки очередью проверяется явным exact-SHA workflow_dispatch, поэтому synchronize от GITHUB_TOKEN не создаёт лишний workflow с ручным approval. Worker будится по завершению публикации main и по собственным заявкам; обычные сборки чужих веток его не будят.
 
@@ -46,7 +56,7 @@ Intake сохраняет ticket в комментарии Actions и стави
 
 ## Доставка слоёв через приватный GHCR
 
-После успешной сборки main `staging.yml` запускает отдельный `deploy-new.yml` и сразу продолжает штатную доставку образа на старый сервер. В Actions у нового сервера отдельный результат. Окружение `new-server` разрешено только для main. Новый Debian сверяет успешную сборку исходного запуска и точный SHA main, выкладывает код и проверяет сайт. Миграции выполняются отдельно. Очередь слияний продолжает использовать результат штатной выкладки старого сайта.
+В режиме Docker после успешной сборки main `staging.yml` запускает отдельный `deploy-new.yml` для подготовительной копии и продолжает штатную доставку образа на старый сервер. Новый Debian сверяет успешную сборку исходного запуска и точный SHA main. Очередь слияний использует штатную квитанцию Docker. Миграции выполняются отдельно.
 
 Workflow публикует образ только для main (push или workflow_dispatch очереди) в `ghcr.io/caymanlogistic-crypto/1c-ip-php`. Task/PR проверяют сборку, но не публикуют образ, build cache или сайт. Main сохраняет registry build cache; метка SOURCE_COMMIT находится после runtime/vendor, поэтому они повторно используются при обычной правке кода.
 

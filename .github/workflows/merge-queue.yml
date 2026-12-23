@@ -59,4 +59,5 @@ jobs:
       - name: Update, check, merge and verify one publication
         env:
           GH_TOKEN: ${{ github.token }}
+          IPPHP_DEPLOY_TARGET: ${{ vars.IPPHP_DEPLOY_TARGET }}
         run: python3 deploy/merge_queue.py drain
