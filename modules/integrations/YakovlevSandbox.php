@@ -29,6 +29,7 @@ final class YakovlevSandbox
     ];
     private ?YakovlevTestProgress $progress = null;
     private ?\CurlHandle $handle = null;
+    private ?YakovlevCorporateEndpoint $corporateEndpoint = null;
 
     public function __construct(
         private array $profile,
@@ -42,7 +43,14 @@ final class YakovlevSandbox
         private readonly ?int $trainingAccountant=null,
         private readonly bool $readOnly=false,
         private readonly bool $variableExpense=false
-    ) {}
+    ) {
+        if ($production) $this->corporateEndpoint = YakovlevCorporateEndpoint::configured();
+    }
+
+    private static function productionBase(): string
+    {
+        return YakovlevCorporateEndpoint::configured()?->base ?? self::PRODUCTION_BASE;
+    }
 
     public function isTrainingAccountant(?array $user): bool
     {
@@ -138,7 +146,7 @@ final class YakovlevSandbox
         $rent = $reference['rent']??[];
         $profile = array_key_exists('training_profile',$settings) ? $settings['training_profile'] : ($settings['profile']??null);
         if (($settings['scope']??null)!=='yakovlev-production-planex-training'
-            || ($settings['base']??null)!==self::PRODUCTION_BASE
+            || ($settings['base']??null)!==self::productionBase()
             || ($read['scope']??null)!=='yakovlev-get-only'
             || ($read['organization']??null)!==OnecMapping::ORGANIZATION
             || !is_string($settings['profile']??null) || $settings['profile']!==($read['profile']??null)
@@ -259,7 +267,7 @@ final class YakovlevSandbox
         $json=file_get_contents($path);
         $settings=$json===false ? null : json_decode($json,true,12);
         if (($settings['scope'] ?? null)!=='yakovlev-fixed-rent-invoice-draft'
-            || ($settings['period'] ?? null)!==$period || ($settings['base'] ?? null)!==self::PRODUCTION_BASE
+            || ($settings['period'] ?? null)!==$period || ($settings['base'] ?? null)!==self::productionBase()
             || !is_string($settings['profile'] ?? null) || !is_array($settings['contracts'] ?? null)) return [];
         return $settings;
     }
@@ -524,7 +532,9 @@ final class YakovlevSandbox
             $resource .= $posting ? '/Post' : '/Unpost';
             if ($posting) $query['PostingModeOperational'] = 'false';
         }
-        $url = ($this->production ? self::PRODUCTION_BASE : self::BASE).$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
+        $this->corporateEndpoint?->requireMethod($method);
+        $base = $this->corporateEndpoint?->base ?? ($this->production ? self::PRODUCTION_BASE : self::BASE);
+        $url = $base.$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
         $headers = ['Accept: application/json'];
         if ($body!==null) $headers[] = 'Content-Type: application/json';
         if ($version!==null) {
@@ -564,14 +574,14 @@ final class YakovlevSandbox
     private function send(string $method,string $url,array $headers,?array $body,?bool $posting,int $timeout): array
     {
         if ($this->exchange!==null) return ($this->exchange)($method,$url,$headers,$body);
-        // Reset request options. The handle can still reuse the demo connection opened by the access check.
+        // Reset request options while keeping the connection opened by the access check.
         $ch = $this->handle ??= curl_init();
         curl_reset($ch);
         $bytes = '';
         $opts = [
             CURLOPT_URL=>$url,CURLOPT_CUSTOMREQUEST=>$method,CURLOPT_HTTPAUTH=>CURLAUTH_BASIC,
             CURLOPT_USERNAME=>$this->profile['username'],CURLOPT_PASSWORD=>$this->profile['password'],
-            CURLOPT_HTTPHEADER=>$headers,CURLOPT_RESOLVE=>['1c.dltkmsk.ru:443:89.208.213.32'],
+            CURLOPT_HTTPHEADER=>$headers,
             CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_FOLLOWLOCATION=>false,
             CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT=>4,
             CURLOPT_TIMEOUT=>$timeout,
@@ -587,9 +597,16 @@ final class YakovlevSandbox
         }
         if ($body!==null) $opts[CURLOPT_POSTFIELDS] = OnecMapping::json($body);
         if ($posting!==null) $opts[CURLOPT_POSTFIELDS] = '';
-        if ($ca=Support::caFile()) $opts[CURLOPT_CAINFO] = $ca;
+        if ($this->corporateEndpoint !== null) {
+            $opts = $this->corporateEndpoint->curlOptions() + $opts;
+        } else {
+            $opts[CURLOPT_RESOLVE] = ['1c.dltkmsk.ru:443:89.208.213.32'];
+            if ($ca=Support::caFile()) $opts[CURLOPT_CAINFO] = $ca;
+        }
         curl_setopt_array($ch,$opts);
-        if (curl_exec($ch)===false || curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32') {
+        if (curl_exec($ch)===false || ($this->corporateEndpoint === null
+                ? curl_getinfo($ch,CURLINFO_PRIMARY_IP)!=='89.208.213.32'
+                : curl_getinfo($ch,CURLINFO_SSL_VERIFYRESULT)!==0)) {
             throw new \RuntimeException('ONEC_SANDBOX_NETWORK_'.curl_errno($ch));
         }
         $status = curl_getinfo($ch,CURLINFO_RESPONSE_CODE);

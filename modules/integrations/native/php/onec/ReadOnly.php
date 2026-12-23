@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 namespace NativeOnec;
+use Modules\Integrations\YakovlevCorporateEndpoint;
+
 require_once __DIR__.'/OnecProbe.php';
 require_once __DIR__.'/FreshRead.php';
 require_once __DIR__.'/PartySupplement.php';
@@ -24,6 +26,7 @@ final class Reader
         'issued_invoices'=>'Document_СчетФактураВыданный',
     ];
     private bool $yakovlev = false;
+    private ?YakovlevCorporateEndpoint $corporateEndpoint = null;
     private float $deadline;
     private int $bytes=0;
     public array $requests=[];
@@ -33,6 +36,7 @@ final class Reader
         if($error===null)return 'OK';
         $code=$error->getMessage();
         return in_array($code,['AUTH_REQUIRED','TIME_LIMIT','REQUEST_BUDGET','CA_FILE_UNAVAILABLE','RESPONSE_TOO_LARGE',
+            'YAKOVLEV_CORPORATE_CA_UNAVAILABLE',
             'NETWORK_OR_TLS_FAILED','VERIFIED_PIN_REQUIRED','SOURCE_HTTP_FAILED','READ_SCHEMA_OR_LIMIT',
             'READ_KEY_INVALID','READ_INPUT_REJECTED','READ_ROUTE_REJECTED'],true)?$code:'NATIVE_ERROR';
     }
@@ -50,10 +54,13 @@ final class Reader
         $budget=$GLOBALS['ONLINE_DEADLINE']??null;
         if(is_float($budget)&&is_finite($budget))$this->deadline=min($this->deadline,$budget);
     }
-    public static function yakovlev(string $username,string $password,?string $caFile=null): self
+    public static function yakovlev(
+        string $username, string $password, ?string $caFile = null, ?YakovlevCorporateEndpoint $corporateEndpoint = null
+    ): self
     {
         $reader = new self($username,$password,$caFile);
         $reader->yakovlev = true;
+        $reader->corporateEndpoint = $corporateEndpoint;
         $reader->deadline = hrtime(true)/1e9 + 90;
         return $reader;
     }
@@ -100,7 +107,9 @@ final class Reader
         if(count($this->requests)>=($this->yakovlev?102:12)||$this->bytes>=32*1024*1024)throw new \RuntimeException('REQUEST_BUDGET');
         $seconds=min($this->requestTimeout,$this->deadline-hrtime(true)/1e9);if($seconds<=0)throw new \RuntimeException('TIME_LIMIT');
         $cap=min($resource==='$metadata'?16*1024*1024:8*1024*1024,32*1024*1024-$this->bytes);
-        $path=($this->yakovlev?self::YAKOVLEV_ROOT:\OnecProbe::ROOT).rawurlencode($resource);if($query)$path.='?'.http_build_query($query,'','&',PHP_QUERY_RFC3986);
+        $base = $this->corporateEndpoint?->base
+            ?? 'https://'.\OnecProbe::HOST.($this->yakovlev ? self::YAKOVLEV_ROOT : \OnecProbe::ROOT);
+        $url=$base.rawurlencode($resource);if($query)$url.='?'.http_build_query($query,'','&',PHP_QUERY_RFC3986);
         $headers=['Accept: '.(in_array($resource,['','$metadata'],true)?'application/xml, application/atomsvc+xml':'application/json'),
                   'Authorization: Basic '.base64_encode($this->username.':'.$this->password),'Accept-Encoding: identity'];
         $started=gmdate(DATE_ATOM);$clock=hrtime(true);$error=null;$info=[];$errno=null;$body='';
@@ -108,17 +117,27 @@ final class Reader
             if($this->fixture)$r=($this->fixture)('GET',$resource,$query,$headers,$seconds,$cap);
             else{
                 if($this->caFile!==null&&(!is_file($this->caFile)||!is_readable($this->caFile)))throw new \RuntimeException('CA_FILE_UNAVAILABLE');
-                $body='';$large=false;$ch=curl_init('https://'.\OnecProbe::HOST.$path);
+                $body='';$large=false;$ch=curl_init($url);
                 $opts=[CURLOPT_HTTP_VERSION=>CURL_HTTP_VERSION_1_1,CURLOPT_HTTPGET=>true,CURLOPT_HTTPHEADER=>$headers,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_MAXREDIRS=>0,
                        CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_PROXY=>'',CURLOPT_IPRESOLVE=>CURL_IPRESOLVE_V4,
-                       CURLOPT_RESOLVE=>[\OnecProbe::HOST.':443:'.\OnecProbe::IP],CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
+                       CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
                        CURLOPT_CONNECTTIMEOUT_MS=>min(10000,(int)ceil($seconds*1000)),CURLOPT_TIMEOUT_MS=>(int)ceil($seconds*1000),
                        CURLOPT_WRITEFUNCTION=>static function($ch,string $part)use(&$body,&$large,$cap):int{if(strlen($body)+strlen($part)>$cap){$large=true;return 0;}$body.=$part;return strlen($part);}];
-                if($this->caFile!==null)$opts[CURLOPT_CAINFO]=$this->caFile;
+                if ($this->corporateEndpoint !== null) {
+                    $opts = $this->corporateEndpoint->curlOptions() + $opts;
+                } else {
+                    $opts[CURLOPT_RESOLVE]=[\OnecProbe::HOST.':443:'.\OnecProbe::IP];
+                    if($this->caFile!==null)$opts[CURLOPT_CAINFO]=$this->caFile;
+                }
                 if(PHP_OS_FAMILY==='Windows'&&defined('CURLSSLOPT_NATIVE_CA'))$opts[CURLOPT_SSL_OPTIONS]=CURLSSLOPT_NATIVE_CA;
                 curl_setopt_array($ch,$opts);$ok=curl_exec($ch);$info=curl_getinfo($ch);$errno=curl_errno($ch);
                 if($ok===false)throw new \RuntimeException($large?'RESPONSE_TOO_LARGE':'NETWORK_OR_TLS_FAILED');
-                if(($info['primary_ip']??'')!==\OnecProbe::IP||($info['ssl_verify_result']??-1)!==0)throw new \RuntimeException('VERIFIED_PIN_REQUIRED');
+                if (($info['ssl_verify_result']??-1)!==0) {
+                    throw new \RuntimeException($this->corporateEndpoint !== null ? 'NETWORK_OR_TLS_FAILED' : 'VERIFIED_PIN_REQUIRED');
+                }
+                if ($this->corporateEndpoint === null && ($info['primary_ip']??'')!==\OnecProbe::IP) {
+                    throw new \RuntimeException('VERIFIED_PIN_REQUIRED');
+                }
                 $r=['status'=>(int)$info['http_code'],'body'=>$body];
             }
             if(!is_string($r['body']??null)||strlen($r['body'])>$cap)throw new \RuntimeException('RESPONSE_TOO_LARGE');
