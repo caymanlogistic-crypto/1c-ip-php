@@ -1235,6 +1235,9 @@ final class Controller {
             if (in_array($action,PacketEdoDelivery::ACTIONS,true)) {
                 $result['message']=PacketEdoDelivery::run($result['edo_intent'],!empty($result['edo_check']));
             }
+            if ($action===FirstRentInOnec::ACTION) {
+                $result['message']=FirstRentInOnec::run($result['id'],$result['first_rent_key']);
+            }
             $expenseUpd=in_array($action,VariableExpenseUpd::ACTIONS,true);
             if ($expenseUpd || in_array($action,VariableExpenseIssue::ACTIONS,true)) {
                 VariableExpenseIssue::launch($result['batch'],upd:$expenseUpd,scope:$expenseScope);

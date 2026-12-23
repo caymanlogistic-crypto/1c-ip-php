@@ -144,7 +144,14 @@ final class FinalSettlementCard
             && PagePolicy::level('connections.diadoc',$user)>0) {
             $body.='<div class="demo-row">'.Controller::link('/connections/diadoc?document='.$progress['archive_id'],'Исходящее в Диадоке').'</div>';
         }
+        if ($file=$progress['signed_file'] ?? null) {
+            $body.='<div class="demo-row">'.Controller::link('/rental/download?id='.$file['id'],$file['filename']).'</div>';
+        }
         if (PagePolicy::level('rental.approvals',$user)<2) return $body;
+        if (FinalSettlement::canAttachEdoSigned($user,$progress) && Auth::can('rental.write')) {
+            $body.=AuxController::uploadForm($contract,FinalSettlement::AGREEMENT_FILE,
+                'Подписанное соглашение из Диадока',edoSignedAttachment:true);
+        }
         $id=(int)$contract['id'];
         if (in_array($user['role'],['manager','admin'],true) && Auth::can('rental.write')
             && in_array($progress['state'],['draft','returned'],true)) {
@@ -357,7 +364,9 @@ final class FinalSettlementCard
             if ($contract['status']==='ended' && !$bases) {
                 $extra.=AuxController::uploadForm($contract,'signed-contract','Подписанный договор для юридической сверки',archiveLegalBasis:true);
             }
-            $selected=$uploaded!==''?$uploaded:($mode==='signed'?($decision['id'] ?? ''):'');
+            $pending=FinalSettlement::agreementProgress(DB::pdo(),$contract)['signed_file']['id'] ?? '';
+            if ($pending!=='' && $mode==='unresolved') $mode='signed';
+            $selected=$uploaded!==''?$uploaded:($mode==='signed'?($decision['id'] ?? $pending):'');
             $fields=DirectoryUi::select('agreement_state','Применимость отдельного соглашения',FinalSettlement::AGREEMENT_STATES,$mode,true)
                 .DirectoryUi::select('file_id','Подписанное итоговое соглашение',[''=>$agreements?'Выберите загруженный файл':'Сначала загрузите соглашение']+$agreements,$selected)
                 .Controller::input('signed_on','Дата подписания итогового соглашения',$decision['signed_on'] ?? '','date',false)

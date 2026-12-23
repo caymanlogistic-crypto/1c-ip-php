@@ -73,7 +73,7 @@ final class TerminationAgreementEdo
     {
         return match($status) {
             'sent'=>['state'=>'awaiting_signature','stage'=>'Ожидает подписи арендатора','owner'=>null],
-            'signed'=>['state'=>'signed_in_edo','stage'=>'Подписано в Диадоке · приложить подписанный файл','owner'=>'lawyer'],
+            'signed'=>['state'=>'signed_in_edo','stage'=>'Подписано в Диадоке · приложить подписанный файл','owner'=>'manager'],
             default=>['state'=>'edo_review','stage'=>'Сверить исходящее соглашение в Диадоке','owner'=>'accountant'],
         };
     }

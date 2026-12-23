@@ -286,9 +286,9 @@ try {
     $draftId='33333333-3333-4333-8333-333333333333';
     $sentId='44444444-4444-4444-8444-444444444444';
     $entityId='55555555-5555-4555-8555-555555555555';
-    $draftMessage=[];$sent=false;$posts=0;
+    $draftMessage=[];$sent=false;$signed=false;$posts=0;
     $exchange=static function(string $method,string $url,array $headers,?string $body) use (
-        $recipient,$draftId,$sentId,$entityId,$attachment,&$draftMessage,&$sent,&$posts
+        $recipient,$draftId,$sentId,$entityId,$attachment,&$draftMessage,&$sent,&$signed,&$posts
     ): array {
         $path=parse_url($url,PHP_URL_PATH);
         if ($path==='/connect/token') return [200,['token_type'=>'Bearer','access_token'=>'fixture']];
@@ -319,7 +319,8 @@ try {
         }
         if ($path==='/V3/GetDocument' && $method==='GET' && $sent) return [200,[
             'MessageId'=>$sentId,'EntityId'=>$entityId,'CounteragentBoxId'=>$recipient,'DocumentDirection'=>'Outbound',
-            'SendTimestampTicks'=>'1','TypeNamedId'=>'Nonformalized','RecipientResponseStatus'=>'WaitingForRecipientSignature',
+            'SendTimestampTicks'=>'1','TypeNamedId'=>'Nonformalized','RecipientResponseStatus'=>$signed?'WithRecipientSignature':'WaitingForRecipientSignature',
+            'SenderSignatureStatus'=>'SenderSignatureCheckedAndValid',
         ]];
         throw new LogicException('Unexpected Diadoc request: '.$method.' '.$path);
     };
@@ -342,6 +343,40 @@ try {
         && (FinalSettlement::read($db,$old)['agreement']['state']??'unresolved')==='unresolved',
         'Confirmed sending advances only the delivery status and does not attest a legal signature.');
     echo "PASS: exact Word, one draft on retry, confirmed outbound status and no premature signature.\n";
+    useRole($db,'manager');
+    $_GET=['flag'=>'mine','q'=>$oldNumber];
+    verify(!str_contains(ApprovalRegistry::page(),'Подписанное соглашение из Диадока')
+        && !str_contains(FinalSettlementCard::agreementCard($current),'edo_signed_attachment'),
+        'Manager cannot attach the signed file before the tenant signs.');
+    useRole($db,'accountant');
+    $signed=true;
+    PacketEdoDelivery::run($intent['id'],true,$transport);
+    useRole($db,'manager');
+    verify(FinalSettlement::agreementProgress($db,$current)['owner']==='manager'
+        && str_contains(ApprovalRegistry::page(),'Подписано в Диадоке')
+        && str_contains(FinalSettlementCard::agreementCard($current),'edo_signed_attachment'),
+        'The existing signed delivery must appear in the manager queue with the upload action.');
+    useRole($db,'accountant');
+    verify(!str_contains(FinalSettlementCard::agreementCard($current),'edo_signed_attachment'),
+        'An accountant cannot attach a signed agreement on behalf of the manager.');
+    $signedPath='';
+    $signedFile=draftFixture($db,$old,$signedPath,'Training signed termination PDF');
+    $paths[]=$signedPath;
+    $db->prepare('UPDATE rental_files SET kind=? WHERE id=?')->execute([FinalSettlement::AGREEMENT_FILE,$signedFile]);
+    rejected(fn()=>FinalSettlement::attachEdoSigned($db,Auth::user(),$current,$signedFile),'Загрузить файл может менеджер');
+    useRole($db,'manager');
+    FinalSettlement::attachEdoSigned($db,Auth::user(),$current,$signedFile);
+    $updated=Service::get($db,'contracts',$old)+['party_name'=>$current['party_name']];
+    $after=FinalSettlement::agreementProgress($db,$updated);
+    verify($after['owner']==='lawyer' && $after['signed_file']['id']===$signedFile && $posts===1
+        && (FinalSettlement::read($db,$old)['agreement']['state'] ?? 'unresolved')==='unresolved',
+        'Attachment must persist without resending or attesting the legal decision.');
+    useRole($db,'lawyer');
+    verify(str_contains(FinalSettlementCard::agreementCard($updated),'/rental/download?id='.$signedFile)
+        && !str_contains(FinalSettlementCard::agreementCard($updated),'edo_signed_attachment'),
+        'Lawyer can open the uploaded file and never receives the manager action.');
+    echo "PASS: manager receives confirmed signed task, attachment transfers legal review and no repeat delivery.\n";
+
 
     $db->rollBack();
 } finally {

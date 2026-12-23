@@ -165,6 +165,7 @@ final class Documents {
         $guarantee=$kind===DebtFollowUp::FILE;
         $expiry=$kind===ExpiryNotice::FILE;
         $closingAgreement=$kind===FinalSettlement::AGREEMENT_FILE;
+        $managerClosingAgreement=$closingAgreement && ($_POST['edo_signed_attachment'] ?? '')==='1';
         $archiveAddendum=$kind===ArchivedAddendumFile::KIND
             ?DirectoryDetails::text($_POST,'archive_addendum',80):null;
         $archivePredecessor=(int)($_POST['archive_predecessor'] ?? 0);
@@ -209,7 +210,7 @@ final class Documents {
         ], true))throw new RuntimeException('Неизвестный вид документа.');
         if ($expiry) ExpiryNotice::access($id,2);
         else {
-            $legalFile=$kind==='lawyer-file' || $closingAgreement || $archiveLegalBasis || $replaceAgreementDraft;
+            $legalFile=$kind==='lawyer-file' || ($closingAgreement && !$managerClosingAgreement) || $archiveLegalBasis || $replaceAgreementDraft;
             Auth::requirePermission($legalFile?'rental.approve.legal':'rental.write');
             Service::roles($legalFile?[
             'lawyer'
@@ -220,7 +221,8 @@ final class Documents {
         if ($kind === ReturnAct::KIND) \App\PagePolicy::requireCommand('contract.return-act');
         if ($agreementDraft)
             \App\PagePolicy::requireCommand($replaceAgreementDraft?FinalSettlement::REVIEW_AGREEMENT:FinalSettlement::SUBMIT_AGREEMENT);
-        if ($closingAgreement || $oneReturn) \App\PagePolicy::requireCommand($closingAgreement?FinalSettlement::AGREEMENT:ReturnAct::RECORD_ONE);
+        if ($managerClosingAgreement) Access::pages(['approvals'],2);
+        elseif ($closingAgreement || $oneReturn) \App\PagePolicy::requireCommand($closingAgreement?FinalSettlement::AGREEMENT:ReturnAct::RECORD_ONE);
         if ($archiveSigned) \App\PagePolicy::requireCommand($archiveLegalBasis?FinalSettlement::AGREEMENT:FinalSettlement::CONTINUATION);
         $state['stage']='upload_payload';
         $f = $_FILES['file'] ?? null;
@@ -264,7 +266,7 @@ final class Documents {
         . '.'
         . $ext;
         try {
-            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $agreementDraft, $replaceAgreementDraft, $u, $oneReturn, $archiveSigned, $archivePredecessor, $archiveLegalBasis, $archiveAddendum, &$state) {
+            DB::transaction(function($p)use($f, $path, $fid, $ext, $mime, $kind, $type, $id, $version, $actKind, $serviceDoc, $serviceKey, $guarantee, $invoiceId, $expiry, $closingAgreement, $managerClosingAgreement, $agreementDraft, $replaceAgreementDraft, $u, $oneReturn, $archiveSigned, $archivePredecessor, $archiveLegalBasis, $archiveAddendum, &$state) {
                 $state['stage']='row_lock';
                 if ($actKind!==false || $serviceDoc || $guarantee || $expiry || $closingAgreement || $agreementDraft || $oneReturn || $archiveSigned) $p->query('SELECT id FROM rental_number_guard WHERE id=1 FOR UPDATE')->fetchColumn();
                 FileOrder::lock($p);
@@ -336,6 +338,7 @@ final class Documents {
                         if (!hash_equals($existing['sha256'],$sha)) continue;
                         Evidence::integrity($existing);
                         $state['closing_agreement_file']=$existing['id'];
+                        if ($managerClosingAgreement) FinalSettlement::attachEdoSigned($p,$u,$r,$existing['id']);
                         return;
                     }
                     $state['closing_agreement_file']=$fid;
@@ -398,6 +401,7 @@ final class Documents {
                 $state['stage']='file_order';
                 FileOrder::assign($p, $fid);
                 if ($archiveAddendum!==null) ArchivedAddendumFile::pin($p,$id,$archiveAddendum,$fid);
+                if ($managerClosingAgreement) FinalSettlement::attachEdoSigned($p,$u,$r,$fid);
                 if ($replaceAgreementDraft) FinalSettlement::replaceDraft($p,$u,$r,$fid,$sha);
                 if ($actKind!==false) PremisesActs::pinUpload($p,$fid,$objectId);
                 if ($serviceDoc) RentalServices::pinUpload($p,$fid,$serviceKey);
@@ -426,6 +430,7 @@ final class Documents {
         if ($serviceDoc) Http::redirect('/rental/service?id='.$serviceKey);
         if ($guarantee) Http::redirect(DebtFollowUpCard::route($invoiceId));
         if ($expiry) Http::redirect(ExpiryNoticeCard::route($id,(string)$_POST['notice_end']));
+        if ($managerClosingAgreement) Http::redirect('/rental/contract?id='.$id.'&tab=termination');
         if ($closingAgreement)
             Http::redirect('/rental/action-form?id='.$id.'&action='.FinalSettlement::AGREEMENT.'&uploaded='.$state['closing_agreement_file']);
         if ($replaceAgreementDraft) Http::redirect('/rental/contract?id='.$id.'&tab=termination');

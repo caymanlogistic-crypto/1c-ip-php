@@ -86,6 +86,12 @@ final class InitialInvoiceCard
         }
         $plan = InitialInvoice::preview(DB::pdo(),$contract,$issued);
         $actor=Auth::user();
+        $job=FirstRentInOnec::job(DB::pdo(),$id);
+        if (!empty($job['invoice_id']) && PagePolicy::level('rental.invoice-list',$actor)>0) {
+            $invoice=Service::get(DB::pdo(),'invoices',$job['invoice_id']);
+            $body.=RentalUI::alert('Первый счёт в 1С','№ '.$invoice['number'].' · '.Controller::money($invoice['amount']))
+                .RentalUI::button('Посмотреть счёт','/rental/invoice?id='.$invoice['id']);
+        }
         if ($actor['role']==='manager' && OnecRequest::available($contract)
             && PagePolicy::level('rental.onec-work',$actor)>=2 && !$plan['existing'] && !$plan['receipt']) {
             $body.=RentalUI::button('Передать в «Работа с 1С»',OnecRequest::route($id).'&issued='.$issued);
@@ -113,7 +119,9 @@ final class InitialInvoiceCard
                     $canIssue = false;
                 }
             }
-            if ($plan['rows'] && $canIssue) {
+            if ($canIssue && FirstRentInOnec::eligible($contract) && empty($job['invoice_id'])) {
+                $body.=self::directOnec($contract,$plan,$job);
+            } elseif ($plan['rows'] && $canIssue) {
                 if (in_array(null,array_column($plan['rows'],'due'),true)) {
                     $body.=RentalUI::alert('Подтвердите сроки оплаты',
                         'После подтверждения можно зарегистрировать первый счёт и прикрепить PDF.','warning');
@@ -126,6 +134,30 @@ final class InitialInvoiceCard
         }
         if (InitialInvoice::available($contract)) $body .= HandoverQuestionCard::section($contract);
         return RentalUI::modal('Первый счёт · договор № '.$contract['number'],$body,'',$page,wide:true,extractForms:false);
+    }
+
+    private static function directOnec(array $contract,array $plan,?array $job): string
+    {
+        $id=(int)$contract['id'];
+        $version=(int)$contract['version'];
+        if ($job) {
+            return Controller::form(FirstRentInOnec::ACTION,$id,$version,PremisesActsCard::hidden('confirmed','1'),
+                $job['state']==='queued'?'Продолжить выставление в 1С':'Проверить счёт в 1С');
+        }
+        try {
+            $plan=FirstRentInOnec::confirmedPlan(DB::pdo(),$contract,$plan['issued']);
+            $details=FirstRentInOnec::details(DB::pdo(),$contract,$plan);
+        } catch (RuntimeException $error) {
+            if (!in_array($error->getCode(),[409,422],true)) throw $error;
+            return RentalUI::alert('Выставление в 1С пока недоступно',$error->getMessage(),'warning');
+        }
+        $row=$details['row'];
+        $summary='<h3 class="registry-ui-modal-summary">Первый период аренды для счёта в 1С</h3>'
+            .RentalUI::pairs([['Период аренды',Documents::dateText($row['from']).' — '.Documents::dateText($row['to'])],
+            ['Сумма с НДС',Controller::money($row['amount'])],['Оплатить до',Documents::dateText($row['due'])]]);
+        return $summary.Controller::form(FirstRentInOnec::ACTION,$id,$version,
+            PremisesActsCard::hidden('issued',$plan['issued']).PremisesActsCard::hidden('plan_token',$plan['token'])
+            .self::check('Подтверждаю сумму и период первого счёта'),'Выставить в 1С');
     }
 
     private static function check(string $label): string

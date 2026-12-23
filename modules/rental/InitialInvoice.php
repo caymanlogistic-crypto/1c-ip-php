@@ -12,7 +12,7 @@ final class InitialInvoice
     public const ISSUE = 'contract.initial-issue';
     public const TERMS = 'contract.initial-terms';
     public const DUE = 'contract.initial-due';
-    public const ACTIONS = [self::ISSUE,self::TERMS,self::DUE];
+    public const ACTIONS = [self::ISSUE,self::TERMS,self::DUE,FirstRentInOnec::ACTION];
     public const POLICY = 'separate-initial-invoices-v1';
     public const DUE_PARTS = ['rent'=>'Аренда за первый период','security'=>'Обеспечительный платёж',
         'next'=>'Аренда за полный следующий месяц'];
@@ -390,6 +390,7 @@ final class InitialInvoice
 
     public static function execute(PDO $db,array $actor,string $action,array $contract,array $input,array &$createdFiles=[]): array
     {
+        if ($action===FirstRentInOnec::ACTION) return FirstRentInOnec::reserve($db,$actor,$contract,$input);
         if (!self::can($contract,$action)) throw new RuntimeException('Действие недоступно для этой роли или этапа.',403);
         $id = (int)$contract['id'];
         if ($action === self::ISSUE) {
@@ -402,6 +403,7 @@ final class InitialInvoice
             self::assertIssueParty($db,$contract);
             $plan = self::preview($db,$contract,$issued);
             if (!$plan['rows']) throw new RuntimeException($plan['questions'][0] ?? 'Нет подтверждённых начислений.',422);
+            FirstRentInOnec::assertNoPending($db,$id,array_column($plan['rows'],'period'));
             if (!hash_equals($plan['token'],(string)($input['plan_token'] ?? '')))
                 throw new RuntimeException('Расчёт изменился. Откройте предпросмотр заново.',409);
             if (in_array(null,array_column($plan['rows'],'due'),true))
