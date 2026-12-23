@@ -30,7 +30,7 @@ final class AuxController
         return RentalUI::modal($title,$h,'',in_array($page,['documents','document'],true)?'contracts':$page,in_array($page,['documents','reservations'],true));
     }
     public static function uploadForm(array $r,string $kind,string $label,string $type='contract',
-        ?int $archivePredecessor=null,bool $archiveLegalBasis=false):string
+        ?int $archivePredecessor=null,bool $archiveLegalBasis=false,bool $edoSignedAttachment=false):string
     {
         $signedContract=$kind==='signed-contract';
         $legalAddendum=$type==='document' && $kind==='lawyer-file';
@@ -58,6 +58,7 @@ final class AuxController
             .'<input type="hidden" name="entity_type" value="'.$type.'">'
             .($archivePredecessor?'<input type="hidden" name="archive_predecessor" value="'.$archivePredecessor.'">':'')
             .($archiveLegalBasis?'<input type="hidden" name="archive_legal_basis" value="1">':'')
+            .($edoSignedAttachment?'<input type="hidden" name="edo_signed_attachment" value="1">':'')
             .'<input type="hidden" name="kind" value="'.$kind.'">'.$fileField
             .($closingAgreement
                 ? '<noscript><input class="btn btn-secondary" type="submit" value="Загрузить файл"></noscript>'

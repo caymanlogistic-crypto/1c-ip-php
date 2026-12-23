@@ -123,6 +123,7 @@ final class FixedRentInvoiceHistory
     {
         $release=new RentInvoiceRelease($db);
         foreach ($plan as $row) {
+            FirstRentInOnec::assertNoPending($db,(int)$row['contract']['id'],$row['months'],$ownKey);
             if (!in_array(JanuaryRentBilling::PERIOD,$row['months'],true)) continue;
             $job=$release->job((int)$row['contract']['id']);
             if ($job && $job['state']!=='rolled_back' && $job['key']!==$ownKey) {

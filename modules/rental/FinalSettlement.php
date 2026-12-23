@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Modules\Rental;
 
-use App\Audit;
+use App\{Audit,Auth,PagePolicy};
 use PDO;
 use RuntimeException;
 
@@ -61,7 +61,15 @@ final class FinalSettlement
         if (!self::scheduled($contract,$today)
             && ($agreement!=='unresolved' || !empty($contract['legal_review']) || !$data)) return null;
         if ($agreement==='unresolved' && ($review['state']??null)==='signing') {
-            return TerminationAgreementEdo::position($db,$contract,$review)+['review'=>$review];
+            $position=TerminationAgreementEdo::position($db,$contract,$review);
+            if ($position['state']==='signed_in_edo' && !empty($review['signed_attachment_id'])) {
+                $file=self::files($db,(int)$contract['id'])[$review['signed_attachment_id']] ?? null;
+                if ($file) {
+                    $position=array_replace($position,['state'=>'signed_file_review','owner'=>'lawyer',
+                        'stage'=>'Подписанный файл приложен · подтвердить соглашение','signed_file'=>$file]);
+                }
+            }
+            return $position+['review'=>$review];
         }
         [$state,$stage,$owner]=match ($agreement) {
             'signed'=>['resolved','Соглашение подписано',null],
@@ -73,6 +81,28 @@ final class FinalSettlement
             },
         };
         return compact('state','stage','owner','review');
+    }
+
+    public static function canAttachEdoSigned(array $actor,?array $progress): bool
+    {
+        return in_array($actor['role'],['manager','admin'],true)
+            && ($progress['state'] ?? '')==='signed_in_edo'
+            && PagePolicy::level('rental.approvals',$actor)>=2;
+    }
+
+    public static function attachEdoSigned(PDO $db,array $actor,array $contract,string $fileId): void
+    {
+        $progress=self::agreementProgress($db,$contract);
+        if (!self::canAttachEdoSigned($actor,$progress) || !Auth::can('rental.write')) {
+            throw new RuntimeException('Загрузить файл может менеджер после подписания соглашения в Диадоке.',409);
+        }
+        $id=(int)$contract['id'];
+        $file=self::files($db,$id)[$fileId] ?? null;
+        if (!$file) throw new RuntimeException('Подписанный файл отсутствует в карточке.',422);
+        Evidence::integrity($file);
+        self::saveBasis($db,$actor,'closing.attach-edo-signed',$id,'agreement_review',
+            self::read($db,$id),array_replace($progress['review'],['signed_attachment_id'=>$fileId]));
+        $db->prepare('UPDATE contracts SET version=version+1 WHERE id=?')->execute([$id]);
     }
 
     public static function draftFile(PDO $db,array $contract): ?array

@@ -264,9 +264,26 @@ final class YakovlevSandbox
         return $settings;
     }
 
+    public static function firstRentInvoiceSettings(string $period): array
+    {
+        if (!getenv('APP_STAND')) return self::localRentInvoicePreview($period);
+        if (getenv('APP_STAND')!=='ui' || !preg_match('/\A\d{4}-(?:0[1-9]|1[0-2])\z/D',$period)) return [];
+        return self::readRentInvoiceSettings(APP_ROOT.'/.local/onec-yakovlev-rent-invoices-'.$period.'.json',$period);
+    }
+
+    public static function configuredFirstRentInvoice(string $period,int $contract,string $key,int $actor): self
+    {
+        if (getenv('APP_STAND')!=='ui') throw new \RuntimeException('Локальная копия доступна для просмотра расчёта.',409);
+        return self::rentInvoiceClient(self::firstRentInvoiceSettings($period),$contract,$key,$actor,false);
+    }
+
     public static function configuredRentInvoice(string $period,int $contract,string $key,int $actor,bool $rollback=false): self
     {
-        $settings=self::rentInvoiceSettings($period);
+        return self::rentInvoiceClient(self::rentInvoiceSettings($period),$contract,$key,$actor,$rollback);
+    }
+
+    private static function rentInvoiceClient(array $settings,int $contract,string $key,int $actor,bool $rollback): self
+    {
         $entry=$settings['contracts'][$contract] ?? [];
         if (!$entry) throw new \RuntimeException('Для договора не настроен выпуск счетов фиксированной аренды в 1С.',409);
         $profile=Config::profile('onec',Config::reference($settings['profile']));
