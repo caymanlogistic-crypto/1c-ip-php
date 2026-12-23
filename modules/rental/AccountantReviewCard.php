@@ -241,6 +241,8 @@ final class AccountantReviewCard
             .Controller::table(['Начисление / счёт','Период','Срок оплаты','Сумма с НДС'],$rows,['text','text','short','money']).'</div>';
         if ($issued) {
             $body.='<div class="demo-row">'.RentalUI::button('Открыть первые счета',InitialInvoiceCard::route($id)).'</div>';
+        } elseif (FirstRentInOnec::eligible($contract) && InitialInvoice::can($contract,InitialInvoice::ISSUE)) {
+            $body.='<div class="demo-row">'.InitialInvoiceCard::entry($contract).'</div>';
         }
         $state=$issued?'Счета зарегистрированы':'Требует уточнения';
         if ($previewUrl!=='') $state=InitialInvoicePreview::LABEL;
