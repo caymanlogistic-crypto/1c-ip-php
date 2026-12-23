@@ -5,8 +5,10 @@ project=$1
 run=$2
 attempt=$3
 commit=$4
+operation=${5:-release}
 [[ "$project" =~ ^(lk|ip)$ && "$run" =~ ^[1-9][0-9]{0,17}$ &&
-   "$attempt" =~ ^[1-9][0-9]{0,8}$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
+   "$attempt" =~ ^[1-9][0-9]{0,8}$ && "$commit" =~ ^[0-9a-f]{40}$ && $# -le 5 ]]
+[[ "$operation" == release || ( "$project" == ip && "$operation" == release-production ) ]]
 [[ "$DEPLOY_HOST" =~ ^[0-9.]+$ && "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]]
 read -r -a knock_ports <<< "$DEPLOY_KNOCK"
 [[ ${#knock_ports[@]} -eq 3 ]]
@@ -30,4 +32,4 @@ ssh -4 -T -p "$DEPLOY_PORT" -i "$ssh_dir/key" \
     -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
     -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-    "dltk-ci-$project@$DEPLOY_HOST" "release $run $attempt $commit"
+    "dltk-ci-$project@$DEPLOY_HOST" "$operation $run $attempt $commit"

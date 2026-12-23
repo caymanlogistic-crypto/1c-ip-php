@@ -110,7 +110,8 @@ final class YakovlevImport
         return match($error->getMessage()) {
             'IMPORT_BUSY','AUTH_REQUIRED','YAKOVLEV_READ_NOT_ENABLED','ORGANIZATION_NOT_CONFIRMED',
             'NETWORK_OR_TLS_FAILED','TIME_LIMIT','REQUEST_BUDGET','YAKOVLEV_IMPORT_LIMIT','RESPONSE_TOO_LARGE',
-            'SOURCE_HTTP_FAILED','INVALID_ODATA_ROWS' => $error->getMessage(),
+            'SOURCE_HTTP_FAILED','INVALID_ODATA_ROWS','YAKOVLEV_CORPORATE_CONFIG',
+            'YAKOVLEV_CORPORATE_CA_UNAVAILABLE' => $error->getMessage(),
             default => 'IMPORT_FAILED',
         };
     }
@@ -135,8 +136,10 @@ final class YakovlevImport
             throw new \RuntimeException('YAKOVLEV_READ_NOT_ENABLED');
         }
         $profile = Config::profile('onec',Config::reference($config['profile']??''));
+        $endpoint = YakovlevCorporateEndpoint::configured();
         require_once __DIR__.'/native/php/onec/ReadOnly.php';
-        return \NativeOnec\Reader::yakovlev($profile['username']??'', $profile['password']??'', Support::caFile());
+        return \NativeOnec\Reader::yakovlev($profile['username']??'', $profile['password']??'',
+            $endpoint === null ? Support::caFile() : null, $endpoint);
     }
 
     private static function validatePeriod(string $from, string $to): void

@@ -1,5 +1,5 @@
 name: PHP build and main site
-run-name: ${{ inputs.queue_ticket || github.workflow }}
+run-name: ${{ github.ref == 'refs/heads/main' && vars.IPPHP_DEPLOY_TARGET == 'native' && format('native:{0}', inputs.queue_ticket || github.sha) || inputs.queue_ticket || github.workflow }}
 on:
   workflow_dispatch:
     inputs:
@@ -30,7 +30,7 @@ jobs:
       id-token: write
       packages: write
     environment:
-      name: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && 'ui' || 'build' }}
+      name: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (vars.IPPHP_DEPLOY_TARGET == '' || vars.IPPHP_DEPLOY_TARGET == 'docker') && 'ui' || 'build' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Bind queue dispatch to the requested commit
@@ -38,6 +38,15 @@ jobs:
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: test "$GITHUB_SHA" = "$EXPECTED_SHA"
+      - name: Check publication target
+        if: github.ref == 'refs/heads/main'
+        env:
+          DEPLOY_TARGET: ${{ vars.IPPHP_DEPLOY_TARGET }}
+        run: |
+          case "$DEPLOY_TARGET" in
+            ''|docker|native) ;;
+            *) echo 'Invalid IPPHP_DEPLOY_TARGET'; exit 1 ;;
+          esac
       - name: Verify main-only deployment policy
         run: python3 -m unittest discover -s deploy/server -p 'test_*.py'
       - name: Verify merge queue boundaries
@@ -59,7 +68,7 @@ jobs:
           docker image inspect "ipphp:$GITHUB_SHA" --format '{{.Id}}' > image-id.txt
           docker run --rm --entrypoint php "ipphp:$GITHUB_SHA" -r 'foreach(["pdo_mysql","bcmath","gd","intl","zip","mbstring"] as $e)if(!extension_loaded($e))exit(1); echo PHP_VERSION,"\n";'
       - name: Start independent new-server deployment
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (vars.IPPHP_DEPLOY_TARGET == '' || vars.IPPHP_DEPLOY_TARGET == 'docker')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,7 +76,7 @@ jobs:
           gh workflow run deploy-new.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f source_run="$GITHUB_RUN_ID" -f source_attempt="$GITHUB_RUN_ATTEMPT" -f source_sha="$GITHUB_SHA"
       - name: Publish tested main image to private registry
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (vars.IPPHP_DEPLOY_TARGET == '' || vars.IPPHP_DEPLOY_TARGET == 'docker')
         run: |
           set -euo pipefail
           registry="ghcr.io/$GITHUB_REPOSITORY"
@@ -75,7 +84,7 @@ jobs:
           docker push "$registry:sha-$GITHUB_SHA"
           docker image inspect "$registry:sha-$GITHUB_SHA" --format '{{index .RepoDigests 0}}' > registry-ref.txt
       - name: Deploy the common site from main only
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (vars.IPPHP_DEPLOY_TARGET == '' || vars.IPPHP_DEPLOY_TARGET == 'docker')
         env:
           GH_TOKEN: ${{ github.token }}
           UI_KEY: ${{ secrets.UI_DEPLOY_SSH_KEY }}
@@ -119,3 +128,40 @@ jobs:
       - name: Clear temporary registry login
         if: always()
         run: docker logout ghcr.io
+
+  native_site:
+    needs: image
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.IPPHP_DEPLOY_TARGET == 'native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    concurrency:
+      group: ipphp-new-server
+      cancel-in-progress: false
+    environment: new-server
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Publish and verify the native working site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.NATIVE_DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.NATIVE_DEPLOY_PORT }}
+          DEPLOY_KNOCK: ${{ secrets.NATIVE_DEPLOY_KNOCK }}
+          DEPLOY_KEY: ${{ secrets.NATIVE_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.NATIVE_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          test "$latest" = "$GITHUB_SHA" || { echo 'Stale native release'; exit 1; }
+          umask 077
+          bash .github/deploy-native.sh ip "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" release-production > deployment.json
+          python3 deploy/native_receipt.py deployment.json "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deployment.json
+          if-no-files-found: error
+          retention-days: 7
