@@ -159,14 +159,15 @@ final class YakovlevDiadocApi
             $message=$this->readRentalDraft($sender,$id);
             if (self::boxId($message['MessageId'] ?? null)!==$id) break;
             if (($message['IsDraft'] ?? null)===false) {
-                $outgoing=YakovlevRentalDraft::message($message,$sender,$receipt['recipient'],$files,false);
+                $deletedAgreement=$signatureKind==='document' && !empty($message['IsDeleted']);
+                $outgoing=YakovlevRentalDraft::message($message,$sender,$receipt['recipient'],$files,false,$deletedAgreement);
                 if ($signatureKind===null) return ['outgoing_id'=>$outgoing,'status'=>'sent'];
                 $entity=YakovlevRentalDraft::signatureEntity($message,$files);
                 $document=$this->request('GET','/V3/GetDocument',[
                     'boxId'=>$sender,'messageId'=>$outgoing,'entityId'=>$entity,
                 ],allowed:[200,404]);
                 return ['outgoing_id'=>$outgoing,'entity_id'=>$entity,
-                    'status'=>YakovlevRentalDraft::outgoingStatus($document,$outgoing,$entity,$receipt['recipient'],$signatureKind)];
+                    'status'=>YakovlevRentalDraft::outgoingStatus($document,$outgoing,$entity,$receipt['recipient'],$signatureKind,$deletedAgreement)];
             }
             $next=$message['DraftIsTransformedToMessageIdList'] ?? [];
             if (!$next) {

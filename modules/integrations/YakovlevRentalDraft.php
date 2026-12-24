@@ -19,6 +19,7 @@ final class YakovlevRentalDraft
         'Receipt',
         'UniversalMessage',
     ];
+    private const ROAMING_SERVICE_ATTACHMENTS = ['RoamingNotification','RoamingConfirmation'];
 
     public static function box(mixed $value): ?string
     {
@@ -79,10 +80,12 @@ final class YakovlevRentalDraft
         return $result;
     }
 
-    public static function message(array $message, string $sender, string $recipient, array $files, bool $draft): string
+    public static function message(array $message, string $sender, string $recipient, array $files, bool $draft,
+        bool $checkDeletedAgreement = false): string
     {
         $id=self::box($message['MessageId'] ?? null);
-        if ($id===null || ($message['IsDraft'] ?? null)!==$draft || !empty($message['IsDeleted'])
+        if ($id===null || ($message['IsDraft'] ?? null)!==$draft
+            || (!empty($message['IsDeleted']) && ($draft || !$checkDeletedAgreement))
             || !empty($message['DraftIsRecycled']) || self::box($message['FromBoxId'] ?? null)!==$sender
             || self::box($message['ToBoxId'] ?? null)!==$recipient) {
             throw new RuntimeException('Диадок вернул другой документ или ящик. Проверьте пакет в Диадоке.',409);
@@ -96,6 +99,7 @@ final class YakovlevRentalDraft
         $serviceParents=[];
         $serviceIds=[];
         $serviceTypes=$draft?self::SERVICE_ATTACHMENTS:[...self::SERVICE_ATTACHMENTS,...self::OUTGOING_SERVICE_ATTACHMENTS];
+        if (!$draft && $checkDeletedAgreement) $serviceTypes=[...$serviceTypes,...self::ROAMING_SERVICE_ATTACHMENTS];
         foreach ($message['Entities'] ?? [] as $entity) {
             if (($entity['EntityType'] ?? null)!=='Attachment') continue;
             if (in_array($entity['AttachmentType']??null,$serviceTypes,true)
@@ -153,16 +157,18 @@ final class YakovlevRentalDraft
         return $matches[0];
     }
 
-    public static function outgoingStatus(array $document,string $messageId,string $entityId,string $recipient,string $kind='document'): string
+    public static function outgoingStatus(array $document,string $messageId,string $entityId,string $recipient,
+        string $kind='document',bool $messageDeleted=false): string
     {
+        $revoked=($document['RevocationStatus']??null)==='RevocationAccepted';
         if (self::box($document['MessageId']??null)!==$messageId || self::box($document['EntityId']??null)!==$entityId
             || self::box($document['CounteragentBoxId']??null)!==$recipient
             || ($document['DocumentDirection']??null)!=='Outbound' || empty($document['SendTimestampTicks'])
             || !in_array($document['TypeNamedId']??null,['Nonformalized',$kind==='contract'?'Contract':'SupplementaryAgreement'],true)
-            || !empty($document['IsDeleted'])) {
+            || (($messageDeleted || !empty($document['IsDeleted'])) && !($kind==='document' && $revoked))) {
             throw new RuntimeException('Диадок не подтвердил исходящее соглашение в указанном ящике.',409);
         }
-        if (($document['RevocationStatus']??null)==='RevocationAccepted') return 'revoked';
+        if ($revoked) return 'revoked';
         foreach (['AmendmentRequestMetadata','RecipientResponseAmendmentRequestMetadata'] as $name) {
             if (!in_array($document[$name]['AmendmentFlags']??'None',['None',0],true)) return 'review';
         }
