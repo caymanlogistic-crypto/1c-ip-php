@@ -193,7 +193,7 @@ final class ContractWorkflowRelay
 
     public static function contractLink(int $id): string
     {
-        $base='https://ui.89.208.213.14.sslip.io';
+        $base=PublishedSiteLinks::DEFAULT_ORIGIN;
         $settings=APP_ROOT.'/.local/runtime-settings.json';
         if (!getenv('APP_STAND') && is_file($settings)) {
             $port=Support::decode(file_get_contents($settings))['port']??0;
