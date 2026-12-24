@@ -208,9 +208,11 @@ function receiptPdf($client,string $account,array $receipt,string $dir,int $wait
     if (!is_string($period) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D',$period)) { throw new ExportError('Receipt period schema mismatch'); }
     $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$period);
     if (!$date || $date->format('Y-m-d')!==$period) { throw new ExportError('Invalid receipt date'); }
-    $end=$date->modify('last day of this month')->format('Y-m-d'); $deadline=microtime(true)+$wait;
+    // Despite its name, end_date is the first day of the selected billing month in the PIK cabinet.
+    $billingMonth=$date->modify('first day of this month')->format('Y-m-d');
+    $deadline=microtime(true)+$wait;
     do {
-        $result=$client->json('request-bill/',['account_id'=>$account,'end_date'=>$end],$account);
+        $result=$client->json('request-bill/',['account_id'=>$account,'end_date'=>$billingMonth],$account);
         if (($result['status']??'')==='SUCCESS' && is_string($result['receipt_url']??null)) {
             $file=$date->format('Y-m').'_'.id($receipt['_uid']??null).'.pdf';
             if($download!==null)return $download($result['receipt_url'],$file);

@@ -440,7 +440,7 @@ Service::available имеет явный режим sharedCustomerBookings: до
 | Диадок | native/php/diadoc, DiadocPendingConfirmation | Нужный ящик + один документ/оригинал |
 | Мосэнергосбыт | MesClient, MesFreshFlow, MesMail, MesAutoOtp | Лицевой счёт + один документ; OTP без циклического перевыпуска |
 | Мосводоканал | native/php/mosvodokanal, MvkMapping | Одна квитанция + правильный тип файла |
-| ПИК-Комфорт | native/php/pik/Client.php | Один счёт/квитанция; генерация PDF отдельно |
+| ПИК-Комфорт | native/php/pik/Client.php | Один счёт и квитанция. PDF запрашивается отдельно по `account_id` и первому числу расчётного месяца в `end_date`, как в [кабинете ПИК](https://new.pik-comfort.ru/) |
 | Email | Messaging, MessageTransport, RentalOutbox | SMTP-вход отдельно от явно порученной тестовой отправки |
 | MAX | Messaging, LocalMaxReadCheck, WorkflowMaxEvent, MaxReadCheck | Проверка токена/группы; отправка отдельным поручением |
 | DaData | PartyReference, DadataLookup, HttpTransport | Предпросмотр по точному ИНН и КПП или по БИК в форме нового контрагента |
