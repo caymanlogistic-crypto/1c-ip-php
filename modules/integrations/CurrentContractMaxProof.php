@@ -133,7 +133,7 @@ final class CurrentContractMaxProof
                 'documentNumber'=>$event['record_number'],'documentLabel'=>$party?'Контрагент '.$event['party_name']:($event['entity_kind']==='document'?'Документ':'Договор').' №'.$event['record_number'],
                 'context'=>$party?'Контрагент '.$event['party_name']:'Договор №'.$event['contract_number'].' · '.$event['party_name'],'recipientNames'=>$event['target_role']===null?'':$people[$event['target_role']]]);
             if ($key === HandoverQuestion::EVENT) {
-                $values['recordUrl']='https://ui.89.208.213.14.sslip.io/rental/contract?id='.$event['entity_id'];
+                $values['recordUrl']=PublishedSiteLinks::contract($event['entity_id']);
             }
         }
         if (!$party && $key!==HandoverQuestion::EVENT) {
@@ -167,7 +167,8 @@ final class CurrentContractMaxProof
                 $invoices[]='№'.InvoiceDocument::number($invoice['number']).' · '.Controller::money($invoice['amount']);
             }
             $values['invoiceSummary']=implode("\n",$invoices);
-            $values['recordUrl']=ContractWorkflowRelay::contractLink($event['entity_id']);
+            $values['recordUrl'] = $groupId !== null && PublishedSiteLinks::configuredOrigin() !== null
+                ? PublishedSiteLinks::contract($event['entity_id']) : ContractWorkflowRelay::contractLink($event['entity_id']);
         }
         $legacyDirectPackage=$groupId!==null && !$staff && $key===AccountantPackageMax::KEY
             && $catalogVersion===AccountantPackageMax::LEGACY_VERSION && $event['to_status']==='approved';
@@ -233,7 +234,7 @@ final class CurrentContractMaxProof
         if (isset($staff['linked_contract'])) $label.=', связанный договор № '.$number($staff['linked_contract']['number']);
         $task=$staff['task'];
         if (in_array($event['action'],[\Modules\Rental\OnecRequest::SUBMIT,\Modules\Rental\OnecRequest::RETURN],true))
-            $task.=' https://ui.89.208.213.14.sslip.io'.\Modules\Rental\OnecRequest::route($event['contract_id']);
+            $task.=' '.PublishedSiteLinks::origin().\Modules\Rental\OnecRequest::route($event['contract_id']);
         $actor = WorkflowMaxNames::display($event['actor_id'],$event['actor_name'],$event['actor_role']);
         $recipients = array_map(static fn (array $target): string => WorkflowMaxNames::display(
             (int)$target['id'],$target['label'],$target['role']

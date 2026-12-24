@@ -57,15 +57,24 @@ final class ContractWorkflowReceiver
             $text=$this->message($scope,$plan);
             ServerWorkflowMax::assertProfile($this->db,$scope);
             $route=$this->route($scope,$plan);
-            $q=$this->db->prepare("SELECT actor_id,target FROM messaging_attempts WHERE provider='max' AND request_key=?");
+            $q=$this->db->prepare("SELECT actor_id,target,body_text FROM messaging_attempts WHERE provider='max' AND request_key=?");
             $q->execute([$key]);
             $existing=$q->fetchAll();
             if ($existing && (count($existing)!==1 || (int)$existing[0]['actor_id']!==$actor || $existing[0]['target']!==$route['chat_id'])) {
                 throw new RuntimeException('CONTRACT_RELAY_RECEIPT_CONFLICT',409);
             }
+            $publishLink = true;
+            if ($existing && $plan['kind'] === 'firstInvoice' && $existing[0]['body_text'] !== $text) {
+                $originalText = $this->message($scope, $plan, false);
+                if ($existing[0]['body_text'] === $originalText) {
+                    $text = $originalText;
+                    $publishLink = false;
+                }
+            }
             if (!$existing) $this->assertAvailable($route['chat_id']);
             $this->sent=0;
-            $this->delivery=['scope'=>$scope,'route'=>$route,'plan'=>$plan,'actor'=>$actor,'key'=>$key,'text'=>$text];
+            $this->delivery=['scope'=>$scope,'route'=>$route,'plan'=>$plan,'actor'=>$actor,'key'=>$key,'text'=>$text,
+                'publishLink'=>$publishLink];
             $fixture=$this->fixture===null?null:function(string $method,string $path,array $headers,?string $body): array {
                 $this->assertHttpRequest($method,'https://platform-api2.max.ru'.$path,$body);
                 return ($this->fixture)($method,$path,$headers,$body);
@@ -136,7 +145,7 @@ final class ContractWorkflowReceiver
         return $id;
     }
 
-    private function message(array $scope,array $plan): string
+    private function message(array $scope,array $plan,bool $publishLink=true): string
     {
         $version=$scope['catalog_versions'][$plan['kind']];
         $extended=ContractWorkflowRelay::assertApproved($this->db,$plan['kind'],$version);
@@ -145,7 +154,11 @@ final class ContractWorkflowReceiver
         if ((!$extended && $hasField) || ($plan['kind']===AccountantPackageMax::KEY && $extended && !$hasField)) {
             throw new RuntimeException('CONTRACT_RELAY_VALUES',400);
         }
-        $render=TemplateCatalog::renderEvent($this->db,'max',$plan['kind'],$plan['values']);
+        $values = $plan['values'];
+        if ($publishLink && $plan['kind'] === 'firstInvoice' && PublishedSiteLinks::configuredOrigin() !== null) {
+            $values['recordUrl'] = PublishedSiteLinks::contract($plan['contract_id']);
+        }
+        $render=TemplateCatalog::renderEvent($this->db,'max',$plan['kind'],$values);
         if ($render['binding']['version']!==$version || $render['format']!=='html')
             throw new RuntimeException('CONTRACT_RELAY_TEMPLATE_CHANGED',409);
         return $render['body'];
@@ -177,7 +190,7 @@ final class ContractWorkflowReceiver
         }
         ServerWorkflowMax::assertProfile($this->db,$delivery['scope']);
         if ($this->serverActor($delivery['scope'],$delivery['plan'])!==$delivery['actor']
-            || $this->message($delivery['scope'],$delivery['plan'])!==$delivery['text']) {
+            || $this->message($delivery['scope'],$delivery['plan'],$delivery['publishLink'])!==$delivery['text']) {
             throw new RuntimeException('CONTRACT_RELAY_TRANSPORT_SCOPE');
         }
         $q=$this->db->prepare("SELECT COUNT(*) FROM messaging_attempts WHERE provider='max' AND actor_id=? AND request_key=?

@@ -12,7 +12,6 @@ use Throwable;
 final class ServerFeedbackTicketMax
 {
     private const MARKER = 'feedback-ticket-max.json';
-    private const ORIGIN = 'https://ui.89.208.213.14.sslip.io';
     private const TEST_GROUP = 'ТЕСТОВАЯ';
     private const WORK_GROUP = 'БОЕВАЯ';
     private const BINDING_FIELDS = ['group_id'=>true, 'chat_id'=>true, 'vault_sha256'=>true, 'revision'=>true];
@@ -120,7 +119,7 @@ final class ServerFeedbackTicketMax
 
     public static function text(int $ticket): string
     {
-        return 'Новый тикет 1С-ИП №'.$ticket."\n".self::ORIGIN.FeedbackTicketPage::url(['ticket'=>$ticket]);
+        return 'Новый тикет 1С-ИП №'.$ticket."\n".PublishedSiteLinks::origin().FeedbackTicketPage::url(['ticket'=>$ticket]);
     }
 
     public static function workText(PDO $db, int $ticket, int $revision): string
@@ -139,7 +138,7 @@ final class ServerFeedbackTicketMax
         }
         $account = mb_substr(trim(preg_replace('/\s+/u', ' ', $event['account'])), 0, 100);
         $title = $revision === 0 ? 'Получен тикет №' : 'Ответ на тикет №';
-        return $title.$ticket.' от «'.$account.'»'."\n".self::ORIGIN.FeedbackTicketPage::url(['ticket'=>$ticket]);
+        return $title.$ticket.' от «'.$account.'»'."\n".PublishedSiteLinks::origin().FeedbackTicketPage::url(['ticket'=>$ticket]);
     }
 
     private function send(int $ticket, int $revision): array
