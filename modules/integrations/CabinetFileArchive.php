@@ -20,10 +20,11 @@ final class CabinetFileArchive
         };
         $started=(new \DateTimeImmutable())->format('Y-m-d H:i:s.u');
         $stats=['required'=>0,'saved'=>0,'new_files'=>0,'blocked'=>0];
+        if ($provider==='mosenergo') $stats['archive_saved']=0;
         $service=new FileService($this->db,$this->store);
         $accounts=$provider==='diadoc'?array_keys(DiadocApiArchive::accounts($this->db)):[];
         $mailboxFilter=$accounts?' AND account_id IN ('.implode(',',array_fill(0,count($accounts),'?')).')':'';
-        $docs=$this->db->prepare('SELECT id,version,raw_path FROM external_documents
+        $docs=$this->db->prepare('SELECT id,version,source_id,raw_path,raw_sha256 FROM external_documents
             WHERE provider=? AND document_date BETWEEN ? AND ?'.$mailboxFilter.' ORDER BY document_date DESC,id');
         $check=$this->db->prepare("SELECT a.id,a.document_id,a.status,a.actor_id,a.request_key,a.result_code,a.receipt_path FROM external_fetch_attempts a LEFT JOIN external_files f ON f.id=a.file_id
             WHERE a.document_id=? AND a.document_version=? AND a.operation=?
@@ -51,8 +52,18 @@ final class CabinetFileArchive
                     continue;
                 }
                 $blocked=array_filter($attempts,static fn(array $attempt):bool=>!$service->canReconcile($provider,$kind,$attempt));
-                if($blocked || !str_starts_with($document['raw_path'],'records/')) {
+                if ($blocked) {
                     $stats['blocked']++;
+                    continue;
+                }
+                if (!str_starts_with($document['raw_path'],'records/')) {
+                    if ($provider==='mosenergo' && str_starts_with($document['raw_path'],'capture-documents/')
+                        && CaptureFiles::hasVerifiedMosenergoPrint($this->db,$document)) {
+                        $stats['saved']++;
+                        $stats['archive_saved']++;
+                    } else {
+                        $stats['blocked']++;
+                    }
                     continue;
                 }
                 if(hrtime(true)/1e9 >= $deadline) continue;
