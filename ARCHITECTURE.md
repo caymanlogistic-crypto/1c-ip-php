@@ -443,7 +443,7 @@ Service::available имеет явный режим sharedCustomerBookings: до
 | Диадок | native/php/diadoc, DiadocPendingConfirmation | Нужный ящик + один документ/оригинал |
 | Мосэнергосбыт | MesClient, MesFreshFlow, MesMail, MesAutoOtp | Лицевой счёт + один документ; OTP без циклического перевыпуска |
 | Мосводоканал | native/php/mosvodokanal, MvkMapping | Одна квитанция + правильный тип файла |
-| ПИК-Комфорт | native/php/pik/Client.php | Один счёт и квитанция. PDF запрашивается отдельно по `account_id` и первому числу расчётного месяца в `end_date`, как в [кабинете ПИК](https://new.pik-comfort.ru/) |
+| ПИК-Комфорт | native/php/pik/Client.php | Один счёт и квитанция. PDF запрашивается отдельно по `account_id` и первому числу расчётного месяца в `end_date`, как в [кабинете ПИК](https://new.pik-comfort.ru/). Если хранилище отдаёт HTTP 200 и пустое тело `application/pdf` после подтверждения готовности, клиент ждёт 10 секунд, запрашивает статус и скачивает файл один раз при новой готовой ссылке. Пауза ограничена общим сроком операции |
 | Email | Messaging, MessageTransport, RentalOutbox | SMTP-вход отдельно от явно порученной тестовой отправки |
 | MAX | Messaging, LocalMaxReadCheck, WorkflowMaxEvent, MaxReadCheck | Проверка токена/группы; отправка отдельным поручением |
 | DaData | PartyReference, DadataLookup, HttpTransport | Предпросмотр по точному ИНН и КПП или по БИК в форме нового контрагента |

@@ -20,6 +20,7 @@ const SERVICE_FIELDS = ['receipt_uid','period','provider_uid','service_uid','ser
 class ExportError extends \RuntimeException {}
 class AuthenticationError extends ExportError {}
 class CancelledError extends ExportError {}
+class ReceiptStorageEmpty extends ExportError {}
 
 function setEventSink(?callable $sink): void { $GLOBALS['PIK_COMFORT_EVENT_SINK']=$sink; }
 function setCancelCheck(?callable $check): void { $GLOBALS['PIK_COMFORT_CANCEL_CHECK']=$check; }
@@ -154,7 +155,16 @@ class Client {
             // The aggregate dashboard covers all accounts and can approach 30s.
             $requestTimeout=$stage==='accounts'?($this->accountsTimeout??$this->timeout):$this->timeout;
             $telemetry=\OnlineUtilities\begin($stage,$body===null?'GET':'POST');
-            if($this->fixture!==null){$response=($this->fixture)($url,$account,$body,$binary);$raw=$response['body'];$http=$response['status'];$errno=$response['errno']??0;$ok=$errno===0;$tooLarge=false;$retryAfter=0;}
+            if ($this->fixture!==null) {
+                $response=($this->fixture)($url,$account,$body,$binary);
+                $raw=$response['body'];
+                $http=$response['status'];
+                $errno=$response['errno']??0;
+                $ok=$errno===0;
+                $tooLarge=false;
+                $retryAfter=0;
+                $contentType=$response['content_type']??'';
+            }
             else{
             $ch=curl_init($url); $raw=''; $tooLarge=false; $retryAfter=0;
             $opts = [CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT=>15,CURLOPT_TIMEOUT=>$requestTimeout,
@@ -173,6 +183,7 @@ class Client {
             if ($this->caFile!==null) { if(!is_file($this->caFile))throw new ExportError('CA_FILE_NOT_FOUND');$opts[CURLOPT_CAINFO]=$this->caFile; }
             if ($body!==null) { $opts[CURLOPT_POST]=true; $opts[CURLOPT_POSTFIELDS]=$body; }
             curl_setopt_array($ch,(class_exists(\Modules\Integrations\CabinetNetwork::class)?\Modules\Integrations\CabinetNetwork::options((string)parse_url($url,PHP_URL_HOST)):[])+$opts); $ok=curl_exec($ch); $errno=curl_errno($ch); $http=(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
+            $contentType=(string)curl_getinfo($ch,CURLINFO_CONTENT_TYPE);
             unset($ch);
             }
             \OnlineUtilities\end($telemetry,$http,strlen($raw),$errno);\OnlineUtilities\check();
@@ -196,6 +207,9 @@ class Client {
             }
             if ($ok===false) { throw new ExportError('Network/TLS error (cURL '.$errno.')'); }
             if ($http<200 || $http>=300) { throw new ExportError('HTTP '.$http); }
+            if ($binary && $http===200 && $raw==='' && strtolower(trim(explode(';',$contentType,2)[0]))==='application/pdf') {
+                throw new ReceiptStorageEmpty('PIK_PDF_STORAGE_EMPTY');
+            }
             return $raw;
         }
         throw new ExportError('Request did not complete');
@@ -210,19 +224,44 @@ function receiptPdf($client,string $account,array $receipt,string $dir,int $wait
     if (!$date || $date->format('Y-m-d')!==$period) { throw new ExportError('Invalid receipt date'); }
     // Despite its name, end_date is the first day of the selected billing month in the PIK cabinet.
     $billingMonth=$date->modify('first day of this month')->format('Y-m-d');
-    $deadline=microtime(true)+$wait;
+    $deadline=hrtime(true)/1e9+$wait;
+    $request=['account_id'=>$account,'end_date'=>$billingMonth];
     do {
-        $result=$client->json('request-bill/',['account_id'=>$account,'end_date'=>$billingMonth],$account);
+        $result=$client->json('request-bill/',$request,$account);
         if (($result['status']??'')==='SUCCESS' && is_string($result['receipt_url']??null)) {
             $file=$date->format('Y-m').'_'.id($receipt['_uid']??null).'.pdf';
-            if($download!==null)return $download($result['receipt_url'],$file);
-            $client->pdf($result['receipt_url'],$dir.'/'.$file);
-            return ['status'=>'complete','file'=>$file,'sha256'=>sha($dir.'/'.$file)];
+            $read = static function(string $url) use ($client,$download,$dir,$file): array {
+                if ($download!==null) return $download($url,$file);
+                $client->pdf($url,$dir.'/'.$file);
+                return ['status'=>'complete','file'=>$file,'sha256'=>sha($dir.'/'.$file)];
+            };
+            try {
+                return $read($result['receipt_url']);
+            } catch (ReceiptStorageEmpty $error) {
+                // PIK can advertise READY before the PDF body reaches storage. Retry the read once.
+                $previousDeadline=$GLOBALS['ONLINE_DEADLINE']??null;
+                $retryDeadline=min($deadline,$previousDeadline??INF);
+                $storageBackoff=10;
+                if ($retryDeadline-hrtime(true)/1e9<=$storageBackoff+1) throw $error;
+                $GLOBALS['ONLINE_DEADLINE']=$retryDeadline;
+                try {
+                    usleep($storageBackoff*1000000);
+                    \OnlineUtilities\check();
+                    $current=$client->json('request-bill/',$request,$account);
+                    if ($statusOnly && ($current['status']??'')==='PENDING') throw new ExportError('PIK_RECEIPT_NOT_READY');
+                    if (($current['status']??'')!=='SUCCESS' || !is_string($current['receipt_url']??null)
+                        || $current['receipt_url']==='') throw $error;
+                    return $read($current['receipt_url']);
+                } finally {
+                    if ($previousDeadline===null) unset($GLOBALS['ONLINE_DEADLINE']);
+                    else $GLOBALS['ONLINE_DEADLINE']=$previousDeadline;
+                }
+            }
         }
         if ($statusOnly) { throw new ExportError('PIK_RECEIPT_NOT_READY'); }
         if (($result['status']??'')!=='PENDING') { throw new ExportError('Receipt generation failed'); }
-        if (microtime(true)>=$deadline) { throw new ExportError('PDF still pending; resume later'); }
-        usleep((int)(min(3,max(0,$deadline-microtime(true)))*1000000));
+        if (hrtime(true)/1e9>=$deadline) { throw new ExportError('PDF still pending; resume later'); }
+        usleep((int)(min(3,max(0,$deadline-hrtime(true)/1e9))*1000000));
     } while (true);
 }
 
