@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
-use Modules\Integrations\YakovlevRentalDraft;
+use Modules\Integrations\{YakovlevDiadocApi, YakovlevRentalDraft};
 
 function check(bool $valid,string $message):void
 {
@@ -116,6 +116,50 @@ try {
         'A matched outgoing contract retains the refusal when sent with the dedicated Diadoc type.');
     rejected(fn()=>YakovlevRentalDraft::outgoingStatus($contract,$out,$main,$buyer));
     rejected(fn()=>YakovlevRentalDraft::outgoingStatus($agreement,$out,$main,$buyer,'contract'));
+
+    $transformed=array_replace($message,['IsDeleted'=>true,'DraftIsRecycled'=>true,'DraftIsTransformedToMessageIdList'=>[$out]]);
+    $revocationId='00000000-0000-0000-0000-000000000011';
+    $revocation=$technical+['EntityId'=>$revocationId,'AttachmentType'=>'RevocationRequest'];
+    $roaming=$technical+['AttachmentType'=>'RoamingNotification'];
+    $revocationRoaming=array_replace($roaming,['ParentEntityId'=>$revocationId]);
+    $operatorConfirmation=$technical+['AttachmentType'=>'RoamingConfirmation'];
+    $deleted=array_replace($outgoing,['IsDeleted'=>true,
+        'Entities'=>[$operatorConfirmation,$revocationRoaming,...$entities,$roaming,$revocation]]);
+    $revoked=$agreement+['IsDeleted'=>true,'RevocationStatus'=>'RevocationAccepted'];
+    $receipt=['draft_id'=>$draft,'sender'=>$seller,'recipient'=>$buyer];
+    $requests=[];
+    $reader=static function(array $message,array $document)use($transformed,$seller,$draft,$out,$main,&$requests):YakovlevDiadocApi {
+        $exchange=static function(string $method,string $url)use($transformed,$message,$document,$seller,$draft,$out,$main,&$requests):array {
+            parse_str(parse_url($url,PHP_URL_QUERY),$query);
+            check($method==='GET' && $query['boxId']===$seller,'Status rereads must use the exact sender box over GET.');
+            $path=parse_url($url,PHP_URL_PATH);
+            $requests[]=[$path,$query['messageId']];
+            if ($path==='/V6/GetMessage' && $query['messageId']===$draft) return [200,$transformed];
+            if ($path==='/V6/GetMessage' && $query['messageId']===$out) return [200,$message];
+            if ($path==='/V3/GetDocument' && $query['messageId']===$out && $query['entityId']===$main) return [200,$document];
+            throw new RuntimeException('Unexpected Diadoc status request.');
+        };
+        $class=new ReflectionClass(YakovlevDiadocApi::class);
+        $api=$class->newInstanceWithoutConstructor();
+        $class->getConstructor()->invoke($api,[],APP_ROOT.'/private/integrations/yakovlev-rental-drafts.json',$exchange,true);
+        $class->getProperty('closingSeller')->setValue($api,['box'=>$seller]);
+        $class->getProperty('accessToken')->setValue($api,'training');
+        return $api;
+    };
+    check($reader($deleted,$revoked)->rentalDraftStatus($receipt,$files,'document')
+        ===['outgoing_id'=>$out,'entity_id'=>$main,'status'=>'revoked'],
+        'The scheduled reader verifies a deleted, revoked supplementary agreement with roaming evidence.');
+    check($requests===[['/V6/GetMessage',$draft],['/V6/GetMessage',$out],['/V3/GetDocument',$out]],
+        'The scheduled reader follows the exact outgoing attachment from the recorded draft.');
+    $requested=array_replace($revoked,['RevocationStatus'=>'RevocationIsRequestedByMe']);
+    rejected(fn()=>$reader($deleted,$requested)->rentalDraftStatus($receipt,$files,'document'));
+    rejected(fn()=>$reader($deleted,array_replace($revoked,['CounteragentBoxId'=>$other]))->rentalDraftStatus($receipt,$files,'document'));
+    $detached=array_replace($deleted,['Entities'=>[
+        $operatorConfirmation,$revocationRoaming,...$entities,$roaming,array_replace($revocation,['ParentEntityId'=>$other])]]);
+    rejected(fn()=>$reader($detached,$revoked)->rentalDraftStatus($receipt,$files,'document'));
+    rejected(fn()=>$reader($deleted,$revoked)->rentalDraftStatus($receipt,$files,'contract'));
+    rejected(fn()=>$reader($deleted,$revoked)->rentalDraftStatus($receipt,$files));
+    rejected(fn()=>YakovlevRentalDraft::message($transformed,$seller,$buyer,$files,true,true));
 } finally {
     foreach ($files as $file) unlink($file['path']);
 }
