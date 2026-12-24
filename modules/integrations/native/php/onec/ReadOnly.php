@@ -19,6 +19,8 @@ final class Reader
         'organizations'=>'Catalog_Организации','items'=>'Catalog_Номенклатура',
     ];
     private const YAKOVLEV_ROOT = '/yakovlev/odata/standard.odata/';
+    private const YAKOVLEV_READ_SECONDS = 90;
+    private const YAKOVLEV_PARTY_READ_SECONDS = 180;
     private const REPORT_COLLECTIONS = [
         'invoice_payments'=>'AccumulationRegister_ОплатаСчетов_RecordType',
         'contracts'=>'Catalog_ДоговорыКонтрагентов',
@@ -55,13 +57,15 @@ final class Reader
         if(is_float($budget)&&is_finite($budget))$this->deadline=min($this->deadline,$budget);
     }
     public static function yakovlev(
-        string $username, string $password, ?string $caFile = null, ?YakovlevCorporateEndpoint $corporateEndpoint = null
+        string $username, string $password, ?string $caFile = null, ?YakovlevCorporateEndpoint $corporateEndpoint = null,
+        bool $partyImport = false
     ): self
     {
         $reader = new self($username,$password,$caFile);
         $reader->yakovlev = true;
         $reader->corporateEndpoint = $corporateEndpoint;
-        $reader->deadline = hrtime(true)/1e9 + 90;
+        $window = $partyImport ? self::YAKOVLEV_PARTY_READ_SECONDS : self::YAKOVLEV_READ_SECONDS;
+        $reader->deadline = hrtime(true)/1e9 + $window;
         return $reader;
     }
 

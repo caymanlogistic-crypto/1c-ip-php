@@ -65,7 +65,7 @@ final class YakovlevImport
         try {
             $locked = (int)$this->db->query("SELECT GET_LOCK('ipphp:onec-yakovlev-import',0)")->fetchColumn() === 1;
             if (!$locked) throw new \RuntimeException('IMPORT_BUSY');
-            $reader = self::reader();
+            $reader = self::reader($tab === 'parties');
             $orgs = self::rows($reader->yakovlevPage('organization', [
                 '$format' => 'json', '$top' => '2', '$select' => 'Ref_Key,ИНН,DeletionMark',
                 '$filter' => "DeletionMark eq false and ИНН eq '".self::INN."'",
@@ -125,7 +125,7 @@ final class YakovlevImport
         return YakovlevReportEvidence::refresh($this->db,$this->store,self::reader(),$cycle,$today);
     }
 
-    private static function reader(): \NativeOnec\Reader
+    private static function reader(bool $partyImport = false): \NativeOnec\Reader
     {
         $file = Config::root().'/.local/onec-yakovlev-read.json';
         if (getenv('APP_STAND') !== 'ui' || is_link($file) || !is_file($file) || filesize($file)>1024) {
@@ -139,7 +139,7 @@ final class YakovlevImport
         $endpoint = YakovlevCorporateEndpoint::configured();
         require_once __DIR__.'/native/php/onec/ReadOnly.php';
         return \NativeOnec\Reader::yakovlev($profile['username']??'', $profile['password']??'',
-            $endpoint === null ? Support::caFile() : null, $endpoint);
+            $endpoint === null ? Support::caFile() : null, $endpoint, partyImport: $partyImport);
     }
 
     private static function validatePeriod(string $from, string $to): void
