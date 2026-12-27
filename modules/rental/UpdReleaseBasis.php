@@ -79,6 +79,9 @@ final class UpdReleaseBasis
 
     public static function comparison(array $check, array $decision,bool $withShortfall=false): ?string
     {
+        if (isset($check['supplement'])) {
+            return 'Сверьте начисление по ДС. Выпуск по одному основному счёту пропустит доплату.';
+        }
         if (empty($check['all_linked']) || empty($check['bills'])) {
             return 'Свяжите все счета по договору за месяц с оригиналами 1С.';
         }

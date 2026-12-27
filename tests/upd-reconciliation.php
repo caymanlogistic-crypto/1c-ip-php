@@ -645,6 +645,23 @@ try {
             ['received'=>null,'matched'=>false,'mismatch'=>false]))===null
         && Modules\Rental\UpdReleaseBasis::comparison($withSupplement,[])!==null,
         'A paid but unlinked supplementary invoice must not be added to the main invoice by accepting a total.');
+    $primary=['contract'=>'A','party_ref'=>'party','contract_ref'=>'contract','invoice_id'=>42,
+        'number'=>'BASE','amount'=>'10000.00','paid_from_1c'=>'10000.00','bank_confirmed'=>true];
+    $extra=array_replace($primary,['invoice_id'=>null,'number'=>'EXTRA','amount'=>'1500.00',
+        'paid_from_1c'=>'1500.00','assigned_supplement'=>true]);
+    $pair=static fn(array $second): array=>UpdOnecCheck::index([[
+        'planned'=>['A'=>'10000.00'],'billed'=>[$primary,$second],
+    ]])[42];
+    $linked=$pair($extra);
+    $expect($linked['supplement']==='1500.00' && $linked['billed']==='11500.00' && $linked['received']==='11500.00'
+        && $linked['calculated']==='10000.00' && !$linked['all_linked']
+        && Modules\Rental\UpdReleaseBasis::comparison($linked,[])!==null,
+        'The verified contract supplement contributes to the paid total without authorizing a partial UPD.');
+    foreach ([['assigned_supplement'=>false],['contract_ref'=>'other'],['party_ref'=>'other'],
+        ['bank_confirmed'=>false],['paid_from_1c'=>'1499.99']] as $change) {
+        $expect(!isset($pair(array_replace($extra,$change))['supplement']),
+            'An unassigned, foreign or unpaid supplement must stay on review.');
+    }
     $overlap=$comparison;
     $overlap['bills'][]=$comparison['bills'][0];
     $expect(UpdInvoiceDifference::breakdown($db,$contract,$month,$overlap)===[],

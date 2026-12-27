@@ -182,6 +182,7 @@ final class UpdCard
                 && (!$rent || ($check['matched'] && !empty($check['all_linked']) && !empty($check['bank_confirmed'])));
             if ($charge=$basis['service_charge'] ?? null) $matched[$charge]=true;
             $status=$row['status']==='Готов к формированию' && !$canPrepare ? 'Нужна сверка' : $row['status'];
+            $supplement=isset($check['supplement']);
             $bankPurposeIssue=$rent && !empty($check['payment_purpose_issue']);
             $group=match ($status) {
                 'Готов к формированию'=>'ready',
@@ -246,6 +247,7 @@ final class UpdCard
                     'resolved'=>$issueDecision ? UpdAmountDecision::PAYMENT_CHOICES[$issueDecision['source']] : 'Сумма принята',
                     'review'=>!empty($row['person_no_upd']) ? 'Суммы совпали' : 'На сверке · суммы совпали',
                     'figures'=>match (true) {
+                        $supplement=>'Доплата по ДС · счета оплачены',
                         (bool)$unlinked=>'Счёт 1С без связи с ERP',
                         $purposeMismatch=>UpdPaymentPurpose::ISSUE,
                         $moneyMismatch && !$amountDecision && UpdAmountDecision::token($check)!==null
@@ -262,7 +264,7 @@ final class UpdCard
                     .' data-upd-issue-version="'.($entry ? self::closingVersion($entry) : '').'">'
                     .($entry ? self::closingRegistryEntry($entry) : '').'</div>';
             }
-            foreach ($unlinked as $missing) {
+            foreach ($supplement ? [] : $unlinked as $missing) {
                 $decision.=self::note('№ '.$missing['number'].' · '.self::moneyText($missing['amount']));
             }
             if ($group==='excluded' && $invoice['status']==='revoked') $decision.=self::note($row['question']);
@@ -289,10 +291,15 @@ final class UpdCard
                     $invoiceReference.=self::note('Счёт целиком '.self::moneyText($invoice['amount']));
                 }
             }
-            $invoiceCell=self::money($bill['amount'] ?? null).'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
-            $calculated=self::money($check['calculated']).($multipleBills ? self::note('За весь договор') : '');
+            if ($supplement) {
+                foreach ($unlinked as $extra) $invoiceReference.=self::note('№ '.$extra['number'].' · доплата');
+            }
+            $invoiceCell=self::money($supplement ? $check['billed'] : ($bill['amount'] ?? null))
+                .'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
+            $calculated=self::money($check['calculated']).($supplement ? self::note('Основная аренда')
+                : ($multipleBills ? self::note('За весь договор') : ''));
             $cells=[$tenant,View::e($invoice['contract_number']),$calculated,$invoiceCell,
-                self::money($bill['paid_from_1c'] ?? null),$invoiceReference,$decision,$action];
+                self::money($supplement ? $check['received'] : ($bill['paid_from_1c'] ?? null)),$invoiceReference,$decision,$action];
             $position=$counts['all'];
             $cells['_attrs']='data-upd-group="'.$group.'" data-upd-position="'.$position.'"'
                 .($moneyMismatch?' data-upd-amount-issue':'').($visible?'':' hidden');
@@ -913,7 +920,11 @@ final class UpdCard
         $bills=[];
         $periods='';
         foreach ($check['bills'] as $bill) {
-            $line=[View::e($bill['number']).(empty($bill['invoice_id']) ? self::note('Нет связи с ERP') : ''),self::money($bill['amount']),self::money($bill['paid_from_1c'])];
+            $label=View::e($bill['number']);
+            if (empty($bill['invoice_id'])) {
+                $label.=self::note(isset($check['supplement']) ? 'Доплата по ДС' : 'Нет связи с ERP');
+            }
+            $line=[$label,self::money($bill['amount']),self::money($bill['paid_from_1c'])];
             if ($breakdown) {
                 $entry=$breakdown[(int)$bill['invoice_id']];
                 $line=[View::e($bill['number']),self::money($entry['expected']),...array_slice($line,1),
@@ -969,9 +980,13 @@ final class UpdCard
 
     private static function unlinkedDetail(array $check,string $month,string $filter,array $unlinked): string
     {
-        $body=self::decisionHelp('По договору выставлено в 1С '.self::moneyText($check['billed'])
+        $supplement=isset($check['supplement']);
+        $body=self::decisionHelp('По договору № '.$unlinked[array_key_first($unlinked)]['contract'].' выставлено в 1С '.self::moneyText($check['billed'])
             .', оплачено '.self::moneyText($check['received']).'.',
-            'Расчёт ERP — '.self::moneyText($check['calculated']).'. Сначала проверьте, все ли счета отражены в ERP и учтены ли дополнительные соглашения.');
+            $supplement
+                ? 'Основная аренда — '.self::moneyText($check['calculated']).'. Доплата по дополнительному соглашению — '
+                    .self::moneyText($check['supplement']).'. Оба счёта привязаны к договору. Для выпуска УПД нужно учесть доплату в начислениях ERP.'
+                : 'Расчёт ERP — '.self::moneyText($check['calculated']).'. Сначала проверьте, все ли счета отражены в ERP и учтены ли дополнительные соглашения.');
         $body.=self::contractBills($check);
         foreach ($unlinked as $bill) {
             $body.='<p class="registry-ui-modal-text"><strong>'.View::e('№ '.$bill['number'].' от '.Documents::dateText($bill['issued']))
@@ -981,7 +996,7 @@ final class UpdCard
                 $body.='<div class="demo-row">'.RentalUI::button('Сверить № '.$bill['number'],$url).'</div>';
             }
         }
-        return RentalUI::reviewModal('Счёт 1С без связи с ERP',$body,'',DocumentSchedulePage::MENU_KEY,
+        return RentalUI::reviewModal($supplement ? 'Аренда и доплата по договору' : 'Счёт 1С без связи с ERP',$body,'',DocumentSchedulePage::MENU_KEY,
             closeLabel:'Закрыть',returnUrl:self::route($month,filter:$filter),wide:true);
     }
 

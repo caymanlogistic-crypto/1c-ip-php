@@ -163,6 +163,10 @@ final class MonthlyRentReconciliation
                     $entry = &$this->entry($report[$month], $contract);
                     $entry['billed'][$archived['source_id']] = ['number'=>$archived['number'],
                         'contract'=>$contract['number'],'amount'=>$amount,'invoice_id'=>$invoiceId,'name'=>$archived['name'],
+                        ...($forUpd ? [
+                            'contract_ref'=>$archived['contract_ref'],
+                            'assigned_supplement'=>!$linked && self::assignedSupplement($archived,$manual,$bindings,$contractId,$month),
+                        ] : []),
                         'net_amount'=>$archived['net_periods'][$month] ?? null,
                         'reference'=>$archived['reference'],'party_ref'=>$sourceParty,'issued'=>$archived['document_date']];
                     unset($entry);
@@ -226,6 +230,15 @@ final class MonthlyRentReconciliation
         $coverage = MonthlyInvoiceArchive::latestImportCoverage($this->db);
         return ['months'=>$report, 'issues'=>$issues, 'archive'=>array_map(static fn(?array $run): ?string=>$run['finished_at'] ?? null,$coverage), 'coverage'=>$coverage, 'invoice_facts'=>$invoiceFacts,
             'generated'=>$now->format('d.m.Y H:i:s').' МСК'];
+    }
+
+    private static function assignedSupplement(array $bill,array $assignments,array $bindings,int $contractId,string $month): bool
+    {
+        $contracts=$bindings[$bill['contract_ref']] ?? [];
+        return $bill['explicit_rental'] && count($contracts)===1 && (int)reset($contracts)===$contractId
+            && InvoiceContractAssignment::contractId($bill,$assignments[$bill['id']] ?? null)===$contractId
+            && array_keys($bill['periods'])===[$month] && bccomp($bill['periods'][$month],$bill['amount'],2)===0
+            && count($bill['intervals'])===1 && preg_match('/\bдоплата\b.*\bДС\s*№\s*\d+/iu',$bill['name'])===1;
     }
 
     private function settledBills(array &$report,array $invoiceFacts,array $originals,string $today): void

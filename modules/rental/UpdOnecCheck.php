@@ -69,8 +69,19 @@ final class UpdOnecCheck
                 $allLinked=!in_array(null,$invoiceIds,true) && count(array_unique($invoiceIds))===count($bills);
                 $bankConfirmed=count(array_filter($bills,static fn(array $bill): bool=>($bill['bank_confirmed'] ?? false)===true))===count($bills);
                 $amounts=self::compare($calculated,$billed,$received);
+                // A verified addendum links to the contract, without duplicating rent coverage on the base invoice.
+                if (count($bills)===2 && $bankConfirmed && $calculated!==null && $billed===$received) {
+                    $base=array_values(array_filter($bills,static fn(array $bill): bool=>$bill['invoice_id']!==null));
+                    $extra=array_values(array_filter($bills,static fn(array $bill): bool=>!empty($bill['assigned_supplement'])));
+                    if (count($base)===1 && count($extra)===1 && $extra[0]['invoice_id']===null
+                        && $base[0]['amount']===$calculated && bccomp($extra[0]['amount'],'0',2)>0
+                        && !empty($base[0]['contract_ref']) && $base[0]['contract_ref']===$extra[0]['contract_ref']
+                        && !empty($base[0]['party_ref']) && $base[0]['party_ref']===$extra[0]['party_ref']) {
+                        $amounts['supplement']=$extra[0]['amount'];
+                    }
+                }
                 $evidenceBills=array_map(static function(array $bill): array {
-                    unset($bill['party_ref'],$bill['payment_purpose_issue']);
+                    unset($bill['party_ref'],$bill['contract_ref'],$bill['assigned_supplement'],$bill['payment_purpose_issue']);
                     return $bill;
                 },$bills);
                 foreach ($bills as $bill) {
