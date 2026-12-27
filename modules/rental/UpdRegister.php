@@ -16,6 +16,7 @@ final class UpdRegister
     public const CREDIT='rental_upd_credit';
     public const PERSON_NOTICE='ФИЗ. ЛИЦО — УПД НЕ ВЫСТАВЛЯЕТСЯ';
     private const SERVICE='rental_upd_service_coverage';
+    private const HIDDEN_REVOKED='rental_upd_hidden_revoked';
     public const TYPES=['rent'=>'Аренда','regular'=>'Регулярный клининг','extra'=>'Дополнительная уборка',
         'fob'=>'Брелок','pass'=>'Пропуск','address'=>'Юридический адрес','security'=>'Обеспечение'];
 
@@ -30,8 +31,14 @@ final class UpdRegister
             JOIN contracts c ON c.id=i.contract_id JOIN parties p ON p.id=c.party_id
             WHERE (?=0 OR i.id=?) AND ('.InvoicePeriods::rentalPredicate().'
             OR i.period=? OR EXISTS (SELECT 1 FROM rental_facts f WHERE f.operative=1 AND f.namespace IN (?,?)
-                AND f.source_key=CONCAT(i.id,\':\',?))) ORDER BY i.id DESC');
-        $query->execute([$id,$id,...InvoicePeriods::rentalParameters($month),$month,UpdEvidence::BASIS,self::DRAFT,$month]);
+                AND f.source_key=CONCAT(i.id,\':\',?)))
+            AND NOT (i.status=\'revoked\' AND EXISTS (
+                SELECT 1 FROM rental_facts h WHERE h.operative=1 AND h.namespace=?
+                AND h.source_key=CONCAT(i.id,\':\',?)
+                AND JSON_UNQUOTE(JSON_EXTRACT(h.fact_json,\'$.version\'))=i.version
+            )) ORDER BY i.id DESC');
+        $query->execute([$id,$id,...InvoicePeriods::rentalParameters($month),$month,UpdEvidence::BASIS,self::DRAFT,$month,
+            self::HIDDEN_REVOKED,$month]);
         $candidates=$query->fetchAll();
         if ($id===0) {
             $allowed=Access::readableContractIds(array_unique(array_column($candidates,'contract_id')));
@@ -196,6 +203,7 @@ final class UpdRegister
     {
         RegularInvoice::requireAccess(2);
         $month=self::month($input['month'] ?? null);
+        if (isset($input['hide_revoked_id'])) return self::hideRevoked($db,$actor,$month,$input);
         $choices=$input['choices'] ?? null;
         if (($input['confirmed'] ?? '')!=='1' || !is_array($choices) || !$choices || count($choices)>self::MAX_DRAFTS)
             throw new RuntimeException('Выберите до 100 счетов и подтвердите сохранение проектов.',422);
@@ -230,6 +238,35 @@ final class UpdRegister
             $saved++;
         }
         return ['message'=>$saved ? 'Проекты УПД сохранены: '.$saved.'.' : 'Выбранные проекты уже сохранены.'];
+    }
+
+    private static function hideRevoked(PDO $db,array $actor,string $month,array $input): array
+    {
+        if (PHP_SAPI!=='cli' || !$db->inTransaction() || !UpdAmountDecision::canDecide()) {
+            throw new RuntimeException('Снять ошибочную строку со сверки может бухгалтер через учётную команду.',403);
+        }
+        $id=(int)$input['hide_revoked_id'];
+        $invoice=Service::get($db,'invoices',$id);
+        Access::contract((int)$invoice['contract_id'],2);
+        Service::version($invoice,$input);
+        $key=$id.':'.$month;
+        $query=$db->prepare("SELECT 1 FROM rental_source_bindings WHERE entity_type='invoice' AND entity_id=? LIMIT 1");
+        $query->execute([$id]);
+        if ($invoice['status']!=='revoked' || $invoice['period']!==$month || $invoice['paid']!=='0.00'
+            || Importer::decodeExact($invoice['source_json'])!==[] || $query->fetchColumn()
+            || UpdEvidence::fact($db,self::DRAFT,$key) || UpdEvidence::fact($db,UpdEvidence::BASIS,$key)
+            || UpdClosing::hasReservedInvoice($db,$month,$id)) {
+            throw new RuntimeException('Снятие со сверки доступно только для отменённого ручного счёта без оплаты и документов 1С.',409);
+        }
+        $fact=['version'=>(int)$invoice['version'],'actor_id'=>(int)$actor['id']];
+        $previous=UpdEvidence::fact($db,self::HIDDEN_REVOKED,$key);
+        if (($previous['version'] ?? null)!==$fact['version']) {
+            $db->prepare('INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
+                ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1')
+                ->execute([self::HIDDEN_REVOKED,$key,Importer::json($fact)]);
+            Audit::record('upd.hide-revoked','invoice',$id,$previous ?: null,$fact+['month'=>$month,'number'=>$invoice['number']]);
+        }
+        return ['message'=>'Отменённый счёт снят со сверки УПД.'];
     }
 
     private static function insert(PDO $db,string $namespace,string $key,array $proof): void
