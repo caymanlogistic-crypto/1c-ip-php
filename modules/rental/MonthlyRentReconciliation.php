@@ -355,7 +355,29 @@ final class MonthlyRentReconciliation
         $openingDate = $previousStart !== null && substr($contract['start_date'],0,7) === $month
             ? $previousStart : $contract['start_date'];
         $planContract = array_replace($contract,['start_date'=>$openingDate,'end_date'=>$billingEnd]);
+        if (self::changeInMonth($contract,$terms,$month)!==null) {
+            // The invoice run starts at the last amendment. The comparison needs the earlier billed days too.
+            $planContract['servicing_effective_date']=null;
+        }
         return BillableMonthlyPlan::calculate($planContract,$terms,[],$month)['amount'];
+    }
+
+    /** Applied terms meet on consecutive days. A first import alone cannot establish earlier rent. */
+    public static function changeInMonth(array $contract,array $terms,string $month): ?string
+    {
+        $date=$contract['servicing_effective_date'] ?? null;
+        if (empty($contract['servicing_document_id']) || !$date || substr($date,0,7)!==$month
+            || $date<=$month.'-01' || $date<=$contract['start_date']) return null;
+
+        $previous=(new DateTimeImmutable($date))->modify('-1 day')->format('Y-m-d');
+        $before=$after=false;
+        foreach ($terms as $term) {
+            if ($term['superseded_on']===$previous && $term['effective_date']<=$previous
+                && $term['start_date']<=$previous && $term['end_date']>=$previous) $before=true;
+            if ($term['effective_date']===$date && $term['start_date']<=$date && $term['end_date']>=$date
+                && ($term['superseded_on']===null || $term['superseded_on']>=$date)) $after=true;
+        }
+        return $before && $after ? $date : null;
     }
 
     /** Include the old object in the month of a confirmed uninterrupted replacement. */

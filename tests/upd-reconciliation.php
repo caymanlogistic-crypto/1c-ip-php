@@ -152,6 +152,20 @@ try {
         $expect($error->getCode()===409,'Obsolete preview must be rejected.');
     }
 
+    $db->exec('SAVEPOINT upd_terms_change');
+    $lease=Access::contract($contract);
+    $lease['servicing_document_id']=1;
+    $lease['servicing_effective_date']='2026-11-17';
+    $db->prepare("UPDATE contract_terms SET effective_date='2026-11-01',superseded_on='2026-11-16' WHERE contract_id=?")
+        ->execute([$contract]);
+    $db->prepare("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,effective_date,source_json)
+        VALUES(?,?,'2026-11-01','2026-11-30',8000,'2026-11-17','{}')")->execute([$contract,$object]);
+    $charge=static fn(array $lease)=>Modules\Rental\MonthlyRentReconciliation::contractAmount($db,$lease,$month);
+    $expect($charge($lease)==='9066.67','The service month must include 16 days at the old price and 14 days at the new price.');
+    $db->prepare("UPDATE contract_terms SET superseded_on='2026-11-15' WHERE contract_id=? AND superseded_on IS NOT NULL")
+        ->execute([$contract]);
+    $expect($charge($lease)==='3733.33','A break before the first confirmed servicing date cannot establish continuous rent.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_terms_change');
     $db->prepare('UPDATE contract_terms SET amount=11000 WHERE contract_id=?')->execute([$contract]);
     $wrongAccrual=$row();
     $expect(!isset($wrongAccrual['token']) && str_contains($wrongAccrual['question'],'расходится'),'Contract discrepancy must block preparation.');
@@ -615,6 +629,18 @@ try {
     $expect(($attribution[$invoice]['expected'] ?? null)==='11000.00'
         && ($attribution[$invoice]['periods'][0]['difference'] ?? null)==='1000.00',
         'The amount difference is attributed to the same period in the recorded invoice and the ERP calculation.');
+    $supplement=$comparison['bills'][0];
+    $supplement['invoice_id']=null;
+    $supplement['number']='SUPPLEMENT-'.$suffix;
+    $supplement['amount']='1500.00';
+    $withSupplement=array_replace($comparison,['count'=>2,'all_linked'=>false,'billed'=>'11500.00',
+        'received'=>'11500.00','bills'=>[...$comparison['bills'],$supplement]]);
+    $expect(UpdAmountDecision::token($withSupplement)===null
+        && UpdAmountDecision::paymentToken(array_replace($withSupplement,['received'=>'0.00']))===null
+        && UpdAmountDecision::basisToken($row()['invoice'],$row(),array_replace($withSupplement,
+            ['received'=>null,'matched'=>false,'mismatch'=>false]))===null
+        && Modules\Rental\UpdReleaseBasis::comparison($withSupplement,[])!==null,
+        'A paid but unlinked supplementary invoice must not be added to the main invoice by accepting a total.');
     $overlap=$comparison;
     $overlap['bills'][]=$comparison['bills'][0];
     $expect(UpdInvoiceDifference::breakdown($db,$contract,$month,$overlap)===[],

@@ -35,6 +35,8 @@ final class UpdAmountDecision
 
     public static function token(array $check): ?string
     {
+        // A contract total cannot be assigned to one invoice while another source is missing.
+        if (self::unlinkedBills($check)) return null;
         $erp=$check['calculated'];
         $onec=$check['billed'];
         if ($erp===null || $onec===null || bccomp($erp,'0',2)<=0 || bccomp($onec,'0',2)<=0
@@ -47,8 +49,14 @@ final class UpdAmountDecision
         return hash('sha256',Importer::canonicalJson(['erp'=>$erp,'onec'=>$onec,'bills'=>$bills]));
     }
 
+    public static function unlinkedBills(array $check): array
+    {
+        return array_filter($check['bills'] ?? [],static fn(array $bill): bool=>empty($bill['invoice_id']));
+    }
+
     public static function paymentToken(array $check): ?string
     {
+        if (self::unlinkedBills($check)) return null;
         if ($check['calculated']===null || bccomp($check['calculated'],'0',2)<=0
             || empty($check['bills'])) return null;
         $type=match (true) {
@@ -95,6 +103,7 @@ final class UpdAmountDecision
     public static function basisToken(array $invoice,array $row,array $check): ?string
     {
         $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
+        if (self::unlinkedBills($check)) return null;
         if (!$rent || $check['matched'] || $check['mismatch'] || $invoice['status']!=='active'
             || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён') return null;
         unset($check['party_type'],$check['payment_purpose_issue']);
