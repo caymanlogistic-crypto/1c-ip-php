@@ -31,22 +31,20 @@ final class UpdClosing
     public static function availability(string $month): array
     {
         $planned=PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null;
-        $settings=YakovlevSandbox::closingSettings($month);
-        if ($planned===null) return ['date'=>null,'planned'=>null,'problem'=>'Администратору ERP нужно установить дату выпуска по рабочему графику.'];
-        if (!$settings) return ['date'=>null,'planned'=>$planned,'problem'=>'Администратору ERP нужно настроить выпуск в 1С и Диадоке за этот месяц.'];
-        if ($planned!==$settings['date']) return ['date'=>null,'planned'=>$planned,
-            'problem'=>'Дата в настройках выпуска отличается от графика. Администратору ERP нужно их сверить.'];
-        if ($planned>date('Y-m-d')) return ['date'=>null,'planned'=>$planned,'problem'=>null];
-        return ['date'=>$planned,'planned'=>$planned,'problem'=>null];
+        if (!YakovlevSandbox::closingSettings($month)) return ['date'=>null,'planned'=>$planned,
+            'problem'=>'Администратору ERP нужно настроить выпуск в 1С и Диадоке за этот месяц.'];
+        return ['date'=>date('Y-m-d'),'planned'=>$planned,'problem'=>null];
     }
 
     public static function availabilityText(array $availability): string
     {
-        $planned=$availability['planned'];
-        $message=$planned===null ? 'Дата выпуска за этот месяц пока не определена.'
-            : ($planned>date('Y-m-d') ? 'Выпуск по готовым счетам запланирован с '.Documents::dateText($planned).'.'
-                : 'Дата УПД по графику — '.Documents::dateText($planned).'.');
-        return $availability['problem']===null ? $message : $message.' '.$availability['problem'];
+        return $availability['problem'] ?? 'Дата УПД · '.Documents::dateText($availability['date']);
+    }
+
+    public static function validDocumentDate(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/D',$value,$parts)
+            && checkdate((int)$parts[2],(int)$parts[3],(int)$parts[1]);
     }
 
     public static function journal(PDO $db,string $month): array
@@ -160,7 +158,10 @@ final class UpdClosing
                 if (isset($readable[$id]) && self::issuePending($row,'batch')) $items[$id]=$row['operation'];
             }
             if ($items) return UpdClosingBatch::reserve($db,$month,$actor,$items);
-            if (!self::reviewed($journal)) throw new RuntimeException('Сначала проверьте пробный УПД в черновиках Диадока.',409);
+        }
+        if (array_key_exists('document_date',$input)) {
+            $date=$input['document_date'];
+            if (!self::validDocumentDate($date)) throw new RuntimeException('Укажите корректную дату УПД.',422);
         }
         $selected=$action===self::SAMPLE ? self::sampleIds($input['sample_ids'] ?? null) : [];
         $parties=[];

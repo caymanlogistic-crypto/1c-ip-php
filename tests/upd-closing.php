@@ -37,7 +37,7 @@ if (is_file($journal)) throw new RuntimeException('Closing fixture needs an empt
 $basis=['ref'=>Support::uuid(),'party'=>Support::uuid(),'contract'=>Support::uuid(),'month'=>'2026-11',
     'includesTax'=>false,'amount'=>'105.00','tax'=>'5.00','lines'=>[['description'=>'Аренда офиса № 10 за ноябрь 2026 г.',
         'item'=>Support::uuid(),'quantity'=>'1.000','price'=>'100.00','net'=>'100.00','tax'=>'5.00','gross'=>'105.00']]];
-$intent=['basis'=>$basis,'month'=>'2026-11','date'=>'2026-11-30','sale'=>Support::uuid(),'upd'=>Support::uuid(),
+$intent=['basis'=>$basis,'month'=>'2026-11','date'=>'2027-01-03','sale'=>Support::uuid(),'upd'=>Support::uuid(),
     'operation'=>Support::uuid(),'formed'=>'2026-11-30T17:00:00+03:00','state'=>'running'];
 $item=$basis['lines'][0]['item'];
 $currency=Support::uuid();
@@ -75,13 +75,16 @@ $documents=[];
 $writes=[];
 $issueLost=true;
 $vatDisabledOnPost=null;
-$onecExchange=static function(string $method,string $url,array $headers,?array $body)use(&$documents,&$writes,&$issueLost,&$vatDisabledOnPost):array {
+$lookups=[];
+$onecExchange=static function(string $method,string $url,array $headers,?array $body)use(&$documents,&$writes,&$issueLost,&$vatDisabledOnPost,&$lookups):array {
     $path=rawurldecode(parse_url($url,PHP_URL_PATH));
     $kind=str_contains($path,'СчетФактураВыданный') ? 'upd' : 'sale';
     preg_match("/guid'([a-f0-9-]{36})'/",$path,$match);
     $key=$match[1] ?? $body['Ref_Key'] ?? null;
     if ($method==='GET') {
         if ($key) return isset($documents[$key]) ? [200,$documents[$key]] : [404,null];
+        parse_str(parse_url($url,PHP_URL_QUERY) ?? '',$query);
+        $lookups[$kind]=$query['$filter'] ?? '';
         $rows=array_values(array_filter($documents,static fn(array $row):bool=>$row['type']===$kind));
         return [200,['odata.count'=>count($rows),'value'=>$rows]];
     }
@@ -138,16 +141,16 @@ $diadocExchange=static function(string $method,string $url,array $headers,?strin
         })(),
         '/V3/GetDocuments'=>(static function()use($method,$query,$sellerBox,$buyerBox,$duplicateOnNextPage):array {
             $firstPage=['boxId'=>$sellerBox['box'],'counteragentBoxId'=>$buyerBox['box'],
-                'filterCategory'=>'UniversalTransferDocument.Outbound','fromDocumentDate'=>'30.11.2026','toDocumentDate'=>'30.11.2026'];
+                'filterCategory'=>'UniversalTransferDocument.Outbound','fromDocumentDate'=>'03.01.2027','toDocumentDate'=>'03.01.2027'];
             if ($method!=='GET' || !in_array($query,[$firstPage,$firstPage+['afterIndexKey'=>'next page/+']],true)) {
                 throw new LogicException('Search must use recipient and date without documentNumber.');
             }
-            $other=['DocumentNumber'=>'999','DocumentDate'=>'30.11.2026','IndexKey'=>'next page/+'];
+            $other=['DocumentNumber'=>'999','DocumentDate'=>'03.01.2027','IndexKey'=>'next page/+'];
             if (isset($query['afterIndexKey'])) {
-                return [200,['Documents'=>[['DocumentNumber'=>'1235','DocumentDate'=>'30.11.2026']]]];
+                return [200,['Documents'=>[['DocumentNumber'=>'1235','DocumentDate'=>'03.01.2027']]]];
             }
             if ($duplicateOnNextPage) return [200,['Documents'=>array_fill(0,100,$other)]];
-            $removed=['DocumentNumber'=>'1235','DocumentDate'=>'30.11.2026','IsDeleted'=>true];
+            $removed=['DocumentNumber'=>'1235','DocumentDate'=>'03.01.2027','IsDeleted'=>true];
             return [200,['Documents'=>[$other,$removed]]];
         })(),
         '/V3/PostMessage'=>(static function()use($body,$query,&$drafts,&$draftLost):array {
@@ -227,6 +230,11 @@ try {
     closingCheck($intent['state']==='saved' && count($documents)===2 && count($drafts)===1,'retry creates exactly one posted UPD and one draft');
     $sale=$documents[$intent['sale']];
     $issued=$documents[$intent['upd']];
+    closingCheck($sale['Date']==='2027-01-03T00:00:00' && $issued['Date']===$sale['Date']
+        && str_contains($lookups['sale'],"datetime'2026-11-01T00:00:00'")
+        && str_contains($lookups['sale'],"datetime'2027-01-03T00:00:00'")
+        && str_contains($lookups['upd'],"datetime'2027-01-03T00:00:00'"),
+        '1C uses the selected date and checks duplicates in the original window and on the selected day');
     closingCheck($sale['ДокументБезНДС']===false && $issued['СчетФактураБезНДС']===false
         && $sale['СуммаВключаетНДС']===false && $sale['Услуги'][0]['Сумма']==='100.00'
         && $sale['Услуги'][0]['СтавкаНДС']==='НДС5' && $sale['Услуги'][0]['СуммаНДС']==='5.00'
@@ -238,7 +246,7 @@ try {
     closingCheck($xml!==false, 'draft XML can be parsed from Diadoc');
     $description=(string)$xml->Документ->ТаблСчФакт->СведТов['НаимТов'];
     $date=(string)$xml->Документ->СвСчФакт['ДатаДок'];
-    closingCheck($description===$basis['lines'][0]['description'] && $date==='30.11.2026',
+    closingCheck($description===$basis['lines'][0]['description'] && $date==='03.01.2027',
         'draft uses the original rental service and document date ('.$date.' · '.$description.')');
     closingCheck((string)$xml->Документ['ДатаИнфПр']===(new DateTimeImmutable($intent['formed']))->format('d.m.Y'),
         'XML formation date is assigned at generation and preserved after retry');
