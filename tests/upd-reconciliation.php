@@ -483,6 +483,21 @@ try {
     $expect(UpdAmountDecision::paymentToken($compare())===null
         && !UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true),
         'A new payment invalidates the no-payment decision.');
+    $db->exec('SAVEPOINT upd_contract_settlement');
+    $activeCheck=$compare();
+    $expect(!empty($activeCheck['bank_confirmed']),'The control invoice is fully paid.');
+    foreach (['reconciling','ended','closed'] as $status) {
+        $setContractStatus->execute([$status,$contract]);
+        $expect($compare()===$activeCheck,
+            'An issued invoice keeps its 1C and bank evidence throughout settlement and closure.');
+    }
+    $setContractStatus->execute(['reconciling',$contract]);
+    $monthly=(new Modules\Rental\MonthlyRentReconciliation($db,Config::store()))->capture([$month]);
+    $expect(!isset(UpdOnecCheck::index($monthly['months'][$month])[$invoice]),
+        'The UPD scope must not change the regular monthly rent report.');
+    $db->prepare("UPDATE invoices SET status='revoked' WHERE id=?")->execute([$invoice]);
+    $expect(!isset(UpdOnecCheck::load($db,$month)[$invoice]),'Settlement cannot restore a revoked invoice.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_contract_settlement');
     $db->exec('SAVEPOINT upd_bank_purpose');
     $archive('parties',$partyRef,'1000-01-01',['ЮридическоеФизическоеЛицо'=>'ЮридическоеЛицо']);
     $db->prepare("UPDATE external_documents SET status='Заменён' WHERE provider=? AND source_id=?")

@@ -13,7 +13,7 @@ final class UpdOnecCheck
     public static function load(PDO $db,string $month): array
     {
         try {
-            $report=(new MonthlyRentReconciliation($db,Config::store()))->capture([$month]);
+            $report=(new MonthlyRentReconciliation($db,Config::store()))->capture([$month],forUpd:true);
         } catch (RuntimeException $error) {
             if (!in_array($error->getMessage(),['PRIVATE_FILE_MISSING','PRIVATE_FILE_CORRUPT'],true)) throw $error;
             return [];
