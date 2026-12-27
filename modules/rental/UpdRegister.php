@@ -73,6 +73,14 @@ final class UpdRegister
             if (count($types)>1) return $base+['status'=>'Нужна сверка','question'=>'Тип плательщика расходится в ERP и 1С.'];
             return array_replace($base,['kind'=>'rent','status'=>'Исключён','person_no_upd'=>true,'question'=>self::PERSON_NOTICE]);
         }
+        // The legacy local draft has only one source. A combined document uses the closing workflow.
+        if (in_array($invoice['kind'],['Аренда','Первый период'],true)) {
+            $totals=UpdReconciliation::amounts($db,$invoice,$base,$month,$reconciliation);
+            if (isset($totals['supplement'])) {
+                return array_replace($base,['kind'=>'rent','amount'=>$totals['invoice_month'],'status'=>'Нужна сверка',
+                    'reference'=>$totals['supplement']['agreement'],'question'=>'Сверьте оба счёта перед общим выпуском УПД.']);
+            }
+        }
         if (isset($source['question'])) return $base+['status'=>'Нужна сверка','question'=>$source['question']];
         if ($invoice['status']!=='active') return $base+['status'=>'Нужна сверка','question'=>'Уточните, действует ли основание по этому счёту.'];
 

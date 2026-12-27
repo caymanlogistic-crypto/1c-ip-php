@@ -47,6 +47,18 @@ $sample=['Posted'=>true,'DeletionMark'=>false,'Организация_Key'=>Onec
         'СчетДоходов_Key'=>Support::uuid(),'СчетРасходов_Key'=>Support::uuid(),'Субконто'=>Support::uuid(),
         'СчетУчетаНДСПоРеализации_Key'=>Support::uuid()]]];
 $expected=YakovlevClosingSale::body($intent,$basis,['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
+$combined=$basis;
+$combined['rent_supplement']=['reference'=>Support::uuid()];
+$combined['amount']='119.70';
+$combined['tax']='5.70';
+$combined['lines'][]=array_replace($basis['lines'][0],['description'=>'Доплата по ДС № 1 за ноябрь 2026 г.',
+    'invoice_ref'=>$combined['rent_supplement']['reference'],'price'=>'14.00','net'=>'14.00','tax'=>'0.70','gross'=>'14.70']);
+$combinedBody=YakovlevClosingSale::body($intent,$combined,['ВалютаДокумента_Key'=>$currency],[$item=>$sample]);
+closingCheck(array_column($combinedBody['Услуги'],'СчетНаОплатуПокупателю_Key')===[$basis['ref'],$combined['rent_supplement']['reference']],
+    'The two service lines refer to the correct separate original invoices.');
+closingCheck(YakovlevClosingSale::duplicate(['СчетНаОплатуПокупателю_Key'=>$combined['rent_supplement']['reference']],$combined)
+    && YakovlevClosingSale::duplicate(['Date'=>'2026-11-30T00:00:00','Услуги'=>[$combinedBody['Услуги'][1]]],$combined),
+    'An existing sale against just the supplement prevents a second release.');
 $seller=['name'=>'ИП Пример','inn'=>'390613939405','surname'=>'Примеров','given'=>'Иван','patronymic'=>'Иванович',
     'ogrnip'=>'326990000000010','registration'=>'01.01.2026','address'=>'Адрес магазина, д. 1','okpo'=>'1234567890','phone'=>'+70000000000',
     'edo'=>'2BM-390613939405-202201010000000000001','bank'=>['name'=>'Учебный банк','bik'=>'111111111',

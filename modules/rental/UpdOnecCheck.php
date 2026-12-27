@@ -69,19 +69,36 @@ final class UpdOnecCheck
                 $allLinked=!in_array(null,$invoiceIds,true) && count(array_unique($invoiceIds))===count($bills);
                 $bankConfirmed=count(array_filter($bills,static fn(array $bill): bool=>($bill['bank_confirmed'] ?? false)===true))===count($bills);
                 $amounts=self::compare($calculated,$billed,$received);
+                $expectedSupplement=(bool)array_filter(array_column($bills,'approved_supplement'));
                 // A verified addendum links to the contract, without duplicating rent coverage on the base invoice.
                 if (count($bills)===2 && $bankConfirmed && $calculated!==null && $billed===$received) {
                     $base=array_values(array_filter($bills,static fn(array $bill): bool=>$bill['invoice_id']!==null));
                     $extra=array_values(array_filter($bills,static fn(array $bill): bool=>!empty($bill['assigned_supplement'])));
                     if (count($base)===1 && count($extra)===1 && $extra[0]['invoice_id']===null
-                        && $base[0]['amount']===$calculated && bccomp($extra[0]['amount'],'0',2)>0
+                        && $base[0]['amount']!==null && bccomp($extra[0]['amount'],'0',2)>0
                         && !empty($base[0]['contract_ref']) && $base[0]['contract_ref']===$extra[0]['contract_ref']
                         && !empty($base[0]['party_ref']) && $base[0]['party_ref']===$extra[0]['party_ref']) {
-                        $amounts['supplement']=$extra[0]['amount'];
+                        $charge=$extra[0]['approved_supplement'] ?? null;
+                        if ($charge && $charge===($base[0]['approved_supplement'] ?? null)
+                            && $charge['invoice_id']===(int)$base[0]['invoice_id'] && $charge['base_ref']===$base[0]['reference']
+                            && $charge['base_hash']===$base[0]['archive_hash'] && $charge['archive_hash']===$extra[0]['archive_hash']
+                            && $charge['reference']===$extra[0]['reference']
+                            && $charge['amount']===$extra[0]['amount'] && $charge['base_amount']===$base[0]['amount']
+                            && $calculated===RentSupplement::charge($charge['base_amount'],$charge)) {
+                            $amounts['rent_supplement']=$charge;
+                            $allLinked=true;
+                        } elseif ($base[0]['amount']===$calculated) {
+                            $amounts['supplement']=$extra[0]['amount'];
+                        }
                     }
                 }
+                if ($expectedSupplement && !isset($amounts['rent_supplement'])) {
+                    // A missing second original or a changed bank split may never fall back to the base invoice alone.
+                    $allLinked=false;
+                    $amounts['supplement_pending']=true;
+                }
                 $evidenceBills=array_map(static function(array $bill): array {
-                    unset($bill['party_ref'],$bill['contract_ref'],$bill['assigned_supplement'],$bill['payment_purpose_issue']);
+                    unset($bill['approved_supplement'],$bill['archive_hash'],$bill['party_ref'],$bill['contract_ref'],$bill['assigned_supplement'],$bill['payment_purpose_issue']);
                     return $bill;
                 },$bills);
                 foreach ($bills as $bill) {

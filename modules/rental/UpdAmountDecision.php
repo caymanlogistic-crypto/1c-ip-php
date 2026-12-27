@@ -51,6 +51,7 @@ final class UpdAmountDecision
 
     public static function unlinkedBills(array $check): array
     {
+        if (isset($check['rent_supplement']) && !empty($check['all_linked'])) return [];
         return array_filter($check['bills'] ?? [],static fn(array $bill): bool=>empty($bill['invoice_id']));
     }
 

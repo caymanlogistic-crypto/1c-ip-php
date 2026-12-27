@@ -662,6 +662,26 @@ try {
         $expect(!isset($pair(array_replace($extra,$change))['supplement']),
             'An unassigned, foreign or unpaid supplement must stay on review.');
     }
+    $amendment=['invoice_id'=>42,'base_amount'=>'10000.00','base_ref'=>'main','base_hash'=>'h1',
+        'reference'=>'extra','archive_hash'=>'h2','amount'=>'1500.00','month'=>$month];
+    $mainBill=$primary+['reference'=>'main','archive_hash'=>'h1','approved_supplement'=>$amendment];
+    $extraBill=$extra+['reference'=>'extra','archive_hash'=>'h2','approved_supplement'=>$amendment];
+    $checkPair=static fn(array $bills): array=>UpdOnecCheck::index([[
+        'planned'=>['A'=>Modules\Rental\RentSupplement::charge('10000.00',$amendment)],'billed'=>$bills,
+    ]])[42];
+    $joint=$checkPair([$extraBill,$mainBill]);
+    $expect($joint['matched'] && $joint['all_linked'] && $joint['calculated']==='11500.00'
+        && $joint['rent_supplement']===$amendment && UpdAmountDecision::unlinkedBills($joint)===[],
+        'Confirmed charge, matched original and paid supplement produce one monthly amount in either order.');
+    foreach ([[$mainBill],[$mainBill,$extraBill,$extraBill],[$mainBill,array_replace($extraBill,['archive_hash'=>'changed'])],
+        [$mainBill,array_replace($extraBill,['bank_confirmed'=>false])],
+        [$mainBill,array_replace($extraBill,['party_ref'=>'foreign'])]] as $altered) {
+        $blocked=$checkPair($altered);
+        $expect(!$blocked['all_linked'] && Modules\Rental\UpdReleaseBasis::comparison($blocked,[])!==null,
+            'No fallback to the base invoice if either approved source or its bank evidence changes.');
+    }
+    $expect(Modules\Rental\RentSupplement::find([['contract_id'=>1,'rent_supplement'=>$amendment]],1,'2027-01')===null,
+        'A one-month supplement is never carried into the next month.');
     $overlap=$comparison;
     $overlap['bills'][]=$comparison['bills'][0];
     $expect(UpdInvoiceDifference::breakdown($db,$contract,$month,$overlap)===[],

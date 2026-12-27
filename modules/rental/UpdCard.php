@@ -182,7 +182,12 @@ final class UpdCard
                 && (!$rent || ($check['matched'] && !empty($check['all_linked']) && !empty($check['bank_confirmed'])));
             if ($charge=$basis['service_charge'] ?? null) $matched[$charge]=true;
             $status=$row['status']==='Готов к формированию' && !$canPrepare ? 'Нужна сверка' : $row['status'];
-            $supplement=isset($check['supplement']);
+            $approved=$check['rent_supplement'] ?? null;
+            $supplement=$approved || isset($check['supplement']);
+            if ($approved && !isset($row['original']) && empty($row['draft'])) {
+                $combined=UpdClosing::eligible($db,$invoice,$check,$month,$row);
+                if (!isset($combined['reason'])) $status='Готов к формированию';
+            }
             $bankPurposeIssue=$rent && !empty($check['payment_purpose_issue']);
             $group=match ($status) {
                 'Готов к формированию'=>'ready',
@@ -208,6 +213,7 @@ final class UpdCard
                     ? ['amount'=>$row['amount'],'reason'=>'Есть УПД в 1С. Сверьте его перед выпуском.']
                     : UpdReleaseBasis::forDecision($db,$invoice,$check,$amountDecision,$month,$paymentDecision);
                 $release[]=['invoice'=>$invoice,'amount'=>$proof['amount'],'reason'=>$proof['reason'] ?? null,
+                    'supplement_number'=>$proof['rent_supplement']['number'] ?? null,
                     'matched'=>$check['matched'],'amount_decision'=>(bool)$amountDecision,
                     'payment_choice'=>UpdAmountDecision::releaseChoice($paymentDecision)];
             }
@@ -217,7 +223,7 @@ final class UpdCard
             $visible=$filter==='all' || $filter===$group || ($filter==='review' && $reviewed);
             $bucket=$reviewed ? 'review' : $group;
             foreach (isset($totals[$bucket]) ? ['all',$bucket] : ['all'] as $key) {
-                $totals[$key]['invoices'][(int)$invoice['id']]=UpdEvidence::money($invoice['amount']);
+                $totals[$key]['invoices'][(int)$invoice['id']]=$approved ? $check['billed'] : UpdEvidence::money($invoice['amount']);
                 if (isset($row['original'])) $totals[$key]['upd'][$row['original']['record']['id']]=$row['amount'];
             }
             if ($canPrepare) {
@@ -292,12 +298,15 @@ final class UpdCard
                 }
             }
             if ($supplement) {
-                foreach ($unlinked as $extra) $invoiceReference.=self::note('№ '.$extra['number'].' · доплата');
+                foreach ($check['bills'] as $extra) {
+                    if ($extra['invoice_id']===null) $invoiceReference.=self::note('№ '.$extra['number'].' · доплата');
+                }
             }
             $invoiceCell=self::money($supplement ? $check['billed'] : ($bill['amount'] ?? null))
                 .'<div class="registry-amount-reference-inline">'.$invoiceReference.'</div>';
-            $calculated=self::money($check['calculated']).($supplement ? self::note('Основная аренда')
-                : ($multipleBills ? self::note('За весь договор') : ''));
+            $calculated=self::money($check['calculated']).($approved ? self::note('С учётом доплаты по ДС')
+                : ($supplement ? self::note('Основная аренда')
+                : ($multipleBills ? self::note('За весь договор') : '')));
             $cells=[$tenant,View::e($invoice['contract_number']),$calculated,$invoiceCell,
                 self::money($supplement ? $check['received'] : ($bill['paid_from_1c'] ?? null)),$invoiceReference,$decision,$action];
             $position=$counts['all'];
@@ -413,6 +422,9 @@ final class UpdCard
             foreach ($documents as $id=>$record) {
                 $invoice=$record['invoice'];
                 $number=View::e($invoice['number']);
+                if (isset($record['supplement_number'])) {
+                    $number.=self::note('№ '.$record['supplement_number'].' · доплата по ДС');
+                }
                 if (isset($record['token'])) {
                     $number='<label class="registry-ui-checkbox"><input type="checkbox" name="choices['.$id.']" value="'
                         .View::e($record['token']).'"'.($checked?' checked':'').'> '.$number.'</label>';
@@ -487,6 +499,8 @@ final class UpdCard
             $entry=$journal[$id] ?? null;
             $state=$entry['state'] ?? null;
             $number=View::e($invoice['number']);
+            $extraNumber=$entry['basis']['rent_supplement']['number'] ?? $item['supplement_number'] ?? null;
+            if ($extraNumber) $number.=self::note('№ '.$extraNumber.' · доплата по ДС');
             $eligible=$item['reason']===null && (!$entry || $state==='rolled_back');
             if ($eligible && $trialAvailable) {
                 ++$choices;
@@ -695,6 +709,13 @@ final class UpdCard
         $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$archived['party_type'] ?? null);
         $review=UpdReconciliation::amounts($db,$invoice,$row,$month,$rentAmounts);
         $check=$archived ?? UpdOnecCheck::compare($review['charge'],null,null);
+        if (isset($check['rent_supplement']) && !isset($row['original']) && empty($row['draft'])) {
+            $combined=UpdClosing::eligible($db,$invoice,$check,$month,$row);
+            $row['amount']=$combined['amount'];
+            $row['question']=$combined['reason'] ?? null;
+            $row['status']=isset($combined['reason']) ? 'Нужна сверка' : 'Готов к выпуску';
+            $row['reference']=$check['rent_supplement']['agreement'];
+        }
         if ($view==='amount') return self::amountDetail($db,$invoice,$row,$check,$month,$filter);
         if ($view==='payment-purpose') return self::paymentPurposeModal($db,$invoice,$check,$row,$month,$filter);
         $basisToken=UpdAmountDecision::basisToken($invoice,$row,$check);
@@ -727,12 +748,17 @@ final class UpdCard
             ['Выставлено в 1С',self::moneyText($check['billed'])],
             ['Получено в 1С',self::moneyText($check['received'])],
             ['Всего по счёту ERP',Controller::money($invoice['amount'])],['Учтено по счёту ERP',Controller::money($invoice['paid'])]];
+        if (isset($check['rent_supplement'])) {
+            $add=$check['rent_supplement'];
+            $sums=[...array_slice($sums,0,3),['Основная аренда',self::moneyText($add['base_amount'])],
+                ['Доплата с '.Documents::dateText($add['from']).' по '.Documents::dateText($add['through']),self::moneyText($add['amount'])]];
+        }
         $fields=[['Сумма УПД',$row['amount']===null ? '—' : Controller::money($row['amount'])],
             ['Основание',$row['reference'] ?? '—'],['Дата УПД',Documents::dateText($row['date'] ?? substr($source['record_date'] ?? '',0,10))]];
         if (isset($row['question']) && empty($row['person_no_upd']) && $row['question']!=='Нужны оригинал счёта и подтверждённые строки начислений.') {
             $fields[]=['Что проверить',$row['question']];
         }
-        if ($review['invoice_month'] !== null) $sums[]=['Строки счёта за месяц',Controller::money($review['invoice_month'])];
+        if (!isset($check['rent_supplement']) && $review['invoice_month'] !== null) $sums[]=['Строки счёта за месяц',Controller::money($review['invoice_month'])];
         if ($review['note'] !== null && $review['note']!==($row['question'] ?? null)) $sums[]=['Сверка расчёта',$review['note']];
         if (isset($row['payment_question'])) {
             $sums[]=['По распределениям',Controller::money($row['allocated_paid'])];
@@ -922,7 +948,7 @@ final class UpdCard
         foreach ($check['bills'] as $bill) {
             $label=View::e($bill['number']);
             if (empty($bill['invoice_id'])) {
-                $label.=self::note(isset($check['supplement']) ? 'Доплата по ДС' : 'Нет связи с ERP');
+                $label.=self::note(isset($check['supplement']) || isset($check['rent_supplement']) ? 'Доплата по ДС' : 'Нет связи с ERP');
             }
             $line=[$label,self::money($bill['amount']),self::money($bill['paid_from_1c'])];
             if ($breakdown) {

@@ -16,6 +16,7 @@ final class UpdReleaseBasis
         $id = (int)$invoice['id'];
         $bills = array_values(array_filter($check['bills'] ?? [], static fn(array $bill): bool => (int)$bill['invoice_id'] === $id));
         $amount = count($bills) === 1 ? UpdEvidence::money($bills[0]['amount']) : null;
+        if (isset($check['rent_supplement'])) $amount=$check['billed'];
         $payer=Importer::decodeExact(($invoice['payer_snapshot'] ?? null) ?: '{}');
         $reason = match (true) {
             $invoice['status'] !== 'active' => 'Уточните, действует ли этот счёт.',
@@ -31,6 +32,7 @@ final class UpdReleaseBasis
         }
         try {
             $basis=self::archive($db, $invoice, $bills[0], $month);
+            if (isset($check['rent_supplement'])) return self::withSupplement($db,$invoice,$check,$basis,$month);
             if ($shortfallChoice===null) return $basis;
             $received=$check['received'];
             if (count($check['bills'])!==1 || $payments['allocated_paid']!==$received
@@ -65,10 +67,58 @@ final class UpdReleaseBasis
         return $basis;
     }
 
-    public static function assertInvoiceUnchanged(array $source,array $basis,array $invoice,string $month): void
+    /** Both 1C originals stay independently verifiable. Only the main ERP invoice owns the UPD. */
+    private static function withSupplement(PDO $db,array $invoice,array $check,array $base,string $month): array
+    {
+        $charge=$check['rent_supplement'];
+        $extra=array_values(array_filter($check['bills'],static fn(array $bill): bool=>$bill['invoice_id']===null));
+        if (count($check['bills'])!==2 || count($extra)!==1 || $charge['month']!==$month
+            || $charge['invoice_id']!==(int)$invoice['id'] || $charge['base_hash']!==$base['archive_sha256']
+            || $charge['base_ref']!==$base['ref'] || $charge['base_amount']!==$base['amount']
+            || $extra[0]['reference']!==$charge['reference'] || $extra[0]['amount']!==$charge['amount']
+            || empty($extra[0]['bank_confirmed']) || $extra[0]['paid_from_1c']!==$charge['amount']
+            || empty($check['matched']) || $check['billed']!==RentSupplement::charge($base['amount'],$charge)) {
+            throw new DomainException('Проверьте оба счёта аренды и оплату доплаты по ДС.');
+        }
+        $supplement=self::archive($db,self::supplementInvoice($charge),$extra[0]+['archive_hash'=>$charge['archive_hash']],$month);
+        return self::combine($base,$supplement,$charge);
+    }
+
+    private static function supplementInvoice(array $charge): array
+    {
+        return ['id'=>null,'number'=>$charge['number'],'issued'=>$charge['issued'],'amount'=>$charge['amount']];
+    }
+
+    private static function combine(array $base,array $supplement,array $charge): array
+    {
+        foreach (['party','contract','month','includesTax'] as $field) {
+            if ($base[$field]!==$supplement[$field]) throw new DomainException('Реквизиты счетов по ДС расходятся.');
+        }
+        if ($base['ref']===$supplement['ref'] || count($supplement['lines'])!==1
+            || $supplement['amount']!==$charge['amount'] || $base['amount']!==$charge['base_amount']
+            || !str_contains($supplement['lines'][0]['description'],$charge['agreement'])) {
+            throw new DomainException('Оригинал доплаты изменился. Сверьте строки ДС.');
+        }
+        $base['amount']=RentSupplement::charge($base['amount'],$charge);
+        $base['tax']=bcadd($base['tax'],$supplement['tax'],2);
+        $base['lines'][]=$supplement['lines'][0]+['invoice_ref'=>$supplement['ref']];
+        $base['rent_supplement']=$charge;
+        return $base;
+    }
+
+    public static function assertInvoiceUnchanged(array $source,array $basis,array $invoice,string $month,?array $additionalSource=null): void
     {
         $fresh=self::fromInvoice($source,$basis['ref'],$invoice,
-            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['billed_amount'] ?? $basis['amount']],$month);
+            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['rent_supplement']['base_amount'] ?? $basis['billed_amount'] ?? $basis['amount']],$month);
+        if (isset($basis['rent_supplement'])) {
+            $charge=$basis['rent_supplement'];
+            if (!$additionalSource || ($additionalSource['ВалютаДокумента_Key'] ?? null)!==($source['ВалютаДокумента_Key'] ?? null)) {
+                throw new RuntimeException('Сверьте валюту обоих счетов по ДС в 1С.',409);
+            }
+            $extra=self::fromInvoice($additionalSource,$charge['reference'],self::supplementInvoice($charge),
+                ['reference'=>$charge['reference'],'invoice_id'=>null,'amount'=>$charge['amount']],$month);
+            $fresh=self::combine($fresh,$extra,$charge);
+        }
         if (isset($basis['billed_amount'])) $fresh=self::onPayment($fresh,$basis['amount']);
         // The invoice confirms its own lines. The worker has already verified the bank allocation separately.
         if (Importer::canonicalJson($fresh)!==Importer::canonicalJson(array_diff_key($basis,
@@ -152,6 +202,9 @@ final class UpdReleaseBasis
         }
         $record = $source['fields']['record'] ?? [];
         $basis = self::fromInvoice($record, $ref, $invoice, $bill, $month);
+        if (isset($bill['archive_hash']) && $bill['archive_hash']!==$original['raw_sha256']) {
+            throw new DomainException('Оригинал доплаты изменился.');
+        }
         return $basis + ['archive_sha256'=>$original['raw_sha256']];
     }
 

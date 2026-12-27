@@ -132,10 +132,20 @@ final class InvoiceContractAssignment
             throw new RuntimeException('Привязка уже изменена. Откройте счёт заново.',409);
         }
         $assignment = ['contract_id'=>(int)$lease['id'],'sha256'=>$archive['raw_sha256'],'reason'=>$reason,'revision'=>$revision+1];
+        if (isset($input['rent_supplement'])) {
+            if ($existing || !$revision || self::contractId($archive,$before)!==(int)$lease['id'] || !is_array($input['rent_supplement'])) {
+                throw new RuntimeException('Сначала подтвердите отдельный счёт доплаты по договору.',409);
+            }
+            $assignment['rent_supplement']=RentSupplement::approve($db,$lease,$archive,$input['rent_supplement']);
+        } elseif (isset($before['rent_supplement'])) {
+            throw new RuntimeException('По этому счёту уже учтена доплата. Сначала сверьте начисление.',409);
+        }
         $db->prepare("INSERT INTO rental_facts(namespace,source_key,fact_json,operative) VALUES(?,?,?,1)
             ON DUPLICATE KEY UPDATE fact_json=VALUES(fact_json),operative=1")
             ->execute([self::NAMESPACE,$documentId,Support::json($assignment)]);
         Audit::record(self::SAVE,'external-document',$documentId,$before,$assignment);
+        // A supplement is part of the existing rent obligation. Reimport would duplicate its coverage.
+        if (isset($assignment['rent_supplement'])) return ['contract_id'=>(int)$lease['id'],'supplement'=>$assignment['rent_supplement']];
         $payment = (new YakovlevRentalSync($db,$store))->accountAssignedInvoice($archive,$document);
         return ['contract_id'=>(int)$lease['id'],'payment'=>$payment];
     }

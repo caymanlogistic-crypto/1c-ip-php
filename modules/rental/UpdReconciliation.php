@@ -17,11 +17,16 @@ final class UpdReconciliation
         }
 
         $contractId=(int)$invoice['contract_id'];
-        if (!isset($cache[$contractId])) $cache[$contractId]=self::contractMonth($db,$contractId,$month);
-        $contract=$cache[$contractId];
+        $cache['contract_assignments'] ??= InvoiceContractAssignment::index($db);
+        $contract=$cache[$month][$contractId] ??= self::contractMonth($db,$contractId,$month,$cache['contract_assignments']);
         $charge=$contract['charge'];
         $invoiceMonth=$contract['invoices'][(int)$invoice['id']] ?? self::monthAmount($invoice,$month);
+        if ($invoiceMonth!==null && ($contract['supplement']['invoice_id'] ?? null)===(int)$invoice['id']) {
+            $chargeDetails=$contract['supplement'];
+            $invoiceMonth=RentSupplement::charge($invoiceMonth,$chargeDetails);
+        }
         $result=['charge'=>$charge,'invoice_month'=>$invoiceMonth,'mismatch'=>false,'note'=>null];
+        if (isset($chargeDetails)) $result['supplement']=$chargeDetails;
         if ($charge===null) {
             $result['note']=$contract['question'] ?? 'Нет подтверждённого расчёта аренды за месяц.';
         } elseif ($invoiceMonth===null) {
@@ -35,12 +40,12 @@ final class UpdReconciliation
         return $result;
     }
 
-    private static function contractMonth(PDO $db,int $contractId,string $month): array
+    private static function contractMonth(PDO $db,int $contractId,string $month,array $assignments): array
     {
         $charge=null;
         $question=null;
         try {
-            $charge=MonthlyRentReconciliation::contractAmount($db,Access::contract($contractId),$month);
+            $charge=MonthlyRentReconciliation::contractAmount($db,Access::contract($contractId),$month,$supplement,$assignments);
         } catch (RuntimeException $error) {
             if ($error instanceof \PDOException) throw $error;
             $question=$error->getMessage();
@@ -53,7 +58,10 @@ final class UpdReconciliation
         $total=$invoices && !in_array(null,$invoices,true)
             ? array_reduce($invoices,static fn(string $sum,string $amount): string=>bcadd($sum,$amount,2),'0.00')
             : null;
-        return compact('charge','question','invoices','total');
+        if ($total!==null && isset($supplement) && isset($invoices[$supplement['invoice_id']])) {
+            $total=bcadd($total,$supplement['amount'],2);
+        }
+        return compact('charge','question','invoices','total')+['supplement'=>$supplement ?? null];
     }
 
     private static function monthAmount(array $invoice,string $month): ?string

@@ -38,7 +38,7 @@ final class YakovlevClosingSale
                 $body[$field]=$expected;
             }
             $service=['LineNumber'=>(string)($index+1),'Номенклатура_Key'=>$line['item'],'Содержание'=>$line['description'],
-                'СтавкаНДС'=>'НДС5','СчетНаОплатуПокупателю_Key'=>$basis['ref'],'Субконто_Type'=>$template['Субконто_Type'],
+                'СтавкаНДС'=>'НДС5','СчетНаОплатуПокупателю_Key'=>$line['invoice_ref'] ?? $basis['ref'],'Субконто_Type'=>$template['Субконто_Type'],
                 'Количество'=>new OnecNumber($line['quantity']),'Цена'=>new OnecNumber($line['price']),
                 'Сумма'=>new OnecNumber($basis['includesTax'] ? $line['gross'] : $line['net']),'СуммаНДС'=>new OnecNumber($line['tax'])];
             foreach (self::ACCOUNTS as $field) $service[$field]=$template[$field];
@@ -98,12 +98,14 @@ final class YakovlevClosingSale
 
     public static function duplicate(array $sale,array $basis,bool $exactInvoice=false): bool
     {
-        $headerLinked=($sale['СчетНаОплатуПокупателю_Key'] ?? null)===$basis['ref'];
+        $sources=[$basis['ref']];
+        if (isset($basis['rent_supplement'])) $sources[]=$basis['rent_supplement']['reference'];
+        $headerLinked=in_array($sale['СчетНаОплатуПокупателю_Key'] ?? null,$sources,true);
         if ($headerLinked && ($exactInvoice || empty($sale['Услуги']))) return true;
         $items=array_column($basis['lines'],'item');
         foreach ($sale['Услуги'] ?? [] as $line) {
             $link=$line['СчетНаОплатуПокупателю_Key'] ?? $sale['СчетНаОплатуПокупателю_Key'] ?? '';
-            $linked=$link===$basis['ref'] || $headerLinked;
+            $linked=in_array($link,$sources,true) || $headerLinked;
             if ($exactInvoice && $linked) return true;
             if (!$linked && (!in_array($line['Номенклатура_Key'] ?? null,$items,true)
                 || (is_string($link) && $link!=='' && $link!==self::EMPTY_GUID))) continue;
