@@ -89,6 +89,20 @@
     form.dataset.confirmTitle = label;
   }
 
+  function updateClosingDate(form, value) {
+    if (!form.hasAttribute('data-upd-date-prompt')) return;
+    form.elements.document_date.value = value;
+    const note = form.dataset.updResume === '1' ? ' Очередь продолжится с сохранёнными датами.'
+      : (value ? ' Дата УПД · ' + value.split('-').reverse().join('.') + '.' : ' Укажите дату УПД.');
+    form.dataset.confirm = form.dataset.updDatePrompt + note;
+  }
+
+  document.addEventListener('input', event => {
+    const field = event.target;
+    if (!field.matches('[data-upd-date-picker]')) return;
+    for (const form of field.closest('dialog').querySelectorAll('[data-upd-date-prompt]')) updateClosingDate(form, field.value);
+  });
+
   function applyIssueStatus(root, dialog, data) {
     for (const cell of root.querySelectorAll('[data-upd-issue-id],[data-upd-registry-issue]')) {
       const id = cell.dataset.updIssueId || cell.dataset.updRegistryIssue;
@@ -102,12 +116,16 @@
     }
     if (!dialog || closingRunning) return;
     const active = ['starting','running'].includes(data.batch?.state);
+    const date = dialog.querySelector('[data-upd-date-picker]')?.value || '';
     if (!startingBatch && active) showBatchError(dialog, '');
     if (!startingBatch && data.batch?.state === 'paused' && data.batch.notice) showBatchError(dialog, data.batch.notice);
     const batchForm = dialog.querySelector('[data-upd-closing-action="upd.closing-batch"]');
     if (batchForm) {
-      batchForm.querySelector('button').disabled = active || startingBatch || !data.batchReady;
+      const hasReady = root.querySelector('tr:has([data-upd-sample-id]) [data-upd-issue-unavailable="0"]');
+      batchForm.querySelector('button').disabled = active || startingBatch || !data.releaseAvailable || (!data.pending && !hasReady);
       setActionLabel(batchForm, data.pending ? batchForm.dataset.updBatchResume : batchForm.dataset.updBatchStart);
+      batchForm.dataset.updResume = data.pending ? '1' : '0';
+      updateClosingDate(batchForm, date);
     }
     const trial = dialog.querySelector('#upd-closing-trial button');
     trial.disabled = active || startingBatch || !data.trialAvailable || !dialog.querySelector('input[form="upd-closing-trial"]');
@@ -116,6 +134,8 @@
     const canSample = data.sample.pending || (!data.sample.started && sampleIds(root).length === Number(root.dataset.updSampleSize));
     sampleForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready || !canSample;
     setActionLabel(sampleForm, data.sample.pending ? 'Продолжить пробу на 5 компаний' : 'Пробный выпуск на 5 компаний');
+    sampleForm.dataset.updResume = data.sample.pending ? '1' : '0';
+    updateClosingDate(sampleForm, date);
     rollbackForm.hidden = !data.sample.started;
     rollbackForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready;
     for (const retry of dialog.querySelectorAll('[data-upd-batch-row] button')) retry.disabled = active || startingBatch;
@@ -223,16 +243,26 @@
     event.stopImmediatePropagation();
     if (closingRunning) return;
     const action = form.dataset.updClosingAction;
-
-    const body = new FormData(form);
     const endpoint = new URL(form.getAttribute('action'), location.href);
     const dialog = form.closest('dialog');
+    const dateField = dialog.querySelector('[data-upd-date-picker]');
+    const newRelease = form.hasAttribute('data-upd-date-prompt') && form.dataset.updResume !== '1';
+    if (newRelease && !dateField.value) {
+      const visibleField = dateField.closest('.field').querySelector('.ui-date-field input') || dateField;
+      visibleField.reportValidity();
+      visibleField.focus();
+      return;
+    }
+    const body = new FormData(form);
+    if (newRelease) body.set('document_date', dateField.value);
+    else body.delete('document_date');
     if (backgroundActions.has(action)) {
       await startBatch(dialog, endpoint, body);
       return;
     }
     const view = new URL(endpoint);
     view.search = new URLSearchParams({month: body.get('month'), flag: body.get('flag'), view: 'prepare'}).toString();
+    if (dateField?.value) view.searchParams.set('document_date', dateField.value);
     const progressDialog = dialog.querySelector('#upd-closing-progress');
     const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button')];
     const progressUI = window.PlanexOperationProgress;

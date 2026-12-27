@@ -384,8 +384,7 @@ try {
     $html=UpdCard::page();
     $expect(str_contains($html,'Сумма оплаты принята для УПД') && !str_contains($html,'В списке снова есть открытые расхождения.')
         && !str_contains($html,'OPEN-UPD-DIFFERENCE'),'Preparation uses the approved payment and leaves out the unresolved invoice.');
-    $expect(str_contains($html,'Дата УПД по графику — 30.11.2026.')
-        && str_contains($html,'нужно настроить выпуск в 1С и Диадоке')
+    $expect(str_contains($html,'нужно настроить выпуск в 1С и Диадоке')
         && preg_match('~<button[^>]+ disabled[^>]*>Массовый выпуск по счетам без расхождений</button>~',$html)===1
         && preg_match('~<button[^>]+ disabled[^>]*>Создать пробный УПД</button>~',$html)===1,
         'The forecast shows why the two visible release buttons are unavailable before configuration.');
@@ -393,18 +392,47 @@ try {
     $profile=fopen($profilePath,'xb');
     if (!$profile) throw new RuntimeException('An unused local monthly closing profile is required.');
     try {
-        fwrite($profile,Support::json(['scope'=>'yakovlev-monthly-rent-draft','month'=>$month,'date'=>'2026-11-30',
+        fwrite($profile,Support::json(['scope'=>'yakovlev-monthly-rent-draft','month'=>$month,
             'samples'=>[Support::uuid()=>Support::uuid()]]));
         fclose($profile);
         putenv('APP_STAND=ui');
-        $expect(UpdClosing::date($month)==='2026-11-30','An approved monthly profile enables the scheduled date.');
+        $today=date('Y-m-d');
+        $selectedDate=(new DateTimeImmutable('+3 days'))->format('Y-m-d');
+        $expect(UpdClosing::date($month)===$today,'An approved monthly profile enables release dated today.');
         $livePreview=UpdCard::page();
         $expect(preg_match('~<button[^>]+>Создать пробный УПД</button>~',$livePreview,$trialButton)===1
-            && !str_contains($trialButton[0],' disabled') && !str_contains($livePreview,'OPEN-UPD-DIFFERENCE'),
-            'The reviewed tab opens trial release on the scheduled date with an unresolved invoice outside the selection.');
-        $trial=Service::command(UpdClosing::TRIAL,['month'=>$month,'id'=>$invoice,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))]);
+            && !str_contains($trialButton[0],' disabled') && !str_contains($livePreview,'OPEN-UPD-DIFFERENCE')
+            && str_contains($livePreview,'value="'.$today.'" data-upd-date-picker'),
+            'The reviewed tab opens trial release with a date field defaulting to today.');
+        $expect(preg_match('~<button[^>]+>Массовый выпуск по счетам без расхождений</button>~',$livePreview,$batchButton)===1
+            && !str_contains($batchButton[0],' disabled'),'Mass release is available before a trial when the invoices are ready.');
+        $request=['month'=>$month,'confirmed'=>'1','document_date'=>$selectedDate];
+        $_SESSION=$manager;
+        try {
+            Service::command(UpdClosing::BATCH,$request+['command_key'=>Support::uuid()]);
+            throw new LogicException('A manager could start mass release.');
+        } catch (RuntimeException $error) {
+            $expect($error->getCode()===403,'Only an accountant or administrator can start release.');
+        } finally {
+            $_SESSION=$accountant;
+        }
+        $db->exec('SAVEPOINT before_trial');
+        $firstBatch=Service::command(UpdClosing::BATCH,$request+['command_key'=>Support::uuid()]);
+        $firstEntry=UpdClosing::journal($db,$month)[$invoice];
+        $expect(isset($firstBatch['batch']) && $firstEntry['date']===$selectedDate && $firstEntry['month']===$month,
+            'Mass release works without a trial and keeps the selected date separate from the rental month.');
+        $db->exec('ROLLBACK TO SAVEPOINT before_trial');
+        $trialRequest=$request+['id'=>$invoice,'command_key'=>Support::uuid()];
+        try {
+            Service::command(UpdClosing::TRIAL,array_replace($trialRequest,['document_date'=>'2026-02-30']));
+            throw new LogicException('An invalid release date was accepted.');
+        } catch (RuntimeException $error) {
+            $expect($error->getCode()===422,'An invalid release date is rejected before queueing.');
+        }
+        $trial=Service::command(UpdClosing::TRIAL,$trialRequest);
         $entry=UpdClosing::journal($db,$month)[$invoice];
-        $expect($trial['next']===$invoice && $entry['basis']['amount']==='9999.97','Trial reserves only the authorized proof.');
+        $expect($trial['next']===$invoice && $entry['basis']['amount']==='9999.97' && $entry['date']===$selectedDate
+            && Service::command(UpdClosing::TRIAL,$trialRequest)==$trial,'Trial persists the chosen date and repeating it returns the same reservation.');
         $entry['state']='rolled_back';
         $entry['stage']='Пробный выпуск откачен';
         $entry['was_saved']=true;
@@ -421,7 +449,7 @@ try {
                 'Each creation action uses the green button style.');
         }
         $expect(preg_match('~<button[^>]+>Массовый выпуск по счетам без расхождений</button>~',$livePreview,$batchButton)===1
-            && !str_contains($batchButton[0],' disabled'),'Successful trial evidence enables mass release.');
+            && !str_contains($batchButton[0],' disabled'),'Ready invoices remain available for release after rolling back a trial.');
         foreach (['all','figures'] as $filtered) {
             $_GET=['month'=>$month,'flag'=>$filtered];
             $toolbar=UpdCard::page();
@@ -432,13 +460,20 @@ try {
             $expect(!str_contains(UpdCard::page(),'data-upd-closing-action="upd.closing-batch"'),
                 'Mass release is hidden in All with unresolved issues and in Discrepancies.');
         }
-        $batch=Service::command(UpdClosing::BATCH,['month'=>$month,'confirmed'=>'1','command_key'=>bin2hex(random_bytes(16))]);
+        $batch=Service::command(UpdClosing::BATCH,$request+['command_key'=>Support::uuid()]);
         $journal=UpdClosing::journal($db,$month);
-        $expect(isset($batch['batch']) && $journal[$invoice]['mode']==='batch' && !isset($journal[$invoice+1]),
+        $expect(isset($batch['batch']) && $journal[$invoice]['mode']==='batch' && $journal[$invoice]['date']===$selectedDate && !isset($journal[$invoice+1]),
             'Mass release reserves ready invoices while leaving unresolved ones out.');
         $queued=UpdClosing::scheduleCounts($db,$month);
         $expect($queued['pending']===$counts['pending']+1 && $queued['ready']===$counts['ready']-1,
             'A reserved invoice moves from ready to the queue in the schedule.');
+        $queuedBatch=Modules\Rental\UpdClosingBatch::current($db,$month);
+        $queuedBatch['created']=time()-60;
+        $db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing_batch' AND source_key=?")
+            ->execute([Support::json($queuedBatch),$month]);
+        $resume=Service::command(UpdClosing::BATCH,array_replace($request,['document_date'=>$today,'command_key'=>Support::uuid()]));
+        $expect(isset($resume['batch']) && UpdClosing::journal($db,$month)===$journal,
+            'Continuing a paused batch preserves reserved dates and identifiers.');
         $finish=$db->prepare("UPDATE rental_facts SET fact_json=? WHERE namespace='rental_upd_closing' AND source_key=?");
         $edoReason='В Диадоке нет действующего обмена с контрагентом по ИНН и КПП.';
         $finish->execute([Support::json(array_replace($journal[$invoice],['state'=>'onec_only','edo_reason'=>$edoReason])),$month.':'.$invoice]);
@@ -474,15 +509,14 @@ try {
         if (!$decemberProfile) throw new RuntimeException('An unused December closing profile is required.');
         $fixtureCalendar=getenv('APP_RENTAL_WORKING_CALENDAR_FILE');
         try {
-            fwrite($decemberProfile,Support::json(['scope'=>'yakovlev-monthly-rent-draft','month'=>'2026-12','date'=>'2026-12-30',
+            fwrite($decemberProfile,Support::json(['scope'=>'yakovlev-monthly-rent-draft','month'=>'2026-12','date'=>'2026-12-29',
                 'samples'=>[Support::uuid()=>Support::uuid()]]));
             fclose($decemberProfile);
             putenv('APP_RENTAL_WORKING_CALENDAR_FILE');
             $availability=UpdClosing::availability('2026-12');
             $expect($availability['planned']==='2026-12-30' && $availability['problem']===null
-                && $availability['date']===(date('Y-m-d')<'2026-12-30' ? null : '2026-12-30')
-                && UpdClosing::date($month)==='2026-11-30',
-                'December has an independent profile and never opens before 30 December.');
+                && $availability['date']===$today && UpdClosing::date($month)===$today,
+                'The calendar and legacy profile date do not restrict December release.');
         } finally {
             putenv($fixtureCalendar===false ? 'APP_RENTAL_WORKING_CALENDAR_FILE' : 'APP_RENTAL_WORKING_CALENDAR_FILE='.$fixtureCalendar);
             unlink($decemberPath);

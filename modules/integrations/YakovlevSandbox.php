@@ -181,8 +181,7 @@ final class YakovlevSandbox
         if (is_link($path) || filesize($path)>8192) throw new \RuntimeException('ONEC_MONTHLY_CONFIG');
         $setting=json_decode(file_get_contents($path),true,12,JSON_THROW_ON_ERROR);
         if (($setting['scope'] ?? null)!=='yakovlev-monthly-rent-draft' || ($setting['month'] ?? null)!==$month
-            || empty($setting['samples']) || !is_array($setting['samples']) || !isset($setting['date'])
-            || !preg_match('/^'.preg_quote($month,'/').'-[0-9]{2}$/D',$setting['date'])) return [];
+            || empty($setting['samples']) || !is_array($setting['samples'])) return [];
         foreach ($setting['samples'] as $item=>$sample) {
             OnecMapping::guid($item);
             OnecMapping::guid($sample);
@@ -193,7 +192,7 @@ final class YakovlevSandbox
     public static function configuredClosing(array $intent): ?self
     {
         $settings=self::closingSettings($intent['month']);
-        if (!$settings || $settings['date']!==$intent['date']) return null;
+        if (!$settings || !\Modules\Rental\UpdClosing::validDocumentDate($intent['date'] ?? null)) return null;
         $base=self::configuredProduction();
         if (!$base) return null;
         return new self($base->profile,$base->item,$intent['actor'],reference:$base->reference,production:true,closing:[
@@ -357,15 +356,19 @@ final class YakovlevSandbox
         ],variableExpense:true);
     }
 
-    public function closingDocuments(string $group,string $contract,string $month): array
+    public function closingDocuments(string $group,string $contract,string $month,?string $documentDate=null): array
     {
         $allowed=isset($this->closing['invoice']) ? ['invoice'] : ['sale','upd'];
         if (!$this->closing || !in_array($group,$allowed,true)) throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
         $contract=OnecMapping::guid($contract);
         $first=$month.'-01';
         $until=(new \DateTimeImmutable($first))->modify('+2 months')->format('Y-m-d');
-        $filter="ДоговорКонтрагента_Key eq guid'$contract' and Date ge datetime'{$first}T00:00:00'"
-            ." and Date lt datetime'{$until}T00:00:00' and DeletionMark eq false";
+        $dates="Date ge datetime'{$first}T00:00:00' and Date lt datetime'{$until}T00:00:00'";
+        if ($documentDate!==null && ($documentDate<$first || $documentDate>=$until)) {
+            if (!\Modules\Rental\UpdClosing::validDocumentDate($documentDate)) throw new \RuntimeException('ONEC_MONTHLY_SCOPE');
+            $dates="(($dates) or (Date ge datetime'{$documentDate}T00:00:00' and Date le datetime'{$documentDate}T23:59:59'))";
+        }
+        $filter="ДоговорКонтрагента_Key eq guid'$contract' and $dates and DeletionMark eq false";
         [$status,$result]=$this->request('GET',$group,null,['$filter'=>$filter,'$top'=>50,'$inlinecount'=>'allpages']);
         $rows=$result['value'] ?? null;
         $count=$result['odata.count'] ?? null;

@@ -40,7 +40,7 @@ final class YakovlevClosingDocuments
             $persist($intent);
         }
         if (!$sale) {
-            foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month']) as $existing) {
+            foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month'],$intent['date']) as $existing) {
                 if (YakovlevClosingSale::duplicate($existing,$basis,exactInvoice:$variableExpense)) {
                     throw new RuntimeException('В 1С уже есть реализация по этому счёту или месяцу. Сверьте её перед выпуском.',409);
                 }
@@ -317,7 +317,7 @@ final class YakovlevClosingDocuments
     {
         $basis=$intent['basis'];
         $found=$this->onec->get('upd',$intent['upd']);
-        foreach ($this->onec->closingDocuments('upd',$basis['contract'],$intent['month']) as $row) {
+        foreach ($this->onec->closingDocuments('upd',$basis['contract'],$intent['month'],$intent['date']) as $row) {
             if ($row['Ref_Key']===$intent['upd']) continue;
             foreach ([$row,...($row['ДокументыОснования'] ?? [])] as $link) {
                 if (($link['ДокументОснование'] ?? null)===$intent['sale']) {
