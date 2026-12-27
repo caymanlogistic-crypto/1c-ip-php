@@ -41,6 +41,30 @@ $read = static fn(array $row, array $matched): array => UpdReleaseBasis::fromInv
 $result = $read($record, $bill);
 releaseExpect([$result['amount'],$result['tax'],count($result['lines'])], ['105.00','5.00',1], 'only the selected month is closed');
 releaseExpect($result['lines'][0]['description'], $november['Содержание'], 'exact document line text');
+$extraRef='eeeeeeee-1111-2222-3333-eeeeeeeeeeee';
+$extraLine=array_replace($november,['Содержание'=>'Аренда офиса №20 (доплата по ДС№1 от 02.11.26) за период с 03 по 30 ноября 2026г.',
+    'Цена'=>20,'Сумма'=>20,'СуммаНДС'=>1]);
+$recordExtra=array_replace($record,['Ref_Key'=>$extraRef,'Number'=>'TEST-EXTRA','Date'=>'2026-11-02T10:00:00',
+    'СуммаДокумента'=>21,'Товары'=>[$extraLine]]);
+$extraBasis=UpdReleaseBasis::fromInvoice($recordExtra,$extraRef,
+    ['id'=>null,'number'=>'TEST-EXTRA','issued'=>'2026-11-02','amount'=>'21.00'],
+    ['reference'=>$extraRef,'invoice_id'=>null,'amount'=>'21.00'],$month);
+$proof=$result;
+$proof['rent_supplement']=['base_amount'=>'105.00','reference'=>$extraRef,'number'=>'TEST-EXTRA','issued'=>'2026-11-02',
+    'amount'=>'21.00','agreement'=>'ДС№1 от 02.11.26'];
+$proof['amount']='126.00';
+$proof['tax']='6.00';
+$proof['lines'][]=$extraBasis['lines'][0]+['invoice_ref'=>$extraRef];
+UpdReleaseBasis::assertInvoiceUnchanged($record,$proof,$invoice,$month,$recordExtra);
+foreach ([null,$record,array_replace($recordExtra,['ДоговорКонтрагента_Key'=>$party]),
+    array_replace($recordExtra,['СуммаДокумента'=>22]),array_replace($recordExtra,['Posted'=>false])] as $invalidExtra) {
+    try {
+        UpdReleaseBasis::assertInvoiceUnchanged($record,$proof,$invoice,$month,$invalidExtra);
+        throw new LogicException('An invalid or missing supplementary source was accepted.');
+    } catch (DomainException|RuntimeException $error) {
+        releaseExpect($error->getMessage()!=='',true,'Both originals are rechecked before closing.');
+    }
+}
 
 $included = array_replace($record, ['СуммаВключаетНДС'=>true, 'Товары'=>[
     array_replace($november, ['Цена'=>105, 'Сумма'=>105]), array_replace($december, ['Цена'=>210, 'Сумма'=>210]),

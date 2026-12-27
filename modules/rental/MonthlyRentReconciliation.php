@@ -32,38 +32,54 @@ final class MonthlyRentReconciliation
         return $months;
     }
 
-    public function capture(array $months, bool $reviewOnly = false): array
+    public function capture(array $months, bool $reviewOnly = false, bool $forUpd = false): array
     {
         $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Moscow'));
-        if ($this->db->inTransaction()) return $this->collect($months, $now, $reviewOnly);
+        if ($this->db->inTransaction()) return $this->collect($months, $now, $reviewOnly, $forUpd);
         $this->db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         $this->db->beginTransaction();
         try {
-            return $this->collect($months, $now, $reviewOnly);
+            return $this->collect($months, $now, $reviewOnly, $forUpd);
         } finally {
             $this->db->rollBack();
         }
     }
 
-    private function collect(array $months, DateTimeImmutable $now, bool $reviewOnly = false): array
+    private function collect(array $months, DateTimeImmutable $now, bool $reviewOnly, bool $forUpd): array
     {
         $report = array_fill_keys($months, []);
         $contracts = $this->db->query('SELECT c.*,p.name client,p.source_json party_source FROM contracts c JOIN parties p ON p.id=c.party_id ORDER BY p.name,c.number')
             ->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
         $rentalContracts = array_filter($contracts, PhysicalRentScope::contract(...));
         $issues = [];
-        $preceding = [];
+        $throughMonth = [];
         foreach ($rentalContracts as $successor) {
             $predecessor = Importer::decodeExact($successor['source_json'])['archiveContinuity']['predecessor'] ?? null;
             if (isset($rentalContracts[$predecessor]) && $rentalContracts[$predecessor]['status']==='ended') {
-                $preceding[$predecessor] = substr($rentalContracts[$predecessor]['end_date'],0,7);
+                $throughMonth[$predecessor] = substr($rentalContracts[$predecessor]['end_date'],0,7);
             }
         }
+        // A closing agreement does not cancel invoices already issued for the service month.
+        if ($forUpd) {
+            $issued = $this->db->prepare("SELECT DISTINCT i.contract_id FROM invoices i
+                WHERE i.status='active' AND i.issued IS NOT NULL AND i.kind IN ('Аренда','Первый период')
+                AND ".InvoicePeriods::rentalPredicate());
+            foreach ($months as $month) {
+                $issued->execute(InvoicePeriods::rentalParameters($month));
+                foreach ($issued->fetchAll(PDO::FETCH_COLUMN) as $id) {
+                    if (in_array($rentalContracts[$id]['status'] ?? null,['reconciling','ended','closed'],true)) {
+                        $throughMonth[$id] = max($throughMonth[$id] ?? '',$month);
+                    }
+                }
+            }
+        }
+        $manual = InvoiceContractAssignment::index($this->db);
+        $supplements=[];
         foreach ($contracts as $id => &$contract) {
             $contract['id'] = (int)$id;
             $contract['party_ref'] = InvoiceContractAssignment::partyRef($contract);
             if (!isset($rentalContracts[$id])) continue;
-            if ($contract['status'] !== 'active' && !isset($preceding[$id])) continue;
+            if ($contract['status'] !== 'active' && !isset($throughMonth[$id])) continue;
             $allTerms = BillableTerms::forContract($this->db, (int)$id);
             $terms = PhysicalRentScope::terms($allTerms);
             if ($allTerms && !$terms) {
@@ -78,9 +94,11 @@ final class MonthlyRentReconciliation
                     || ($contract['end_date'] && $contract['end_date'] < $first)) continue;
                 $entry = &$this->entry($report[$month], $contract);
                 try {
-                    $entry['planned'][$contract['number']] = self::plannedAmount(
+                    $base = self::plannedAmount(
                         $this->db,$contract,$terms,$month,$first,$last,$sharedRent,$previousStart
                     );
+                    $supplements[$id][$month]=RentSupplement::find($manual,(int)$id,$month);
+                    $entry['planned'][$contract['number']] = RentSupplement::charge($base,$supplements[$id][$month]);
                 } catch (RuntimeException $error) {
                     if ($error instanceof \PDOException) throw $error;
                     $entry['planned'][$contract['number']] = null;
@@ -105,7 +123,6 @@ final class MonthlyRentReconciliation
         }
         unset($invoice);
 
-        $manual = InvoiceContractAssignment::index($this->db);
         $today = $now->format('Y-m-d');
         $customers = MonthlyInvoiceArchive::customers($this->db);
         $verified = [];
@@ -140,15 +157,28 @@ final class MonthlyRentReconciliation
                 $invoiceId = $invoice['id'];
                 $verified[$invoiceId] = $archived;
             } elseif ($selected) {
-                $issues[] = [implode(', ',array_keys($selected)), $contract['client'], $archived['number'],
-                    'Нужна точная связь с карточкой счёта ERP и сроком оплаты.', $archived['name']];
+                $approved=$manual[$archived['id']]['rent_supplement'] ?? null;
+                // The separate charge has no independent rent coverage or due date.
+                $linkedCharge=!$linked && $approved && $approved['reference']===$archived['reference']
+                    && isset($selected[$approved['month']])
+                    && self::assignedSupplement($archived,$manual,$bindings,$contractId,$approved['month']);
+                if (!$linkedCharge) {
+                    $issues[] = [implode(', ',array_keys($selected)), $contract['client'], $archived['number'],
+                        'Нужна точная связь с карточкой счёта ERP и сроком оплаты.', $archived['name']];
+                }
             }
             if (!$reviewOnly) {
                 foreach ($selected as $month => $amount) {
-                    if (!self::includesContract($contract,$month,$preceding)) continue;
+                    if (!self::includesContract($contract,$month,$throughMonth)) continue;
                     $entry = &$this->entry($report[$month], $contract);
                     $entry['billed'][$archived['source_id']] = ['number'=>$archived['number'],
                         'contract'=>$contract['number'],'amount'=>$amount,'invoice_id'=>$invoiceId,'name'=>$archived['name'],
+                        ...($forUpd ? [
+                            'contract_ref'=>$archived['contract_ref'],
+                            'archive_hash'=>$archived['raw_sha256'],
+                            'approved_supplement'=>$supplements[$contractId][$month] ?? null,
+                            'assigned_supplement'=>!$linked && self::assignedSupplement($archived,$manual,$bindings,$contractId,$month),
+                        ] : []),
                         'net_amount'=>$archived['net_periods'][$month] ?? null,
                         'reference'=>$archived['reference'],'party_ref'=>$sourceParty,'issued'=>$archived['document_date']];
                     unset($entry);
@@ -200,7 +230,7 @@ final class MonthlyRentReconciliation
                 $monthlyOverdue = $overdue && $balance !== null && bccomp($balance,self::ZERO,2)>0;
                 $invoiceFacts[$id][$month] = ['due'=>$due,'paid_from_1c'=>$fromOnec,'balance'=>$balance,
                     'allocated'=>$monthlyPaid,'advance'=>$advance,'overdue'=>$monthlyOverdue];
-                if (!self::includesContract($contract,$month,$preceding)) continue;
+                if (!self::includesContract($contract,$month,$throughMonth)) continue;
                 $entry = &$this->entry($report[$month],$contract);
                 $entry['due'][] = ['id'=>$id,'number'=>$invoice['number'],'contract'=>$contract['number'],
                     'due'=>$due,'amount'=>$amount,'paid'=>$monthlyPaid,'paid_from_1c'=>$fromOnec,'balance'=>$balance,'advance'=>$advance,
@@ -212,6 +242,15 @@ final class MonthlyRentReconciliation
         $coverage = MonthlyInvoiceArchive::latestImportCoverage($this->db);
         return ['months'=>$report, 'issues'=>$issues, 'archive'=>array_map(static fn(?array $run): ?string=>$run['finished_at'] ?? null,$coverage), 'coverage'=>$coverage, 'invoice_facts'=>$invoiceFacts,
             'generated'=>$now->format('d.m.Y H:i:s').' МСК'];
+    }
+
+    private static function assignedSupplement(array $bill,array $assignments,array $bindings,int $contractId,string $month): bool
+    {
+        $contracts=$bindings[$bill['contract_ref']] ?? [];
+        return $bill['explicit_rental'] && count($contracts)===1 && (int)reset($contracts)===$contractId
+            && InvoiceContractAssignment::contractId($bill,$assignments[$bill['id']] ?? null)===$contractId
+            && array_keys($bill['periods'])===[$month] && bccomp($bill['periods'][$month],$bill['amount'],2)===0
+            && count($bill['intervals'])===1 && preg_match('/\bдоплата\b.*\bДС\s*№\s*\d+/iu',$bill['name'])===1;
     }
 
     private function settledBills(array &$report,array $invoiceFacts,array $originals,string $today): void
@@ -306,12 +345,12 @@ final class MonthlyRentReconciliation
         return $totals;
     }
 
-    private static function includesContract(array $contract,string $month,array $preceding): bool
+    private static function includesContract(array $contract,string $month,array $throughMonth): bool
     {
-        return $contract['status']==='active' || $month<=($preceding[$contract['id']] ?? '');
+        return $contract['status']==='active' || $month<=($throughMonth[$contract['id']] ?? '');
     }
 
-    public static function contractAmount(PDO $db,array $contract,string $month): ?string
+    public static function contractAmount(PDO $db,array $contract,string $month,?array &$supplement=null,?array $assignments=null): ?string
     {
         if ($month===JanuaryRentBilling::PERIOD && JanuaryRentBilling::endedBeforeJanuary($contract)) return null;
         if (!PhysicalRentScope::contract($contract)) return null;
@@ -319,8 +358,10 @@ final class MonthlyRentReconciliation
         if (($contract['start_date'] && $contract['start_date'] > $last)
             || ($contract['end_date'] && $contract['end_date'] < $first)) return null;
         $terms = PhysicalRentScope::terms(BillableTerms::forContract($db,(int)$contract['id']));
-        return self::plannedAmount($db,$contract,$terms,$month,$first,$last,
+        $base=self::plannedAmount($db,$contract,$terms,$month,$first,$last,
             self::sharedMonthlyRent($db,$contract,$terms),self::previousReplacementTermStart($contract,$terms));
+        $supplement=RentSupplement::find($assignments ?? InvoiceContractAssignment::index($db),(int)$contract['id'],$month);
+        return RentSupplement::charge($base,$supplement);
     }
 
     private static function plannedAmount(PDO $db,array $contract,array $terms,string $month,string $first,string $last,
@@ -341,7 +382,35 @@ final class MonthlyRentReconciliation
         $openingDate = $previousStart !== null && substr($contract['start_date'],0,7) === $month
             ? $previousStart : $contract['start_date'];
         $planContract = array_replace($contract,['start_date'=>$openingDate,'end_date'=>$billingEnd]);
-        return BillableMonthlyPlan::calculate($planContract,$terms,[],$month)['amount'];
+        if (self::changeInMonth($contract,$terms,$month)!==null) {
+            // The invoice run starts at the last amendment. The comparison needs the earlier billed days too.
+            $planContract['servicing_effective_date']=null;
+        }
+        $credit=RentReturnAdjustment::forMonth($db,$contract,$month);
+        if ($credit) $terms=RentReturnAdjustment::forBilling($terms,$credit);
+        $amount=BillableMonthlyPlan::calculate($planContract,$terms,[],$month)['amount'];
+        if ($credit && $amount!==bcsub($credit['original'],$credit['credit'],2)) {
+            throw new RuntimeException('Начисление по ставкам расходится с суммой возврата по ДС.',409);
+        }
+        return $amount;
+    }
+
+    /** Applied terms meet on consecutive days. A first import alone cannot establish earlier rent. */
+    public static function changeInMonth(array $contract,array $terms,string $month): ?string
+    {
+        $date=$contract['servicing_effective_date'] ?? null;
+        if (empty($contract['servicing_document_id']) || !$date || substr($date,0,7)!==$month
+            || $date<=$month.'-01' || $date<=$contract['start_date']) return null;
+
+        $previous=(new DateTimeImmutable($date))->modify('-1 day')->format('Y-m-d');
+        $before=$after=false;
+        foreach ($terms as $term) {
+            if ($term['superseded_on']===$previous && $term['effective_date']<=$previous
+                && $term['start_date']<=$previous && $term['end_date']>=$previous) $before=true;
+            if ($term['effective_date']===$date && $term['start_date']<=$date && $term['end_date']>=$date
+                && ($term['superseded_on']===null || $term['superseded_on']>=$date)) $after=true;
+        }
+        return $before && $after ? $date : null;
     }
 
     /** Include the old object in the month of a confirmed uninterrupted replacement. */

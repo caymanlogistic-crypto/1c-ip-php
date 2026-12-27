@@ -20,16 +20,17 @@ final class DocumentSchedulePage
         'rent' => ['Счета за аренду', 20],
     ];
 
-    public static function page(): string
+    public static function page(?DateTimeImmutable $today=null): string
     {
         RegularInvoice::requireAccess(1);
-        $month = UpdRegister::month($_GET['month'] ?? self::defaultMonth());
+        $today ??= new DateTimeImmutable('today',new DateTimeZone('Europe/Moscow'));
+        $month = UpdRegister::month($_GET['month'] ?? self::defaultMonth($today));
         $type = $_GET['type'] ?? '';
         if ($type === '' && ($_GET['upd_status'] ?? null)==='1') {
             header('Cache-Control: no-store');
             Http::json(self::updStatus($month));
         }
-        if ($type === '') return self::listing($month);
+        if ($type === '') return self::listing($month,$today);
         if (!is_string($type) || !isset(self::ENTRIES[$type]) || $type === 'upd') {
             throw new RuntimeException('Выпуск не найден.',404);
         }
@@ -43,20 +44,27 @@ final class DocumentSchedulePage
         return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'type'=>$type]));
     }
 
-    private static function listing(string $month): string
+    private static function listing(string $month,DateTimeImmutable $today): string
     {
         $rows = [];
         $nextMonth = self::nextMonth($month);
-        foreach (self::ENTRIES as $type => [$title,$day]) {
+        $entries = self::ENTRIES;
+        $reviewFrom = new DateTimeImmutable($nextMonth.'-25', $today->getTimezone());
+        if ($today >= $reviewFrom) {
+            $entries['rent-upd'] = self::ENTRIES['upd'];
+        }
+        foreach ($entries as $type => [$title,$day]) {
             $period = self::documentPeriod($month,$type);
-            [$reviewDate,$issueDate] = self::dates($day === null ? $month : $nextMonth,$day);
+            [$reviewDate,$issueDate] = self::dates($day === null ? $period : $nextMonth,$day);
+            if ($type === 'rent-upd') $reviewDate = $reviewFrom->format('d.m.Y');
             $document = '<strong class="registry-ui-primary">'.View::e($title).'</strong>'
                 .'<div class="registry-ui-reason">За '.View::e(mb_strtolower(MonthlyRentReconciliationPage::monthLabel($period))).'</div>';
-            if ($type === 'upd') {
+            if ($day === null) {
                 $summary = self::updStatus($period);
                 $status = '<div role="status" data-upd-schedule-status="'.View::e(self::route($period).'&upd_status=1').'"'
                     .' data-upd-schedule-watch="'.($summary['watch'] ? '1' : '0').'">'.$summary['html'].'</div>';
-                $action = '<a class="btn btn-primary" href="'.View::e(UpdCard::route($period)).'">Сверить УПД</a>';
+                $url = UpdCard::route($period,schedule:$type==='rent-upd' ? $month : '');
+                $action = '<a class="btn btn-primary" href="'.View::e($url).'">Сверить УПД</a>';
             } elseif (($scope=VariableExpenseScope::tryFrom($type)) && $period === VariableExpenses::MONTH) {
                 $status = VariableExpensesPage::scheduleStatus(VariableExpenses::registry(DB::pdo(),$period,$scope)['summary']);
                 $action = '<a class="btn btn-primary" href="'.View::e(VariableExpensesPage::route($period,scope:$scope)).'"'
@@ -85,12 +93,11 @@ final class DocumentSchedulePage
         }
         $body = View::heading(self::TITLE,$cycle,actions:$months)
             .'<section class="table-card registry-ui-card registry-ui-card--full-width">'.$table.'</section>';
-        return View::page(self::TITLE,$body,self::MENU_KEY,['upd-schedule-status.js']);
+        return View::page(self::TITLE,$body,self::MENU_KEY,['upd-schedule-status.js?v=2']);
     }
 
-    private static function defaultMonth(): string
+    private static function defaultMonth(DateTimeImmutable $today): string
     {
-        $today = new DateTimeImmutable('today',new DateTimeZone('Europe/Moscow'));
         $month = $today->format('Y-m');
         $issue = PaymentDayCalendar::lastWorkdayOfMonth($month,forSchedule:true)['date'] ?? null;
         return $issue!==null && $today->format('Y-m-d') >= $issue
@@ -168,7 +175,11 @@ final class DocumentSchedulePage
 
     private static function documentPeriod(string $month,string $type): string
     {
-        return $type === 'rent' ? self::nextMonth(self::nextMonth($month)) : $month;
+        return match ($type) {
+            'rent' => self::nextMonth(self::nextMonth($month)),
+            'rent-upd' => self::nextMonth($month),
+            default => $month,
+        };
     }
 
     private static function dates(string $month,?int $day): array

@@ -35,6 +35,8 @@ final class UpdAmountDecision
 
     public static function token(array $check): ?string
     {
+        // A contract total cannot be assigned to one invoice while another source is missing.
+        if (self::unlinkedBills($check)) return null;
         $erp=$check['calculated'];
         $onec=$check['billed'];
         if ($erp===null || $onec===null || bccomp($erp,'0',2)<=0 || bccomp($onec,'0',2)<=0
@@ -47,8 +49,15 @@ final class UpdAmountDecision
         return hash('sha256',Importer::canonicalJson(['erp'=>$erp,'onec'=>$onec,'bills'=>$bills]));
     }
 
+    public static function unlinkedBills(array $check): array
+    {
+        if (isset($check['rent_supplement']) && !empty($check['all_linked'])) return [];
+        return array_filter($check['bills'] ?? [],static fn(array $bill): bool=>empty($bill['invoice_id']));
+    }
+
     public static function paymentToken(array $check): ?string
     {
+        if (self::unlinkedBills($check)) return null;
         if ($check['calculated']===null || bccomp($check['calculated'],'0',2)<=0
             || empty($check['bills'])) return null;
         $type=match (true) {
@@ -95,6 +104,7 @@ final class UpdAmountDecision
     public static function basisToken(array $invoice,array $row,array $check): ?string
     {
         $rent=$row['kind']==='rent' || in_array($invoice['kind'],['Аренда','Первый период'],true);
+        if (self::unlinkedBills($check)) return null;
         if (!$rent || $check['matched'] || $check['mismatch'] || $invoice['status']!=='active'
             || !empty($row['draft']) || isset($row['original']) || $row['status']==='Исключён') return null;
         unset($check['party_type'],$check['payment_purpose_issue']);
@@ -115,6 +125,10 @@ final class UpdAmountDecision
     {
         $month=UpdRegister::month($input['month'] ?? null);
         $id=filter_var($input['id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if ($id && isset($input['signed_reduction'])) {
+            $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
+            return RentReturnAdjustment::record($db,$actor,$invoice,$month,$input);
+        }
         $source=$input['source'] ?? null;
         $submitted=$input['token'] ?? null;
         $context=$input['context'] ?? null;

@@ -152,6 +152,20 @@ try {
         $expect($error->getCode()===409,'Obsolete preview must be rejected.');
     }
 
+    $db->exec('SAVEPOINT upd_terms_change');
+    $lease=Access::contract($contract);
+    $lease['servicing_document_id']=1;
+    $lease['servicing_effective_date']='2026-11-17';
+    $db->prepare("UPDATE contract_terms SET effective_date='2026-11-01',superseded_on='2026-11-16' WHERE contract_id=?")
+        ->execute([$contract]);
+    $db->prepare("INSERT INTO contract_terms(contract_id,object_id,start_date,end_date,amount,effective_date,source_json)
+        VALUES(?,?,'2026-11-01','2026-11-30',8000,'2026-11-17','{}')")->execute([$contract,$object]);
+    $charge=static fn(array $lease)=>Modules\Rental\MonthlyRentReconciliation::contractAmount($db,$lease,$month);
+    $expect($charge($lease)==='9066.67','The service month must include 16 days at the old price and 14 days at the new price.');
+    $db->prepare("UPDATE contract_terms SET superseded_on='2026-11-15' WHERE contract_id=? AND superseded_on IS NOT NULL")
+        ->execute([$contract]);
+    $expect($charge($lease)==='3733.33','A break before the first confirmed servicing date cannot establish continuous rent.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_terms_change');
     $db->prepare('UPDATE contract_terms SET amount=11000 WHERE contract_id=?')->execute([$contract]);
     $wrongAccrual=$row();
     $expect(!isset($wrongAccrual['token']) && str_contains($wrongAccrual['question'],'расходится'),'Contract discrepancy must block preparation.');
@@ -316,11 +330,11 @@ try {
     $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
         VALUES(?,'OPEN-UPD-DIFFERENCE',?,'Аренда',?,3000,0,'2026-11-20','2026-11-30','active',0,'{}')")
         ->execute([$invoice+1,$contract,$month]);
-    $schedule=static function() use ($month): string {
+    $schedule=static function(?string $cycle='2026-11',string $today='2026-12-24'): string {
         $previous=$_GET;
         try {
-            $_GET=['month'=>$month];
-            return DocumentSchedulePage::page();
+            $_GET=$cycle===null ? [] : ['month'=>$cycle];
+            return DocumentSchedulePage::page(new DateTimeImmutable($today,new DateTimeZone('Europe/Moscow')));
         } finally { $_GET=$previous; }
     };
     $counts=UpdClosing::scheduleCounts($db,$month);
@@ -330,6 +344,37 @@ try {
         && str_contains($scheduleHtml,'Счетов с расхождениями <strong>'.$counts['discrepancies'].'</strong>')
         && str_contains($scheduleHtml,'/rental/upd?month='.$month)
         && str_contains($scheduleHtml,'30.11.2026'),'The schedule shows the actual eligible accounts and open issues for its selected period.');
+    $expect(substr_count($scheduleHtml,'>Сверить УПД</a>')===1 && !str_contains($scheduleHtml,'/rental/upd?month=2026-12'),
+        'The early review is hidden on December 24.');
+    $db->exec('SAVEPOINT advance_schedule');
+    foreach (['office','parking'] as $index=>$category) {
+        $id=$invoice+2+$index;
+        $db->prepare("INSERT INTO invoices(id,number,contract_id,kind,period,amount,paid,issued,due,status,vat,source_json)
+            VALUES(?,?,?,'Аренда','2027-01',3000,0,'2026-12-18','2026-12-25','active',0,'{}')")
+            ->execute([$id,'ADVANCE-'.$category,$contract]);
+        InvoiceReport::capture($db,$id,[['period'=>'2027-01','category'=>$category,'gross'=>'3000.00','tax'=>'0.00']]);
+    }
+    foreach (['2026-12-25','2026-12-27'] as $date) {
+        $opening=$schedule(null,$date);
+        $expect(substr_count($opening,'>Сверить УПД</a>')===2
+            && str_contains($opening,'/rental/upd?month=2026-11')
+            && str_contains($opening,'/rental/document-schedule?month=2026-12&amp;upd_status=1')
+            && !str_contains($opening,'/rental/document-schedule?month=2027-01&amp;upd_status=1')
+            && !str_contains($opening,'/rental/upd?month=2027-01')
+            && preg_match('~Счета за аренду.*?За январь 2027.*?Выставление УПД за аренду.*?За декабрь 2026.*?25\.12\.2026.*?30\.12\.2026.*?/rental/upd\?month=2026-12&amp;schedule=2026-11~su',$opening)===1,
+            'On '.$date.' the December close follows the January advances and uses the December registry, totals and workday.');
+    }
+    $expect(substr_count($schedule(null,'2026-12-30'),'/rental/upd?month=2026-12')===1
+        && !str_contains($schedule(null,'2026-12-30'),'/rental/upd?month=2027-01'),
+        'On release day December is the single regular row without an advance UPD for January.');
+    $_GET=['month'=>'2026-12','schedule'=>'2026-11'];
+    $decemberRegister=UpdCard::page();
+    $expect(str_contains($decemberRegister,'Декабрь 2026')
+        && !str_contains($decemberRegister,'ADVANCE-office') && !str_contains($decemberRegister,'ADVANCE-parking')
+        && str_contains($decemberRegister,'href="/rental/document-schedule?month=2026-11"')
+        && !UpdClosing::journal($db,'2026-12') && !UpdClosing::journal($db,'2027-01'),
+        'Opening December excludes January rent invoices and starts no closing batch.');
+    $db->exec('ROLLBACK TO SAVEPOINT advance_schedule');
     $_GET=['month'=>$month,'flag'=>'review'];
     $html=UpdCard::page();
     $expect(str_contains($html,'data-upd-toolbar-with-draft')
@@ -456,6 +501,21 @@ try {
     $expect(UpdAmountDecision::paymentToken($compare())===null
         && !UpdAmountDecision::current($db,$invoiceRow,$month,$compare(),payment:true),
         'A new payment invalidates the no-payment decision.');
+    $db->exec('SAVEPOINT upd_contract_settlement');
+    $activeCheck=$compare();
+    $expect(!empty($activeCheck['bank_confirmed']),'The control invoice is fully paid.');
+    foreach (['reconciling','ended','closed'] as $status) {
+        $setContractStatus->execute([$status,$contract]);
+        $expect($compare()===$activeCheck,
+            'An issued invoice keeps its 1C and bank evidence throughout settlement and closure.');
+    }
+    $setContractStatus->execute(['reconciling',$contract]);
+    $monthly=(new Modules\Rental\MonthlyRentReconciliation($db,Config::store()))->capture([$month]);
+    $expect(!isset(UpdOnecCheck::index($monthly['months'][$month])[$invoice]),
+        'The UPD scope must not change the regular monthly rent report.');
+    $db->prepare("UPDATE invoices SET status='revoked' WHERE id=?")->execute([$invoice]);
+    $expect(!isset(UpdOnecCheck::load($db,$month)[$invoice]),'Settlement cannot restore a revoked invoice.');
+    $db->exec('ROLLBACK TO SAVEPOINT upd_contract_settlement');
     $db->exec('SAVEPOINT upd_bank_purpose');
     $archive('parties',$partyRef,'1000-01-01',['ЮридическоеФизическоеЛицо'=>'ЮридическоеЛицо']);
     $db->prepare("UPDATE external_documents SET status='Заменён' WHERE provider=? AND source_id=?")
@@ -573,6 +633,86 @@ try {
     $expect(($attribution[$invoice]['expected'] ?? null)==='11000.00'
         && ($attribution[$invoice]['periods'][0]['difference'] ?? null)==='1000.00',
         'The amount difference is attributed to the same period in the recorded invoice and the ERP calculation.');
+    $supplement=$comparison['bills'][0];
+    $supplement['invoice_id']=null;
+    $supplement['number']='SUPPLEMENT-'.$suffix;
+    $supplement['amount']='1500.00';
+    $withSupplement=array_replace($comparison,['count'=>2,'all_linked'=>false,'billed'=>'11500.00',
+        'received'=>'11500.00','bills'=>[...$comparison['bills'],$supplement]]);
+    $expect(UpdAmountDecision::token($withSupplement)===null
+        && UpdAmountDecision::paymentToken(array_replace($withSupplement,['received'=>'0.00']))===null
+        && UpdAmountDecision::basisToken($row()['invoice'],$row(),array_replace($withSupplement,
+            ['received'=>null,'matched'=>false,'mismatch'=>false]))===null
+        && Modules\Rental\UpdReleaseBasis::comparison($withSupplement,[])!==null,
+        'A paid but unlinked supplementary invoice must not be added to the main invoice by accepting a total.');
+    $primary=['contract'=>'A','party_ref'=>'party','contract_ref'=>'contract','invoice_id'=>42,
+        'number'=>'BASE','amount'=>'10000.00','paid_from_1c'=>'10000.00','bank_confirmed'=>true];
+    $extra=array_replace($primary,['invoice_id'=>null,'number'=>'EXTRA','amount'=>'1500.00',
+        'paid_from_1c'=>'1500.00','assigned_supplement'=>true]);
+    $pair=static fn(array $second): array=>UpdOnecCheck::index([[
+        'planned'=>['A'=>'10000.00'],'billed'=>[$primary,$second],
+    ]])[42];
+    $linked=$pair($extra);
+    $expect($linked['supplement']==='1500.00' && $linked['billed']==='11500.00' && $linked['received']==='11500.00'
+        && $linked['calculated']==='10000.00' && !$linked['all_linked']
+        && Modules\Rental\UpdReleaseBasis::comparison($linked,[])!==null,
+        'The verified contract supplement contributes to the paid total without authorizing a partial UPD.');
+    foreach ([['assigned_supplement'=>false],['contract_ref'=>'other'],['party_ref'=>'other'],
+        ['bank_confirmed'=>false],['paid_from_1c'=>'1499.99']] as $change) {
+        $expect(!isset($pair(array_replace($extra,$change))['supplement']),
+            'An unassigned, foreign or unpaid supplement must stay on review.');
+    }
+    $amendment=['invoice_id'=>42,'base_amount'=>'10000.00','base_ref'=>'main','base_hash'=>'h1',
+        'reference'=>'extra','archive_hash'=>'h2','amount'=>'1500.00','month'=>$month];
+    $mainBill=$primary+['reference'=>'main','archive_hash'=>'h1','approved_supplement'=>$amendment];
+    $extraBill=$extra+['reference'=>'extra','archive_hash'=>'h2','approved_supplement'=>$amendment];
+    $checkPair=static fn(array $bills): array=>UpdOnecCheck::index([[
+        'planned'=>['A'=>Modules\Rental\RentSupplement::charge('10000.00',$amendment)],'billed'=>$bills,
+    ]])[42];
+    $joint=$checkPair([$extraBill,$mainBill]);
+    $expect($joint['matched'] && $joint['all_linked'] && $joint['calculated']==='11500.00'
+        && $joint['rent_supplement']===$amendment && UpdAmountDecision::unlinkedBills($joint)===[],
+        'Confirmed charge, matched original and paid supplement produce one monthly amount in either order.');
+    foreach ([[$mainBill],[$mainBill,$extraBill,$extraBill],[$mainBill,array_replace($extraBill,['archive_hash'=>'changed'])],
+        [$mainBill,array_replace($extraBill,['bank_confirmed'=>false])],
+        [$mainBill,array_replace($extraBill,['party_ref'=>'foreign'])]] as $altered) {
+        $blocked=$checkPair($altered);
+        $expect(!$blocked['all_linked'] && Modules\Rental\UpdReleaseBasis::comparison($blocked,[])!==null,
+            'No fallback to the base invoice if either approved source or its bank evidence changes.');
+    }
+    $expect(Modules\Rental\RentSupplement::find([['contract_id'=>1,'rent_supplement'=>$amendment]],1,'2027-01')===null,
+        'A one-month supplement is never carried into the next month.');
+    $credit=['month'=>'2026-12','effective'=>'2026-12-17','agreement_date'=>'2026-12-17','rate_from'=>'2026-12-18',
+        'original'=>'78590.00','monthly'=>'20000.00','remaining'=>'58590.00','credit'=>'9032.26','net'=>'8602.15',
+        'vat'=>'430.11','object_id'=>7];
+    $expect(Modules\Rental\RentReturnAdjustment::periods($credit)===[
+        ['2026-12-01','2026-12-17','43097.74'],['2026-12-18','2026-12-31','26460.00']],
+        'The agreement credits 14 days including VAT and preserves rent on the 17th.');
+    $documentBasis=['amount'=>'78590.00','tax'=>'3742.38','includesTax'=>false,'lines'=>[
+        ['description'=>'Аренда места 1.46','quantity'=>'1.00000000','price'=>'19800.00','net'=>'19800.00','tax'=>'990.00','gross'=>'20790.00'],
+        ['description'=>'Аренда мест 3.85 и 3.86','quantity'=>'2.00000000','price'=>'18000.00','net'=>'36000.00','tax'=>'1800.00','gross'=>'37800.00'],
+        ['description'=>'Арендная плата за парковочное место 2.2, за декабрь 2026 г.','quantity'=>'1.00000000',
+            'price'=>'19047.62','net'=>'19047.62','tax'=>'952.38','gross'=>'20000.00'],
+    ]];
+    $preview=Modules\Rental\UpdDocumentPreview::reduceLine($documentBasis,$credit+['space'=>'2.2','number'=>'9']);
+    $expect([$preview['amount'],$preview['tax'],$preview['lines'][2]['net'],$preview['lines'][2]['tax'],$preview['lines'][2]['gross']]
+        ===['69557.74','3312.27','10445.47','522.27','10967.74']
+        && array_slice($preview['lines'],0,2)===array_slice($documentBasis['lines'],0,2)
+        && str_contains($preview['lines'][2]['description'],'17.12.2026'),
+        'The preview deducts the exact net credit and VAT only from the returned place.');
+    $unchanged=[['object_id'=>7,'amount'=>'20000.00','superseded_on'=>'2026-12-16','end_date'=>'2027-06-30'],
+        ['object_id'=>8,'amount'=>'20000.00','superseded_on'=>'2026-12-16','end_date'=>'2027-06-30']];
+    $billing=Modules\Rental\RentReturnAdjustment::forBilling($unchanged,$credit);
+    $expect($billing[0]['superseded_on']==='2026-12-17' && $billing[1]===$unchanged[1]
+        && $unchanged[0]['superseded_on']==='2026-12-16','Only the identified place changes for billing, preserving physical terms.');
+    foreach ([['rate_from'=>'2026-12-17'],['rate_from'=>'2027-01-01'],['vat'=>'430.10']] as $changedCredit) {
+        try {
+            Modules\Rental\RentReturnAdjustment::periods(array_replace($credit,$changedCredit));
+            throw new LogicException('Invalid credit was accepted.');
+        } catch (RuntimeException $error) {
+            $expect($error->getCode()===409,'Changed dates or VAT require another check.');
+        }
+    }
     $overlap=$comparison;
     $overlap['bills'][]=$comparison['bills'][0];
     $expect(UpdInvoiceDifference::breakdown($db,$contract,$month,$overlap)===[],

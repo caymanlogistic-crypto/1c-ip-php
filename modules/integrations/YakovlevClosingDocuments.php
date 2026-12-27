@@ -164,7 +164,9 @@ final class YakovlevClosingDocuments
     {
         $basis=$intent['basis'];
         $source=$this->onec->get('invoice',$basis['ref']);
-        UpdReleaseBasis::assertInvoiceUnchanged($source ?? [],$basis,$invoice,$intent['month']);
+        $additional=isset($basis['rent_supplement'])
+            ? $this->onec->get('invoice',$basis['rent_supplement']['reference']) : null;
+        UpdReleaseBasis::assertInvoiceUnchanged($source ?? [],$basis,$invoice,$intent['month'],$additional);
         return $this->prepare($intent,$source,(int)$invoice['party_id']);
     }
 

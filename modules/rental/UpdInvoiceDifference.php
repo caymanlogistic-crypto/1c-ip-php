@@ -12,6 +12,37 @@ use RuntimeException;
 /** Read-only attribution of a contract discrepancy to confirmed invoice coverage and source lines. */
 final class UpdInvoiceDifference
 {
+    /** Show the two portions only if they add up to the exact charge in this review. */
+    public static function amendment(PDO $db,int $contractId,string $month,string $charge): ?array
+    {
+        $contract=Access::contract($contractId);
+        if (!str_starts_with($contract['servicing_effective_date'] ?? '',$month.'-')) return null;
+        $terms=PhysicalRentScope::terms(BillableTerms::forContract($db,$contractId));
+        $change=MonthlyRentReconciliation::changeInMonth($contract,$terms,$month);
+        if ($change===null) return null;
+        $q=$db->prepare("SELECT d.number,o.name FROM rental_documents d
+            LEFT JOIN rental_object_holds h ON h.document_id=d.id AND h.contract_id=d.contract_id AND h.return_confirmed=0
+            LEFT JOIN rental_objects o ON o.id=h.object_id
+            WHERE d.id=? AND d.contract_id=? AND d.applied=1 AND d.effective_date=? ORDER BY o.name");
+        $q->execute([$contract['servicing_document_id'],$contractId,$change]);
+        $documents=$q->fetchAll();
+        if (!$documents) return null;
+        if ($credit=RentReturnAdjustment::forMonth($db,$contract,$month)) {
+            $periods=RentReturnAdjustment::periods($credit);
+            if (bcadd($periods[0][2],$periods[1][2],2)!==$charge) return null;
+            return ['number'=>$documents[0]['number'],'pending'=>array_filter(array_column($documents,'name')),
+                'reduction'=>$credit,'periods'=>$periods];
+        }
+        [$first,$last]=InvoicePeriods::bounds($month);
+        $before=(new \DateTimeImmutable($change))->modify('-1 day')->format('Y-m-d');
+        $prior=array_replace($contract,['servicing_effective_date'=>null,'end_date'=>$before]);
+        $old=BillableMonthlyPlan::calculate($prior,$terms,[],$month)['amount'];
+        $new=BillableMonthlyPlan::calculate($contract,$terms,[],$month)['amount'];
+        if (bccomp(bcadd($old,$new,2),$charge,2)!==0) return null;
+        return ['number'=>$documents[0]['number'],'pending'=>array_filter(array_column($documents,'name')),
+            'periods'=>[[max($first,$contract['start_date']),$before,$old],[$change,min($contract['end_date'],$last),$new]]];
+    }
+
     public static function breakdown(PDO $db,int $contractId,string $month,array $check): array
     {
         if (empty($check['all_linked']) || $check['calculated']===null) return [];
