@@ -22,11 +22,6 @@ final class UpdDocumentPreview
         return is_array($targets) ? $targets : [];
     }
 
-    public static function url(string $month,array $invoice,string $filter): string
-    {
-        return UpdCard::route($month,(int)$invoice['id'],$filter).'&view='.self::VIEW;
-    }
-
     public static function page(PDO $db,string $month,int $id,string $filter): string
     {
         $targets=self::targets()[$month] ?? [];

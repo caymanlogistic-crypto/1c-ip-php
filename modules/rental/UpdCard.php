@@ -170,7 +170,6 @@ final class UpdCard
         $rentAmounts=[];
         $onec=UpdOnecCheck::load($db,$month);
         $availability=UpdClosing::availability($month);
-        $documentPreviews=UpdDocumentPreview::targets()[$month] ?? [];
         $closingDate=$availability['date'];
         $canTrack=$prepare || UpdAmountDecision::canDecide();
         $journal=$canTrack ? UpdClosing::journal($db,$month) : [];
@@ -282,9 +281,6 @@ final class UpdCard
                 ? self::issueAction(self::route($month,(int)$invoice['id'],$filter,
                     amount:$moneyMismatch || (bool)$unlinked,purpose:$purposeMismatch && !$skip,issue:true),
                     $group==='resolved' ? 'Решение' : 'Разобрать') : '';
-            if (isset($documentPreviews[$invoice['number']]) && $invoice['status']==='active') {
-                $action.=($action==='' ? '' : ' ').self::issueAction(UpdDocumentPreview::url($month,$invoice,$filter),'Предпросмотр УПД');
-            }
             $url=View::e(self::route($month,(int)$invoice['id'],$filter));
             $tenant='<strong class="registry-ui-primary">'.View::e($invoice['party_name']).'</strong>'
                 .'<div class="registry-ui-reason"><a href="'.$url.'" data-rental-open="'.$url.'" aria-label="Открыть основание">Основание</a></div>';
