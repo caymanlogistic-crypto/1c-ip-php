@@ -688,6 +688,18 @@ try {
     $expect(Modules\Rental\RentReturnAdjustment::periods($credit)===[
         ['2026-12-01','2026-12-17','43097.74'],['2026-12-18','2026-12-31','26460.00']],
         'The agreement credits 14 days including VAT and preserves rent on the 17th.');
+    $documentBasis=['amount'=>'78590.00','tax'=>'3742.38','includesTax'=>false,'lines'=>[
+        ['description'=>'Аренда места 1.46','quantity'=>'1.00000000','price'=>'19800.00','net'=>'19800.00','tax'=>'990.00','gross'=>'20790.00'],
+        ['description'=>'Аренда мест 3.85 и 3.86','quantity'=>'2.00000000','price'=>'18000.00','net'=>'36000.00','tax'=>'1800.00','gross'=>'37800.00'],
+        ['description'=>'Арендная плата за парковочное место 2.2, за декабрь 2026 г.','quantity'=>'1.00000000',
+            'price'=>'19047.62','net'=>'19047.62','tax'=>'952.38','gross'=>'20000.00'],
+    ]];
+    $preview=Modules\Rental\UpdDocumentPreview::reduceLine($documentBasis,$credit+['space'=>'2.2','number'=>'9']);
+    $expect([$preview['amount'],$preview['tax'],$preview['lines'][2]['net'],$preview['lines'][2]['tax'],$preview['lines'][2]['gross']]
+        ===['69557.74','3312.27','10445.47','522.27','10967.74']
+        && array_slice($preview['lines'],0,2)===array_slice($documentBasis['lines'],0,2)
+        && str_contains($preview['lines'][2]['description'],'17.12.2026'),
+        'The preview deducts the exact net credit and VAT only from the returned place.');
     $unchanged=[['object_id'=>7,'amount'=>'20000.00','superseded_on'=>'2026-12-16','end_date'=>'2027-06-30'],
         ['object_id'=>8,'amount'=>'20000.00','superseded_on'=>'2026-12-16','end_date'=>'2027-06-30']];
     $billing=Modules\Rental\RentReturnAdjustment::forBilling($unchanged,$credit);
