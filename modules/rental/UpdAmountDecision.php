@@ -125,6 +125,10 @@ final class UpdAmountDecision
     {
         $month=UpdRegister::month($input['month'] ?? null);
         $id=filter_var($input['id'] ?? null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if ($id && isset($input['signed_reduction'])) {
+            $invoice=UpdRegister::invoices($db,$month,$id)[0] ?? throw new RuntimeException('Счёт недоступен за выбранный месяц.',404);
+            return RentReturnAdjustment::record($db,$actor,$invoice,$month,$input);
+        }
         $source=$input['source'] ?? null;
         $submitted=$input['token'] ?? null;
         $context=$input['context'] ?? null;

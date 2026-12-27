@@ -682,6 +682,25 @@ try {
     }
     $expect(Modules\Rental\RentSupplement::find([['contract_id'=>1,'rent_supplement'=>$amendment]],1,'2027-01')===null,
         'A one-month supplement is never carried into the next month.');
+    $credit=['month'=>'2026-12','effective'=>'2026-12-17','agreement_date'=>'2026-12-17','rate_from'=>'2026-12-18',
+        'original'=>'78590.00','monthly'=>'20000.00','remaining'=>'58590.00','credit'=>'9032.26','net'=>'8602.15',
+        'vat'=>'430.11','object_id'=>7];
+    $expect(Modules\Rental\RentReturnAdjustment::periods($credit)===[
+        ['2026-12-01','2026-12-17','43097.74'],['2026-12-18','2026-12-31','26460.00']],
+        'The agreement credits 14 days including VAT and preserves rent on the 17th.');
+    $unchanged=[['object_id'=>7,'amount'=>'20000.00','superseded_on'=>'2026-12-16','end_date'=>'2027-06-30'],
+        ['object_id'=>8,'amount'=>'20000.00','superseded_on'=>'2026-12-16','end_date'=>'2027-06-30']];
+    $billing=Modules\Rental\RentReturnAdjustment::forBilling($unchanged,$credit);
+    $expect($billing[0]['superseded_on']==='2026-12-17' && $billing[1]===$unchanged[1]
+        && $unchanged[0]['superseded_on']==='2026-12-16','Only the identified place changes for billing, preserving physical terms.');
+    foreach ([['rate_from'=>'2026-12-17'],['rate_from'=>'2027-01-01'],['vat'=>'430.10']] as $changedCredit) {
+        try {
+            Modules\Rental\RentReturnAdjustment::periods(array_replace($credit,$changedCredit));
+            throw new LogicException('Invalid credit was accepted.');
+        } catch (RuntimeException $error) {
+            $expect($error->getCode()===409,'Changed dates or VAT require another check.');
+        }
+    }
     $overlap=$comparison;
     $overlap['bills'][]=$comparison['bills'][0];
     $expect(UpdInvoiceDifference::breakdown($db,$contract,$month,$overlap)===[],

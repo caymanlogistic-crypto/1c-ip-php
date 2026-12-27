@@ -386,7 +386,13 @@ final class MonthlyRentReconciliation
             // The invoice run starts at the last amendment. The comparison needs the earlier billed days too.
             $planContract['servicing_effective_date']=null;
         }
-        return BillableMonthlyPlan::calculate($planContract,$terms,[],$month)['amount'];
+        $credit=RentReturnAdjustment::forMonth($db,$contract,$month);
+        if ($credit) $terms=RentReturnAdjustment::forBilling($terms,$credit);
+        $amount=BillableMonthlyPlan::calculate($planContract,$terms,[],$month)['amount'];
+        if ($credit && $amount!==bcsub($credit['original'],$credit['credit'],2)) {
+            throw new RuntimeException('Начисление по ставкам расходится с суммой возврата по ДС.',409);
+        }
+        return $amount;
     }
 
     /** Applied terms meet on consecutive days. A first import alone cannot establish earlier rent. */

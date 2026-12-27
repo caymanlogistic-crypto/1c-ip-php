@@ -27,6 +27,12 @@ final class UpdInvoiceDifference
         $q->execute([$contract['servicing_document_id'],$contractId,$change]);
         $documents=$q->fetchAll();
         if (!$documents) return null;
+        if ($credit=RentReturnAdjustment::forMonth($db,$contract,$month)) {
+            $periods=RentReturnAdjustment::periods($credit);
+            if (bcadd($periods[0][2],$periods[1][2],2)!==$charge) return null;
+            return ['number'=>$documents[0]['number'],'pending'=>array_filter(array_column($documents,'name')),
+                'reduction'=>$credit,'periods'=>$periods];
+        }
         [$first,$last]=InvoicePeriods::bounds($month);
         $before=(new \DateTimeImmutable($change))->modify('-1 day')->format('Y-m-d');
         $prior=array_replace($contract,['servicing_effective_date'=>null,'end_date'=>$before]);

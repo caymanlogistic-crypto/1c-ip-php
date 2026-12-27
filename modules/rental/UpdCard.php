@@ -997,9 +997,17 @@ final class UpdCard
         foreach ($change['periods'] as [$first,$last,$amount]) {
             $periods[]=Documents::dateText($first).' – '.Documents::dateText($last).' · '.self::moneyText($amount);
         }
+        if (isset($change['reduction'])) {
+            $credit=$change['reduction'];
+            $periods[]='Место '.$credit['space'].' · уменьшение за оставшиеся дни по п. 2 ДС — '
+                .self::moneyText($credit['credit']).', в том числе НДС '.self::moneyText($credit['vat']).'.';
+            $periods[]='Счёт и оплата до перерасчёта — '.self::moneyText($credit['original']).'.';
+        }
         if ($change['pending']) {
             $periods[]='В ERP нет подтверждения возврата по акту для '.implode(', ',$change['pending'])
-                .'. До выбора суммы УПД сверьте дату возврата и перерасчёт по подписанному ДС.';
+                .(isset($change['reduction'])
+                    ? '. Фактическая дата возврата не подтверждена. По ДС срок возврата денег — 15 рабочих дней с подписания акта.'
+                    : '. До выбора суммы УПД сверьте дату возврата и перерасчёт по подписанному ДС.');
         }
         return self::decisionHelp('Расчёт по условиям до и после ДС № '.$change['number'],...$periods);
     }
