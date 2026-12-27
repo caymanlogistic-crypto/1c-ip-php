@@ -175,7 +175,11 @@ final class DocumentSchedulePage
 
     private static function documentPeriod(string $month,string $type): string
     {
-        return in_array($type,['rent','rent-upd'],true) ? self::nextMonth(self::nextMonth($month)) : $month;
+        return match ($type) {
+            'rent' => self::nextMonth(self::nextMonth($month)),
+            'rent-upd' => self::nextMonth($month),
+            default => $month,
+        };
     }
 
     private static function dates(string $month,?int $day): array

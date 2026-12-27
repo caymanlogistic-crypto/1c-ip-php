@@ -344,8 +344,8 @@ try {
         && str_contains($scheduleHtml,'Счетов с расхождениями <strong>'.$counts['discrepancies'].'</strong>')
         && str_contains($scheduleHtml,'/rental/upd?month='.$month)
         && str_contains($scheduleHtml,'30.11.2026'),'The schedule shows the actual eligible accounts and open issues for its selected period.');
-    $expect(!str_contains($scheduleHtml,'/rental/upd?month=2027-01'),
-        'The invoice row does not open January reconciliation before 25 December.');
+    $expect(substr_count($scheduleHtml,'>Сверить УПД</a>')===1 && !str_contains($scheduleHtml,'/rental/upd?month=2026-12'),
+        'The early review is hidden on December 24.');
     $db->exec('SAVEPOINT advance_schedule');
     foreach (['office','parking'] as $index=>$category) {
         $id=$invoice+2+$index;
@@ -354,22 +354,26 @@ try {
             ->execute([$id,'ADVANCE-'.$category,$contract]);
         InvoiceReport::capture($db,$id,[['period'=>'2027-01','category'=>$category,'gross'=>'3000.00','tax'=>'0.00']]);
     }
-    $opening=$schedule(null,'2026-12-25');
-    $expect(substr_count($opening,'>Сверить УПД</a>')===2
-        && str_contains($opening,'/rental/upd?month=2026-11')
-        && str_contains($opening,'/rental/document-schedule?month=2027-01&amp;upd_status=1')
-        && preg_match('~Счета за аренду.*?За январь 2027.*?Выставление УПД за аренду.*?За январь 2027.*?25\.12\.2026.*?/rental/upd\?month=2027-01~su',$opening)===1,
-        'On 25 December the last row opens the same January service month as the advance rent bills.');
-    $expect(!str_contains($schedule('2026-12','2027-01-24'),'/rental/upd?month=2027-02')
-        && str_contains($schedule('2026-12','2027-01-25'),'/rental/upd?month=2027-02')
-        && str_contains($schedule('2027-01','2027-02-25'),'/rental/upd?month=2027-03'),
-        'The preview opens on the 25th every calendar month, including after the year changes.');
-    $_GET=['month'=>'2027-01','schedule'=>'2026-11'];
-    $advanceRegister=UpdCard::page();
-    $expect(str_contains($advanceRegister,'ADVANCE-office') && str_contains($advanceRegister,'ADVANCE-parking')
-        && str_contains($advanceRegister,'href="/rental/document-schedule?month=2026-11"')
-        && !str_contains($advanceRegister,'OPEN-UPD-DIFFERENCE') && !UpdClosing::journal($db,'2027-01'),
-        'December invoices for January offices and parking appear without starting a release.');
+    foreach (['2026-12-25','2026-12-27'] as $date) {
+        $opening=$schedule(null,$date);
+        $expect(substr_count($opening,'>Сверить УПД</a>')===2
+            && str_contains($opening,'/rental/upd?month=2026-11')
+            && str_contains($opening,'/rental/document-schedule?month=2026-12&amp;upd_status=1')
+            && !str_contains($opening,'/rental/document-schedule?month=2027-01&amp;upd_status=1')
+            && !str_contains($opening,'/rental/upd?month=2027-01')
+            && preg_match('~Счета за аренду.*?За январь 2027.*?Выставление УПД за аренду.*?За декабрь 2026.*?25\.12\.2026.*?30\.12\.2026.*?/rental/upd\?month=2026-12&amp;schedule=2026-11~su',$opening)===1,
+            'On '.$date.' the December close follows the January advances and uses the December registry, totals and workday.');
+    }
+    $expect(substr_count($schedule(null,'2026-12-30'),'/rental/upd?month=2026-12')===1
+        && !str_contains($schedule(null,'2026-12-30'),'/rental/upd?month=2027-01'),
+        'On release day December is the single regular row without an advance UPD for January.');
+    $_GET=['month'=>'2026-12','schedule'=>'2026-11'];
+    $decemberRegister=UpdCard::page();
+    $expect(str_contains($decemberRegister,'Декабрь 2026')
+        && !str_contains($decemberRegister,'ADVANCE-office') && !str_contains($decemberRegister,'ADVANCE-parking')
+        && str_contains($decemberRegister,'href="/rental/document-schedule?month=2026-11"')
+        && !UpdClosing::journal($db,'2026-12') && !UpdClosing::journal($db,'2027-01'),
+        'Opening December excludes January rent invoices and starts no closing batch.');
     $db->exec('ROLLBACK TO SAVEPOINT advance_schedule');
     $_GET=['month'=>$month,'flag'=>'review'];
     $html=UpdCard::page();
