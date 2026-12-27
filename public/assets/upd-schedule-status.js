@@ -1,7 +1,4 @@
-(() => {
-  const status = document.querySelector('[data-upd-schedule-status]');
-  if (!status) return;
-
+document.querySelectorAll('[data-upd-schedule-status]').forEach(status => {
   let timer;
   let loading = false;
 
@@ -36,4 +33,4 @@
   document.addEventListener('visibilitychange', refresh);
   window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
   schedule();
-})();
+});

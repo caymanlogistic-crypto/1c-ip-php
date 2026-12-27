@@ -140,9 +140,10 @@ final class UpdCard
         return is_string($message) ? RentalUI::alert($message,'','error') : '';
     }
 
-    public static function route(string $month,int $id=0,string $filter='all',bool $amount=false,bool $purpose=false,bool $issue=false): string
+    public static function route(string $month,int $id=0,string $filter='all',bool $amount=false,bool $purpose=false,bool $issue=false,
+        string $schedule=''): string
     {
-        return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'id'=>$id,'flag'=>$filter==='all' ? '' : $filter,
+        return self::ROUTE.'?'.http_build_query(array_filter(['month'=>$month,'schedule'=>$schedule,'id'=>$id,'flag'=>$filter==='all' ? '' : $filter,
             'view'=>match (true) {$purpose=>'payment-purpose',$amount=>'amount',$issue=>'issue',default=>''}]));
     }
 
@@ -322,10 +323,11 @@ final class UpdCard
                 .'" data-rental-open="'.View::e($preview).'">'
                 .View::e($filter==='review' ? self::REVIEW_DRAFT_ACTION : self::DRAFT_ACTION).'</a></div>';
         }
+        $schedule=InvoicePeriods::month($_GET['schedule'] ?? null);
         $toolbar='<div class="table-toolbar registry-ui-toolbar"><div class="registry-ui-toolbar-summary"'
             .($draftAction!=='' && $showDraftAction?' data-upd-toolbar-with-draft':'').'>'.$draftAction
             .self::totalsMarkup($totals,$filter).'<div class="toolbar-right">'
-            .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($month)).'">'
+            .'<a class="btn btn-secondary registry-ui-return-link" href="'.View::e(DocumentSchedulePage::route($schedule ?: $month)).'">'
             .'Вернуться к графику</a></div></div></div>';
         $title='УПД · '.MonthlyRentReconciliationPage::monthLabel($month);
         $tabs=[];
@@ -344,7 +346,7 @@ final class UpdCard
             $refresh.='<button type="submit" class="btn btn-secondary">Обновить данные 1С</button></form>';
         }
         $body=View::heading($title,'Сверка за месяц начисления',actions:$refresh).self::errorNotice()
-            .Controller::tabs($tabs,$filter,context:['month'=>$month])
+            .Controller::tabs($tabs,$filter,context:array_filter(['month'=>$month,'schedule'=>$schedule]))
             .'<section class="table-card registry-ui-card registry-ui-card--full-width registry-ui-scroll" data-upd-list'.$tracking.'>'
             .$toolbar.$table.'</section>'
             .($refresh!=='' ? YakovlevTestProgress::dialog('upd-refresh-progress') : '')
