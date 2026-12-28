@@ -122,11 +122,26 @@ final class YakovlevSandbox
 
     public static function configuredProduction(): ?self
     {
+        return self::productionProfile(APP_ROOT.'/.local/onec-yakovlev-production-write.json');
+    }
+
+    private static function productionProfile(string $path,?string $rentUpdMonth=null): ?self
+    {
         if (getenv('APP_STAND')!=='ui') return null;
-        $path = APP_ROOT.'/.local/onec-yakovlev-production-write.json';
-        if (!is_file($path)) return null;
-        if (is_link($path) || filesize($path)>2048) throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+        if (!file_exists($path) && !is_link($path)) return null;
+        if (is_link($path) || !is_file($path) || !is_readable($path) || filesize($path)>2048) {
+            throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
+        }
+        $endpoint=null;
+        if ($rentUpdMonth!==null) {
+            $endpoint=YakovlevCorporateEndpoint::configured();
+            $stat=lstat($path);
+            if (!$endpoint || !$stat || $stat['uid']!==0 || ($stat['mode'] & 0022)!==0) {
+                throw new \RuntimeException('YAKOVLEV_RENT_UPD_ADMISSION');
+            }
+        }
         $settings = json_decode(file_get_contents($path),true,8,JSON_THROW_ON_ERROR);
+        $closingEndpoint=$endpoint?->rentalClosing($rentUpdMonth,$settings);
         $readPath = APP_ROOT.'/.local/onec-yakovlev-read.json';
         if (is_link($readPath) || !is_file($readPath) || filesize($readPath)>1024) {
             throw new \RuntimeException('ONEC_YAKOVLEV_PRODUCTION_CONFIG');
@@ -136,9 +151,11 @@ final class YakovlevSandbox
         $profileReference = self::assertProductionCase($settings,$read,$reference);
         $profile = Config::profile('onec',$profileReference);
         if (empty($profile['username']) || empty($profile['password'])) throw new \RuntimeException('ONEC_SANDBOX_PROFILE');
-        return new self($profile,OnecMapping::guid($settings['item']??null),$settings['actor'],
+        $client=new self($profile,OnecMapping::guid($settings['item']??null),$settings['actor'],
             OnecMapping::guid($settings['sale_sample']??null),reference:$reference,production:true,
             trainingAccountant:$settings['accountant_actor'] ?? null);
+        if ($closingEndpoint) $client->corporateEndpoint=$closingEndpoint;
+        return $client;
     }
 
     public static function assertProductionCase(array $settings,array $read,array $reference): string
@@ -191,13 +208,17 @@ final class YakovlevSandbox
 
     public static function configuredClosing(array $intent): ?self
     {
-        $settings=self::closingSettings($intent['month']);
+        $month=$intent['month'];
+        $settings=self::closingSettings($month);
         if (!$settings || !\Modules\Rental\UpdClosing::validDocumentDate($intent['date'] ?? null)) return null;
-        $base=self::configuredProduction();
+        $base=self::productionProfile(APP_ROOT.'/.local/onec-yakovlev-rent-upd-write-'.$month.'.json',$month)
+            ?? self::configuredProduction();
         if (!$base) return null;
-        return new self($base->profile,$base->item,$intent['actor'],reference:$base->reference,production:true,closing:[
+        $client=new self($base->profile,$base->item,$intent['actor'],reference:$base->reference,production:true,closing:[
             'sale'=>OnecMapping::guid($intent['sale']), 'upd'=>OnecMapping::guid($intent['upd']), 'samples'=>$settings['samples'],
         ]);
+        $client->corporateEndpoint=$base->corporateEndpoint;
+        return $client;
     }
 
     public static function expenseSettings(\Modules\Rental\VariableExpenseScope $scope=\Modules\Rental\VariableExpenseScope::First): array
@@ -535,7 +556,7 @@ final class YakovlevSandbox
             $resource .= $posting ? '/Post' : '/Unpost';
             if ($posting) $query['PostingModeOperational'] = 'false';
         }
-        $this->corporateEndpoint?->requireMethod($method);
+        $this->corporateEndpoint?->requireMethod($method,$group);
         $base = $this->corporateEndpoint?->base ?? ($this->production ? self::PRODUCTION_BASE : self::BASE);
         $url = $base.$resource.'?'.http_build_query(['$format'=>'json']+$query,'','&',PHP_QUERY_RFC3986);
         $headers = ['Accept: application/json'];

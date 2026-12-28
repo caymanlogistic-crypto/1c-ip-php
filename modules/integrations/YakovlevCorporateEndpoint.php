@@ -9,7 +9,8 @@ final class YakovlevCorporateEndpoint
     private function __construct(
         public readonly string $base,
         private readonly string $caFile,
-        private readonly bool $allowWrites
+        private readonly bool $allowWrites,
+        private readonly bool $allowRentalClosing = false
     ) {}
 
     public static function configured(): ?self
@@ -33,9 +34,18 @@ final class YakovlevCorporateEndpoint
         return new self($url, $caFile, $mode === 'corporate-read-write');
     }
 
-    public function requireMethod(string $method): void
+    public function rentalClosing(string $month,array $admission): self
     {
-        if ($method !== 'GET' && !$this->allowWrites) {
+        if (($admission['rental_upd_month'] ?? null)!==$month || ($admission['base'] ?? null)!==$this->base) {
+            throw new \RuntimeException('YAKOVLEV_RENT_UPD_ADMISSION');
+        }
+        return new self($this->base,$this->caFile,false,true);
+    }
+
+    public function requireMethod(string $method,?string $group=null): void
+    {
+        if ($method !== 'GET' && !$this->allowWrites
+            && !($this->allowRentalClosing && in_array($group,['sale','upd'],true))) {
             throw new \RuntimeException('YAKOVLEV_CORPORATE_WRITE_NOT_ENABLED', 403);
         }
     }

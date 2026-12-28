@@ -44,6 +44,34 @@ putenv('APP_STAND=task');
 rejected(Endpoint::configured(...), 'YAKOVLEV_CORPORATE_CONFIG');
 putenv('APP_STAND=ui');
 
+$corporateBase = 'https://onec.example.invalid/yakovlev/odata/standard.odata/';
+$endpointType = new ReflectionClass(Endpoint::class);
+$readOnlyFixture = $endpointType->newInstanceWithoutConstructor();
+$endpointType->getConstructor()->invoke($readOnlyFixture,$corporateBase,$caPath,false);
+$admission = ['base'=>$corporateBase,'rental_upd_month'=>'2026-12'];
+$rentalWriter = $readOnlyFixture->rentalClosing('2026-12',$admission);
+$rentalWriter->requireMethod('POST','sale');
+$rentalWriter->requireMethod('POST','upd');
+foreach (['invoice','party','contract'] as $group) {
+    rejected(fn() => $rentalWriter->requireMethod('POST',$group), 'YAKOVLEV_CORPORATE_WRITE_NOT_ENABLED');
+}
+rejected(fn() => $readOnlyFixture->requireMethod('POST','sale'), 'YAKOVLEV_CORPORATE_WRITE_NOT_ENABLED');
+rejected(fn() => $readOnlyFixture->rentalClosing('2026-11',$admission), 'YAKOVLEV_RENT_UPD_ADMISSION');
+rejected(fn() => $readOnlyFixture->rentalClosing('2026-12',array_replace($admission,['base'=>Client::PRODUCTION_BASE])),
+    'YAKOVLEV_RENT_UPD_ADMISSION');
+$sent = [];
+$approvedClient = new Client([],$id,1,exchange:static function(string $method,string $url,array $headers,array $body) use (&$sent,$corporateBase): array {
+    check($method==='POST' && str_starts_with($url,$corporateBase), 'Write was routed outside the approved transport');
+    $sent[]=$url;
+    return [201,['Ref_Key'=>$body['Ref_Key']]];
+},closing:['sale'=>$id]);
+(new ReflectionProperty(Client::class,'corporateEndpoint'))->setValue($approvedClient,$rentalWriter);
+$approvedClient->create('sale',['Ref_Key'=>$id]);
+rejected(fn() => $approvedClient->create('sale',['Ref_Key'=>'22222222-2222-2222-2222-222222222222']),
+    'ONEC_MONTHLY_SCOPE');
+check(count($sent)===1,'The monthly writer dispatched an unreserved document');
+echo "Monthly rental release admission is limited to the approved month, endpoint and document types\n";
+
 if (PHP_OS_FAMILY !== 'Linux') {
     rejected(Endpoint::configured(...), 'YAKOVLEV_CORPORATE_CONFIG');
     echo "Yakovlev legacy endpoint and platform guard OK\n";
@@ -51,7 +79,6 @@ if (PHP_OS_FAMILY !== 'Linux') {
 }
 
 $endpoint = Endpoint::configured();
-$corporateBase = 'https://onec.example.invalid/yakovlev/odata/standard.odata/';
 check($endpoint->base === $corporateBase, 'Configured publication was not canonicalized');
 $client = new Client([], $id, 1, exchange: $exchange, production: true);
 check($client->get('invoice', $id) === ['Ref_Key' => $id], 'Corporate read failed');
