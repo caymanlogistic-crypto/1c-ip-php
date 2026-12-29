@@ -30,6 +30,19 @@ try {
 } catch (RuntimeException $error) {
     closingCheck($error->getCode()===422,'duplicate sample invoice is rejected');
 }
+$selectedIds=new ReflectionMethod(UpdClosing::class,'selectedIds');
+closingCheck($selectedIds->invoke(null,UpdClosing::BATCH,['selected_ids'=>'3,10,7'])===[3=>true,10=>true,7=>true],
+    'selected release uses only the requested invoice IDs');
+closingCheck($selectedIds->invoke(null,UpdClosing::BATCH,[])===[],
+    'the existing all-invoices action still works without a selection field');
+foreach (['','3,3',[3,10],implode(',',range(1,101))] as $invalid) {
+    try {
+        $selectedIds->invoke(null,UpdClosing::BATCH,['selected_ids'=>$invalid]);
+        throw new LogicException('Invalid selection was accepted');
+    } catch (RuntimeException $error) {
+        closingCheck($error->getCode()===422,'invalid explicit selection cannot run an all-invoices release');
+    }
+}
 $journal=APP_ROOT.'/private/integrations/yakovlev-diadoc-monthly-closing.json';
 if (is_file($journal)) throw new RuntimeException('Closing fixture needs an empty local journal.');
 \Modules\Integrations\Config::key();

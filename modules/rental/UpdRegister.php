@@ -25,8 +25,9 @@ final class UpdRegister
         return InvoicePeriods::month($value) ?: throw new RuntimeException('Выберите месяц начислений.',422);
     }
 
-    public static function invoices(PDO $db,string $month,int $id=0): array
+    public static function invoices(PDO $db,string $month,int $id=0,bool $byParty=false): array
     {
+        $order=$byParty ? 'p.name,p.id,CAST(c.number AS UNSIGNED),c.number,c.id,i.id DESC' : 'i.id DESC';
         $query=$db->prepare('SELECT i.*,c.party_id,c.number AS contract_number,p.name AS party_name FROM invoices i
             JOIN contracts c ON c.id=i.contract_id JOIN parties p ON p.id=c.party_id
             WHERE (?=0 OR i.id=?) AND ('.InvoicePeriods::rentalPredicate().'
@@ -36,7 +37,7 @@ final class UpdRegister
                 SELECT 1 FROM rental_facts h WHERE h.operative=1 AND h.namespace=?
                 AND h.source_key=CONCAT(i.id,\':\',?)
                 AND JSON_UNQUOTE(JSON_EXTRACT(h.fact_json,\'$.version\'))=i.version
-            )) ORDER BY i.id DESC');
+            )) ORDER BY '.$order);
         $query->execute([$id,$id,...InvoicePeriods::rentalParameters($month),$month,UpdEvidence::BASIS,self::DRAFT,$month,
             self::HIDDEN_REVOKED,$month]);
         $candidates=$query->fetchAll();
