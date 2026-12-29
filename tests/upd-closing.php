@@ -4,7 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/app/bootstrap.php';
 
 use Modules\Integrations\{OnecMapping,Support,YakovlevClosingDocuments,YakovlevClosingSale,YakovlevDiadocApi,YakovlevReferenceDocuments,YakovlevSandbox,YakovlevSandboxUpd};
-use Modules\Rental\{UpdClosing,UpdReleaseBasis};
+use Modules\Rental\{UpdCard,UpdClosing,UpdReleaseBasis};
 
 function closingCheck(bool $valid,string $case): void
 {
@@ -33,6 +33,8 @@ try {
 $selectedIds=new ReflectionMethod(UpdClosing::class,'selectedIds');
 closingCheck($selectedIds->invoke(null,UpdClosing::BATCH,['selected_ids'=>'3,10,7'])===[3=>true,10=>true,7=>true],
     'selected release uses only the requested invoice IDs');
+closingCheck($selectedIds->invoke(null,UpdClosing::BATCH,['selected_ids'=>'3'])===[3=>true],
+    'one selected invoice uses the ordinary batch action');
 closingCheck($selectedIds->invoke(null,UpdClosing::BATCH,[])===[],
     'the existing all-invoices action still works without a selection field');
 foreach (['','3,3',[3,10],implode(',',range(1,101))] as $invalid) {
@@ -43,6 +45,27 @@ foreach (['','3,3',[3,10],implode(',',range(1,101))] as $invalid) {
         closingCheck($error->getCode()===422,'invalid explicit selection cannot run an all-invoices release');
     }
 }
+$_SERVER['HTTP_X_REQUESTED_WITH']='ERP-Fetch';
+$render=new ReflectionMethod(UpdCard::class,'closingPreview');
+$popup=$render->invoke(null,'2026-12','review',[
+    ['invoice'=>['id'=>10,'party_id'=>3,'number'=>'TEST-10','party_name'=>'Альфа'],'amount'=>'105.00','reason'=>null],
+    ['invoice'=>['id'=>11,'party_id'=>4,'number'=>'TEST-11','party_name'=>'Бета'],'amount'=>'105.00','reason'=>null],
+    ['invoice'=>['id'=>12,'party_id'=>5,'number'=>'TEST-12','party_name'=>'Гамма'],'amount'=>'105.00','reason'=>'Проверьте сумму.'],
+    ['invoice'=>['id'=>13,'party_id'=>6,'number'=>'TEST-13','party_name'=>'Дельта'],'amount'=>'105.00','reason'=>null],
+],[
+    11=>['mode'=>'batch','state'=>'rolled_back','stage'=>'Откат завершён','operation'=>'rollback'],
+    13=>['mode'=>'batch','state'=>'saved','stage'=>'Сохранён черновик','operation'=>'saved'],
+],['date'=>'2026-12-29'],true);
+unset($_SERVER['HTTP_X_REQUESTED_WITH']);
+closingCheck(substr_count($popup,'data-upd-closing-action="upd.closing-batch"')===1
+    && !str_contains($popup,'data-upd-closing-action="upd.closing-trial"')
+    && !str_contains($popup,'data-upd-closing-action="upd.closing-sample"')
+    && preg_match('~data-upd-closing-action="upd.closing-batch-rollback"[^>]*>.*?</form><form[^>]*data-upd-closing-action="upd.closing-batch"~s',$popup)===1
+    && str_contains($popup,'name="selected_ids" value="" disabled'),
+    'one release action follows the batch rollback and starts in all-ready mode');
+closingCheck(substr_count($popup,'>Готов к выпуску<')===2 && substr_count($popup,'data-upd-choice')===2
+    && str_contains($popup,'Проверьте сумму.') && !str_contains($popup,'>Разобрать<') && !str_contains($popup,'>Решение<'),
+    'fresh and rolled-back eligible rows show the same status, and disagreements have no action in the release popup');
 $journal=APP_ROOT.'/private/integrations/yakovlev-diadoc-monthly-closing.json';
 if (is_file($journal)) throw new RuntimeException('Closing fixture needs an empty local journal.');
 \Modules\Integrations\Config::key();
