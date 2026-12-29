@@ -157,7 +157,11 @@ final class YakovlevClosingDocuments
             if ($variableExpense) $this->progress?->note('Реализация','В 1С отсутствует.');
         }
         $intent['state']='rolled_back';
-        self::stage($intent,$persist,$variableExpense ? 'УПД откачен' : 'Пробный выпуск откачен');
+        self::stage($intent,$persist,match (true) {
+            $variableExpense=>'УПД откачен',
+            ($intent['mode'] ?? null)==='batch'=>'Массовый выпуск отменён по счёту',
+            default=>'Пробный выпуск откачен',
+        });
     }
 
     private function preflight(array $intent,array $invoice): array
