@@ -271,6 +271,24 @@ try {
         && str_contains($lookups['sale'],"datetime'2027-01-03T00:00:00'")
         && str_contains($lookups['upd'],"datetime'2027-01-03T00:00:00'"),
         '1C uses the selected date and checks duplicates in the original window and on the selected day');
+    $later=$intent;
+    $later['sale']=Support::uuid();
+    $later['upd']=Support::uuid();
+    $writesBeforeDuplicate=$writes;
+    foreach ([true=>'УПД уже оформлен в 1С № 1235 от 03.01.2027 на 105,00 ₽.',
+        false=>'В 1С уже проведена реализация № 1234 от 03.01.2027 на 105,00 ₽. Сверьте этот документ перед выпуском УПД.']
+        as $posted=>$message) {
+        $documents[$intent['upd']]['Posted']=(bool)$posted;
+        try {
+            $provider->issue($later,[],$persist);
+            throw new LogicException('A duplicate release was accepted.');
+        } catch (RuntimeException $error) {
+            closingCheck($error->getCode()===409 && $error->getMessage()===$message && $writes===$writesBeforeDuplicate,
+                $posted ? 'a posted UPD gives its real number, date and amount without a duplicate write'
+                    : 'an unposted invoice does not produce a claim of an issued UPD');
+        }
+    }
+    $documents[$intent['upd']]['Posted']=true;
     closingCheck($sale['ДокументБезНДС']===false && $issued['СчетФактураБезНДС']===false
         && $sale['СуммаВключаетНДС']===false && $sale['Услуги'][0]['Сумма']==='100.00'
         && $sale['Услуги'][0]['СтавкаНДС']==='НДС5' && $sale['Услуги'][0]['СуммаНДС']==='5.00'

@@ -5,7 +5,7 @@ namespace Modules\Integrations;
 
 use App\DB;
 use Closure;
-use Modules\Rental\{Importer, UpdReleaseBasis};
+use Modules\Rental\{Controller, Documents, Importer, InvoiceDocument, UpdEvidence, UpdReleaseBasis};
 use RuntimeException;
 
 /** Operates only on the two new 1C references allocated to the release intent. */
@@ -42,7 +42,9 @@ final class YakovlevClosingDocuments
         if (!$sale) {
             foreach ($this->onec->closingDocuments('sale',$basis['contract'],$intent['month'],$intent['date']) as $existing) {
                 if (YakovlevClosingSale::duplicate($existing,$basis,exactInvoice:$variableExpense)) {
-                    throw new RuntimeException('В 1С уже есть реализация по этому счёту или месяцу. Сверьте её перед выпуском.',409);
+                    throw new RuntimeException($variableExpense
+                        ? 'В 1С уже есть реализация по этому счёту или месяцу. Сверьте её перед выпуском.'
+                        : $this->existingDocumentMessage($intent,$existing),409);
                 }
             }
             self::stage($intent,$persist,'Реализация в 1С');
@@ -315,6 +317,46 @@ final class YakovlevClosingDocuments
             throw new RuntimeException('1С не подтвердила учёт НДС в реализации. Проверьте режим НДС в 1С.',409);
         }
         return $row;
+    }
+
+    private function existingDocumentMessage(array $intent,array $sale): string
+    {
+        $posted=$sale['Posted'] ?? null;
+        if ($posted===true && ($sale['ЭтоУниверсальныйДокумент'] ?? null)===true) {
+            $basis=$intent['basis'];
+            try {
+                $issued=$this->onec->closingDocuments('upd',$basis['contract'],$intent['month'],$intent['date']);
+            } catch (RuntimeException) {
+                $issued=[];
+            }
+            foreach ($issued as $document) {
+                if (($document['Posted'] ?? null)===true && ($document['DeletionMark'] ?? null)===false
+                    && ($document['Организация_Key'] ?? null)===OnecMapping::ORGANIZATION
+                    && ($document['Контрагент_Key'] ?? null)===$basis['party']
+                    && ($document['ДоговорКонтрагента_Key'] ?? null)===$basis['contract']
+                    && ($document['ВидСчетаФактуры'] ?? null)==='НаРеализацию'
+                    && !empty($sale['Ref_Key']) && YakovlevSandboxUpd::hasSaleBasis($document,$sale['Ref_Key'])) {
+                    return 'УПД уже оформлен в 1С'.self::documentDetails($document).'.';
+                }
+            }
+        }
+        $message=match ($posted) {
+            true=>'В 1С уже проведена реализация',
+            false=>'В 1С уже сохранена непроведённая реализация',
+            default=>'В 1С уже найдена реализация',
+        };
+        return $message.self::documentDetails($sale).'. Сверьте этот документ перед выпуском УПД.';
+    }
+
+    private static function documentDetails(array $document): string
+    {
+        $number=trim((string)($document['Number'] ?? ''));
+        $date=substr((string)($document['Date'] ?? ''),0,10);
+        $total=$document['СуммаДокумента'] ?? null;
+        $amount=is_string($total) || is_int($total) ? UpdEvidence::money((string)$total) : null;
+        return ($number==='' ? '' : ' № '.InvoiceDocument::number($number))
+            .(preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date) ? ' от '.Documents::dateText($date) : '')
+            .($amount===null ? '' : ' на '.Controller::money($amount));
     }
 
     private function issued(array $intent,bool $verifyVatMode=false): ?array

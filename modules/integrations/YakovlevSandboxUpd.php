@@ -44,8 +44,13 @@ final class YakovlevSandboxUpd
             || bccomp((string)($issued['СуммаНДСДокумента']??'0'),$sale['vat'],2)!==0) {
             return false;
         }
+        return is_string($sale['id'] ?? null) && self::hasSaleBasis($issued,$sale['id']);
+    }
+
+    public static function hasSaleBasis(array $issued,string $saleId): bool
+    {
         foreach ([$issued,...($issued['ДокументыОснования']??[])] as $basis) {
-            if (($basis['ДокументОснование']??null)===$sale['id']
+            if (($basis['ДокументОснование']??null)===$saleId
                 && ($basis['ДокументОснование_Type']??null)===self::SALE_TYPE) return true;
         }
         return false;
