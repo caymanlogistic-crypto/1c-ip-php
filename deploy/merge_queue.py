@@ -153,6 +153,16 @@ class Queue:
     def pr(self, number):
         return self.api.request('GET', f'pulls/{number}')
 
+    def merged_sha(self, number):
+        commits = {event.get('commit_id') for event in self.api.pages(f'issues/{number}/timeline')
+                   if event.get('event') == 'merged'}
+        if len(commits) != 1:
+            raise QueueError('MERGED_COMMIT_NOT_CONFIRMED')
+        sha = commits.pop()
+        if not isinstance(sha, str) or not re.fullmatch(r'[a-f0-9]{40}', sha):
+            raise QueueError('MERGED_COMMIT_NOT_CONFIRMED')
+        return sha
+
     def main_sha(self):
         return self.api.request('GET', 'git/ref/heads/main')['object']['sha']
 
@@ -306,7 +316,12 @@ class Queue:
         if pr.get('merged'):
             if state['stage'] not in ('merging', 'deploying', 'blocked'):
                 raise QueueError('PR_MERGED_OUTSIDE_QUEUE')
-            state['merged_sha'] = pr['merge_commit_sha']
+            state['blocked_main'] = True
+            merged_sha = self.merged_sha(state['pr'])
+            if state.get('merged_sha') and state['merged_sha'] != merged_sha:
+                raise QueueError('MERGED_COMMIT_CHANGED')
+            state['merged_sha'] = merged_sha
+            state.pop('blocked_main')
         if not state.get('merged_sha'):
             try:
                 state['base'] = self.baseline()
@@ -337,8 +352,9 @@ class Queue:
         if 'deploy_target' not in state:
             state['deploy_target'] = self.deployment_target
             self.save(state, 'deploying')
-        nonce = f"queue-{state['comment_id']}-deploy-{sha[:12]}"
-        state['deploy_run'] = self.dispatch('main', sha, nonce)
+        if not state.get('deploy_run'):
+            nonce = f"queue-{state['comment_id']}-deploy-{sha[:12]}"
+            state['deploy_run'] = self.dispatch('main', sha, nonce)
         self.save(state, 'deploying')
         receipt = self.wait_run(state['deploy_run'], sha, deployment=True)
         if self.main_sha() != sha:
