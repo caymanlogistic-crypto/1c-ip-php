@@ -36,6 +36,7 @@ class FakeGitHub:
                             status='completed', conclusion='success', event='push', display_title='initial',
                             run_attempt=1, head_branch='main')}
         self.events = []
+        self.timeline = {}
         self.permission = 'write'
         self.fail_check = False
         self.fail_deploy = False
@@ -57,6 +58,9 @@ class FakeGitHub:
         self.parents[head] = [self.main]
 
     def pages(self, path):
+        if path.endswith('/timeline'):
+            self.events.append(('timeline', int(path.split('/')[1])))
+            return copy.deepcopy(self.timeline.get(int(path.split('/')[1]), []))
         if '/comments' in path:
             number = int(path.split('/')[1])
             return [copy.deepcopy(c) for c in self.comments.values() if c['pr'] == number]
@@ -90,7 +94,8 @@ class FakeGitHub:
                 self.events.append(('merge', n))
                 assert data['sha'] == self.prs[n]['head']['sha']
                 self.main = str(n+1)*40
-                self.prs[n].update(state='closed', merged=True, merge_commit_sha=self.main)
+                self.prs[n].update(state='closed', merged=True)
+                self.timeline[n] = [{'event': 'merged', 'commit_id': self.main}]
                 return {'merged': True, 'sha': self.main}
         if path.startswith('issues/comments/'):
             self.comments[int(parts[-1])]['body'] = data['body']
@@ -254,7 +259,8 @@ class QueueTests(unittest.TestCase):
         state = self.enqueue(1)
         self.queue.save(state, 'merging')
         self.api.main = '2'*40
-        self.api.prs[1].update(state='closed', merged=True, merge_commit_sha=self.api.main)
+        self.api.prs[1].update(state='closed', merged=True)
+        self.api.timeline[1] = [{'event': 'merged', 'commit_id': self.api.main}]
         self.queue.drain_one()
         self.assertEqual(self.queue.state(1)['stage'], 'done')
         self.assertNotIn(('merge', 1), self.api.events)
@@ -341,6 +347,57 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.queue.state(1)['deploy_run_attempt'], 2)
         self.assertEqual(self.api.events.count(('merge', 1)), 1)
 
+    def test_native_failed_deployment_resumes_after_rerun_without_legacy_merge_field(self):
+        self.set_native()
+        self.api.runs[1]['display_title'] = 'native:initial'
+        self.api.fail_deploy = True
+        self.enqueue(1)
+        self.enqueue(2)
+        with self.assertRaisesRegex(QueueError, 'WORKFLOW_FAILED'):
+            self.queue.drain_one()
+        ticket = self.queue.state(1)
+        run_id = ticket['deploy_run']
+        self.assertNotIn('merge_commit_sha', self.api.prs[1])
+        self.assertEqual(self.api.labels[1], {'queue:blocked'})
+
+        self.api.runs[run_id].update(conclusion='success', run_attempt=2)
+        self.api.fail_deploy = False
+        self.queue.drain_one()
+        ticket = self.queue.state(1)
+        self.assertEqual(ticket['deploy_run'], run_id)
+        self.assertEqual(ticket['deploy_run_attempt'], 2)
+        self.assertEqual(self.api.labels[1], {'queue:done'})
+        self.assertEqual(self.api.events.count(('merge', 1)), 1)
+        self.assertEqual(self.api.events.count(('deploy', run_id)), 1)
+
+        self.queue.drain_one()
+        self.assertEqual(self.api.labels[2], {'queue:done'})
+
+    def test_unconfirmed_merge_stays_pending_and_keeps_later_pr_blocked(self):
+        state = self.enqueue(1)
+        self.enqueue(2)
+        self.queue.save(state, 'merging')
+        self.api.main = '2'*40
+        self.api.prs[1].update(state='closed', merged=True)
+        self.api.timeline[1] = [{'event': 'closed', 'commit_id': self.api.main}]
+        for _ in range(2):
+            with self.assertRaisesRegex(QueueError, 'MERGED_COMMIT_NOT_CONFIRMED'):
+                self.queue.drain_one()
+        self.assertTrue(self.queue.state(1)['blocked_main'])
+        self.assertEqual(self.api.labels[2], {'queue:ready'})
+        self.assertFalse(any(phase in ('merge', 'deploy') for phase, _ in self.api.events))
+
+    def test_different_merge_commit_in_timeline_cannot_rebind_saved_deployment(self):
+        state = self.enqueue(1)
+        self.api.main = '2'*40
+        self.api.prs[1].update(state='closed', merged=True)
+        self.api.timeline[1] = [{'event': 'merged', 'commit_id': self.api.main}]
+        self.queue.save({**state, 'merged_sha': '3'*40}, 'deploying')
+        with self.assertRaisesRegex(QueueError, 'MERGED_COMMIT_CHANGED'):
+            self.queue.drain_one()
+        self.assertEqual(self.queue.state(1)['merged_sha'], '3'*40)
+        self.assertFalse(any(phase == 'deploy' for phase, _ in self.api.events))
+
     def test_native_rejects_an_old_docker_receipt_and_mismatched_host_receipts(self):
         self.set_native()
         self.api.runs[1]['display_title'] = 'native:fixture'
@@ -359,7 +416,8 @@ class QueueTests(unittest.TestCase):
         self.set_native()
         state = self.enqueue(1)
         self.api.main = '2'*40
-        self.api.prs[1].update(state='closed', merged=True, merge_commit_sha=self.api.main)
+        self.api.prs[1].update(state='closed', merged=True)
+        self.api.timeline[1] = [{'event': 'merged', 'commit_id': self.api.main}]
         self.queue.save({**state, 'merged_sha': self.api.main, 'deploy_target': 'docker'}, 'deploying')
         with self.assertRaisesRegex(QueueError, 'DEPLOY_TARGET_CHANGED_WITH_MERGED_RELEASE'):
             self.queue.drain_one()
