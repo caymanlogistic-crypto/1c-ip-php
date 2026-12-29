@@ -202,7 +202,8 @@ final class UpdClosing
             if (isset($journal[$id]) && self::reviewed([$journal[$id]])) $intent['trial_proof']=true;
             self::write($db,$intent,$journal[$id] ?? null);
             $items[$id]=$intent['operation'];
-            if (++$count>=UpdRegister::MAX_DRAFTS) break;
+            ++$count;
+            if ($action!==self::BATCH && $count>=UpdRegister::MAX_DRAFTS) break;
         }
         if ($action===self::TRIAL) {
             if (!$count) throw new RuntimeException('Этот счёт пока не готов к пробному выпуску. Проверьте его статус.',409);
