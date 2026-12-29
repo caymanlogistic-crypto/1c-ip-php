@@ -11,7 +11,7 @@
   const exchangeChecks = new WeakMap();
   const issuePolls = new WeakSet();
   const issueStatuses = new WeakMap();
-  const backgroundActions = new Set(['upd.closing-batch','upd.closing-sample','upd.closing-sample-rollback']);
+  const backgroundActions = new Set(['upd.closing-batch','upd.closing-sample','upd.closing-sample-rollback','upd.closing-batch-rollback']);
   const exchangeLabels = {
     pending:'Не проверен', checking:'Проверяется…', confirmed:'Подтверждён',
     not_connected:'Нет действующего обмена', ambiguous:'Нужно сверить ящик', requisites:'Нужны ИНН и КПП',
@@ -165,6 +165,17 @@
     updateClosingDate(sampleForm, field?.value || '');
     rollbackForm.hidden = !sampleStarted;
     rollbackForm.querySelector('button').disabled = locked || !sampleReady;
+    const batchRollbackForm = dialog.querySelector('[data-upd-rollback-prompt]');
+    if (batchRollbackForm) {
+      const {batchRollback} = data || {};
+      if (batchRollback && !document.getElementById('confirm-message')?.closest('dialog')?.open) {
+        batchRollbackForm.hidden = !batchRollback.token;
+        batchRollbackForm.elements.rollback_token.value = batchRollback.token || '';
+        batchRollbackForm.dataset.confirm = batchRollbackForm.dataset.updRollbackPrompt
+          + ' Счетов к обработке: ' + batchRollback.count + '.';
+      }
+      batchRollbackForm.querySelector('button').disabled = locked || !releaseAvailable;
+    }
     for (const retry of dialog.querySelectorAll('[data-upd-batch-row] button')) retry.disabled = locked;
   }
 
@@ -177,6 +188,16 @@
       if (cell.hasAttribute('data-upd-issue-id')) {
         cell.dataset.updIssueUnavailable = record.selectable ? '0' : '1';
         cell.innerHTML = record.html;
+        if (typeof record.party === 'string') {
+          const row = cell.closest('tr');
+          const party = row.querySelector('[data-upd-issue-party]');
+          const wasSelected = party.querySelector('[data-upd-choice]:checked');
+          party.innerHTML = record.party;
+          if (record.selectable && wasSelected) party.querySelector('[data-upd-choice]').checked = true;
+          const exchange = row.querySelector('[data-upd-exchange-party]');
+          if (record.selectable) exchange.dataset.updSampleId = id;
+          else delete exchange.dataset.updSampleId;
+        }
       } else cell.innerHTML = record.registry;
     }
     if (!dialog || closingRunning) return;
@@ -184,12 +205,15 @@
     const active = ['starting','running'].includes(data.batch?.state);
     const queueFooter = dialog.querySelector('[data-upd-queue-footer]');
     if (queueFooter) {
-      queueFooter.hidden = !active;
-      if (active) {
+      const finishedRollback = data.batch?.kind === 'batch-rollback' && data.batch.state === 'finished';
+      queueFooter.hidden = !active && !finishedRollback;
+      if (active || finishedRollback) {
         const {kind, processed, total, errors} = data.batch;
-        const action = kind === 'sample-rollback' ? 'Откат УПД' : 'Выпуск УПД';
+        const action = finishedRollback ? 'Откат УПД завершён'
+          : (kind.endsWith('-rollback') ? 'Откат УПД' : 'Выпуск УПД');
         queueFooter.querySelector('.alert-body-title').textContent =
           action + ' · Обработано ' + processed + ' из ' + total + (errors ? ' · ошибок ' + errors : '');
+        queueFooter.querySelector('.alert-body-sub').hidden = finishedRollback;
       }
     }
     if (!startingBatch && active) showBatchError(dialog, '');
@@ -239,7 +263,7 @@
       const response = await fetch(endpoint, {method:'POST',body,headers:{'X-Upd-Closing':'1',Accept:'application/json'},
         signal:AbortSignal.timeout(12000),keepalive:true});
       const result = await response.json();
-      if (!response.ok || result.failed) throw new Error(result.message || 'Не удалось запустить выпуск УПД.');
+      if (!response.ok || result.failed) throw new Error(result.message || 'Не удалось запустить очередь УПД.');
     } catch (error) {
       const message = error instanceof TypeError || error.name === 'TimeoutError' || error instanceof SyntaxError
         ? 'Связь прервалась. ERP проверяет, запустилась ли очередь.' : error.message;

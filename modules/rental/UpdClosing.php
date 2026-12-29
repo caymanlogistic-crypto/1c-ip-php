@@ -12,13 +12,14 @@ final class UpdClosing
 {
     public const TRIAL='upd.closing-trial';
     public const BATCH='upd.closing-batch';
+    public const BATCH_ROLLBACK='upd.closing-batch-rollback';
     public const SAMPLE='upd.closing-sample';
     public const SAMPLE_ROLLBACK='upd.closing-sample-rollback';
     public const NEXT='upd.closing-next';
     public const RETRY='upd.closing-retry';
     public const ROLLBACK='upd.closing-rollback';
     public const RECONCILE='upd.closing-reconcile';
-    public const BACKGROUND=[self::BATCH,self::SAMPLE,self::SAMPLE_ROLLBACK];
+    public const BACKGROUND=[self::BATCH,self::SAMPLE,self::SAMPLE_ROLLBACK,self::BATCH_ROLLBACK];
     public const ACTIONS=[self::TRIAL,self::NEXT,self::RETRY,self::ROLLBACK,self::RECONCILE,...self::BACKGROUND];
     public const SAMPLE_SIZE=5;
     private const FACT='rental_upd_closing';
@@ -100,7 +101,7 @@ final class UpdClosing
             foreach ($journal as $id=>$row) {
                 if (!self::jobPending($row,$batch) || ($batch['items'][$id] ?? null)!==$row['operation']) continue;
                 if (self::readable($db,$month,$id)) {
-                    return ['next'=>$id,'operation'=>$row['operation'],'rollback'=>($batch['kind'] ?? '')==='sample-rollback',
+                    return ['next'=>$id,'operation'=>$row['operation'],'rollback'=>self::rollbackMode($batch)!==null,
                         'message'=>'Запущена следующая строка.'];
                 }
                 $unreadable=true;
@@ -127,9 +128,20 @@ final class UpdClosing
             return ['next'=>$invoiceId,'operation'=>$row['operation'],'message'=>'Запрошена повторная проверка строки.'];
         }
 
-        if (($input['confirmed'] ?? null)!=='1') throw new RuntimeException('Подтвердите выпуск документов.',422);
+        if (($input['confirmed'] ?? null)!=='1') throw new RuntimeException('Подтвердите операцию с документами.',422);
         if (self::batchActive($db,$month)) {
             throw new RuntimeException('Дождитесь завершения текущей очереди УПД.',409);
+        }
+        if ($action===self::BATCH_ROLLBACK) {
+            $selection=self::batchRollbackSelection($journal);
+            if (!$selection['items']) throw new RuntimeException('Документов массового выпуска для отката нет.',409);
+            foreach (array_keys($selection['items']) as $id) {
+                if (!self::readable($db,$month,$id)) throw new RuntimeException('Один из счетов массового выпуска недоступен.',403);
+            }
+            if (($input['rollback_token'] ?? null)!==$selection['token']) {
+                throw new RuntimeException('Состав массового выпуска изменился. Откройте подтверждение заново.',409);
+            }
+            return UpdClosingBatch::reserve($db,$month,$actor,$selection['items'],'batch-rollback');
         }
         $sampleRows=self::sampleRows($journal);
         $items=[];
@@ -207,6 +219,29 @@ final class UpdClosing
     public static function sampleRows(array $journal): array
     {
         return array_filter($journal,static fn(array $row): bool=>$row['mode']==='sample' && $row['state']!=='rolled_back');
+    }
+
+    public static function batchRollbackSelection(array $journal): array
+    {
+        $items=[];
+        foreach ($journal as $id=>$entry) {
+            if (self::canRollback($entry,'batch')) $items[$id]=$entry['operation'];
+        }
+        return ['items'=>$items,'token'=>$items ? hash('sha256',Importer::canonicalJson($items)) : null];
+    }
+
+    private static function canRollback(array $entry,string $mode): bool
+    {
+        return $entry['mode']===$mode && $entry['state']!=='rolled_back' && !self::sent($entry);
+    }
+
+    private static function rollbackMode(array $job): ?string
+    {
+        return match ($job['kind'] ?? null) {
+            'sample-rollback'=>'sample',
+            'batch-rollback'=>'batch',
+            default=>null,
+        };
     }
 
     private static function sampleIds(mixed $raw): array
@@ -332,9 +367,9 @@ final class UpdClosing
 
     public static function jobPending(array $row,array $job): bool
     {
-        $kind=$job['kind'] ?? 'batch';
-        if ($kind!=='sample-rollback') return self::issuePending($row,$kind);
-        return $row['mode']==='sample' && $row['state']!=='rolled_back' && !self::sent($row)
+        $mode=self::rollbackMode($job);
+        if ($mode===null) return self::issuePending($row,$job['kind'] ?? 'batch');
+        return self::canRollback($row,$mode)
             && ($row['state']!=='error' || ($row['rollback_run'] ?? null)!==$job['key']);
     }
 
@@ -377,11 +412,21 @@ final class UpdClosing
             if (!$invoice || !$old || ($operation!==null && $operation!==$old['operation'])) throw new RuntimeException('Запись выпуска изменилась.',409);
             if ($reconcile) return self::reconcileDiadoc($db,$old,(int)$actor['id'],$progress);
             if (self::sent($old)) return ['message'=>'Исходящий УПД уже отправлен.'];
-            if (($rollback && ($old['mode']!==($rollbackRun===null ? 'trial' : 'sample') || $old['state']==='rolled_back'))
+            $rollbackMode='trial';
+            if ($rollbackRun!==null) {
+                $job=UpdClosingBatch::current($db,$month);
+                $rollbackMode=self::rollbackMode($job ?? []);
+                if (!$rollback || $rollbackMode===null || ($job['key'] ?? null)!==$rollbackRun
+                    || ($job['state'] ?? null)!=='running' || $job['actor']!==(int)$actor['id']
+                    || ($job['items'][$id] ?? null)!==$old['operation']) {
+                    throw new RuntimeException('Нет действующей очереди отката по этому счёту.',409);
+                }
+            }
+            if (($rollback && !self::canRollback($old,$rollbackMode))
                 || (!$rollback && in_array($old['state'],['saved','onec_only','rolled_back'],true))) {
                 return ['message'=>'Строка уже обработана.'];
             }
-            if (!$rollback && !empty($old['rollback_started'])) throw new RuntimeException('Сначала завершите откат пробного документа.',409);
+            if (!$rollback && !empty($old['rollback_started'])) throw new RuntimeException('Сначала завершите откат УПД.',409);
             if ($batchStep && !$rollback && $old['state']==='error') {
                 return ['message'=>$old['error'],'failed'=>true];
             }
