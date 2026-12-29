@@ -448,8 +448,8 @@ final class UpdClosing
                     $proof=self::eligible($db,$invoice,$check,$month);
                     if (Importer::canonicalJson($proof)!==Importer::canonicalJson($intent['basis'])) {
                         if (!isset($intent['case']) && !isset($proof['reason'])
-                            && !array_intersect_key($intent['basis'],['billed_amount'=>true,'received_amount'=>true])
-                            && !array_intersect_key($proof,['billed_amount'=>true,'received_amount'=>true])) {
+                            && !array_intersect_key($intent['basis'],['billed_amount'=>true,'received_amount'=>true,'erp_amount'=>true])
+                            && !array_intersect_key($proof,['billed_amount'=>true,'received_amount'=>true,'erp_amount'=>true])) {
                             $intent['basis']=$proof;
                             $persist($intent);
                         } else {

@@ -325,11 +325,14 @@ try {
 
     $exchangeScenario='confirmed';
     $included=array_replace($basis,['includesTax'=>true,'lines'=>[array_replace($basis['lines'][0],['price'=>'105.00'])]]);
+    $erpAmount=(new ReflectionMethod(UpdReleaseBasis::class,'onErpAmount'))->invoke(null,$basis,'104.98',null);
     foreach ([
-        [UpdReleaseBasis::onPayment($basis,'104.97'),'104.97','99.97'],
-        [$basis+['received_amount'=>'104.97'],'105.00','100.00'],
-        [$included,'105.00','100.00'],
-    ] as [$choice,$gross,$net]) {
+        [UpdReleaseBasis::onPayment($basis,'104.97'),'104.97','99.97','partial payment amount'],
+        [$basis+['received_amount'=>'104.97'],'105.00','100.00','invoice amount after partial payment'],
+        [$included,'105.00','100.00','VAT included in price'],
+        [$erpAmount,'104.98','99.98','approved ERP amount'],
+        [$basis+['received_amount'=>'0.00'],'105.00','100.00','invoice approved with zero bank receipts'],
+    ] as [$choice,$gross,$net,$label]) {
         $operation=$intent;
         unset($operation['xml_path'],$operation['xml_sha'],$operation['draft'],$operation['was_saved']);
         $operation=array_replace($operation,['state'=>'running','sale'=>Support::uuid(),'upd'=>Support::uuid(),
@@ -352,7 +355,7 @@ try {
             && (string)$table->ВсегоОпл['СтТовУчНалВсего']===$gross
             && (string)$table->СведТов['СтТовБезНДС']===$net
             && (string)$table->СведТов->СумНал->СумНал==='5.00',
-            ($choice['includesTax'] ? 'VAT included in price' : 'shortfall choice '.$gross).' uses the same totals in 1C and Diadoc XML');
+            $label.' uses the same totals in 1C and Diadoc XML');
         $operationProvider->rollback($operation,$persist);
     }
 } finally {

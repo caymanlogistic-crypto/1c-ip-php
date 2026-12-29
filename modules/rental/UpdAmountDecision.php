@@ -224,7 +224,9 @@ final class UpdAmountDecision
         $token=self::reopenToken(...array_values($decisions));
         if ($token===null || !hash_equals($token,$submitted))
             throw new RuntimeException('Решение изменилось. Откройте его заново.',409);
-        if (self::releaseChoice($decisions[self::PAYMENT_NS] ?? [])!==null
+        $payment=$decisions[self::PAYMENT_NS] ?? [];
+        if ((self::releaseChoice($payment)!==null || ($payment['source'] ?? null)==='issue'
+                || ($decisions[self::NS]['source'] ?? null)==='erp')
             && UpdClosing::hasReservedInvoice($db,$month,$id))
             throw new RuntimeException('Счёт уже в журнале выпуска. Сначала завершите текущую операцию.',409);
 
