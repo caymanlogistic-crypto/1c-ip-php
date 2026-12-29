@@ -10,6 +10,7 @@
   let startingBatch = false;
   const exchangeChecks = new WeakMap();
   const issuePolls = new WeakSet();
+  const issueStatuses = new WeakMap();
   const backgroundActions = new Set(['upd.closing-batch','upd.closing-sample','upd.closing-sample-rollback']);
   const exchangeLabels = {
     pending:'Не проверен', checking:'Проверяется…', confirmed:'Подтверждён',
@@ -71,9 +72,14 @@
     alert.querySelector('.alert-body-title').textContent = message;
   }
 
-  function sampleIds(root) {
+  function selectedIssues(root) {
+    return [...root.querySelectorAll('[data-upd-choice]:checked')].map(choice => choice.value);
+  }
+
+  function sampleIds(root, selection = []) {
     const parties = new Map();
     for (const cell of root.querySelectorAll('[data-upd-sample-id]')) {
+      if (selection.length && !selection.includes(cell.dataset.updSampleId)) continue;
       if (!['confirmed','not_connected'].includes(cell.dataset.exchangeState)) continue;
       if (cell.closest('tr').querySelector('[data-upd-issue-unavailable="1"]')) continue;
       if (!parties.has(cell.dataset.updExchangeParty)) parties.set(cell.dataset.updExchangeParty, cell.dataset.updSampleId);
@@ -94,7 +100,8 @@
     form.elements.document_date.value = value;
     const note = form.dataset.updResume === '1' ? ' Очередь продолжится с сохранёнными датами.'
       : (value ? ' Дата УПД · ' + value.split('-').reverse().join('.') + '.' : ' Укажите дату УПД.');
-    form.dataset.confirm = form.dataset.updDatePrompt + note;
+    const selection = form.elements.selected_ids?.value;
+    form.dataset.confirm = form.dataset.updDatePrompt + (selection ? ' Выбрано счетов ' + selection.split(',').length + '.' : '') + note;
   }
 
   document.addEventListener('input', event => {
@@ -102,6 +109,64 @@
     if (!field.matches('[data-upd-date-picker]')) return;
     for (const form of field.closest('dialog').querySelectorAll('[data-upd-date-prompt]')) updateClosingDate(form, field.value);
   });
+
+  document.addEventListener('change', event => {
+    if (!event.target.matches('[data-upd-choice]')) return;
+    const root = event.target.closest('[data-upd-issue-url]');
+    updateClosingChoices(root, root.closest('dialog'), issueStatuses.get(root));
+  });
+
+  function updateClosingChoices(root, dialog, data) {
+    const active = ['starting','running'].includes(data?.batch?.state);
+    const locked = active || startingBatch || closingRunning;
+    const field = dialog.querySelector('[data-upd-date-picker]');
+    const releaseAvailable = data?.releaseAvailable ?? Boolean(field);
+    const choices = [...root.querySelectorAll('[data-upd-choice]')];
+    let invalidSelection = false;
+    for (const choice of choices) {
+      const available = !choice.closest('tr').querySelector('[data-upd-issue-unavailable="1"]');
+      if (choice.checked && !available) invalidSelection = true;
+      choice.disabled = locked || !releaseAvailable || (!available && !choice.checked);
+    }
+    const selection = selectedIssues(root);
+    const trialForm = dialog.querySelector('#upd-closing-trial');
+    trialForm.elements.id.value = selection.length === 1 ? selection[0] : '';
+    const trialAvailable = data?.trialAvailable ?? (root.dataset.updTrialAvailable === '1');
+    trialForm.querySelector('button').disabled = locked || !trialAvailable || selection.length !== 1 || invalidSelection;
+
+    const selectedForm = dialog.querySelector('[data-upd-selected-batch]');
+    const batchForm = dialog.querySelector('[data-upd-closing-action="upd.closing-batch"]:not([data-upd-selected-batch])');
+    if (batchForm && selectedForm) {
+      const pending = data?.pending ?? (batchForm.dataset.updResume === '1');
+      const hasReady = choices.some(choice => !choice.disabled);
+      batchForm.hidden = selection.length > 0 && !pending;
+      batchForm.querySelector('button').disabled = locked || !releaseAvailable || (!pending && !hasReady);
+      setActionLabel(batchForm, pending ? batchForm.dataset.updBatchResume : batchForm.dataset.updBatchStart);
+      batchForm.dataset.updResume = pending ? '1' : '0';
+      updateClosingDate(batchForm, field?.value || '');
+      selectedForm.hidden = !batchForm.hidden;
+      selectedForm.elements.selected_ids.value = selection.join(',');
+      selectedForm.querySelector('button').disabled = locked || pending || !releaseAvailable || invalidSelection
+        || !selection.length || selection.length > Number(root.dataset.updSelectionLimit);
+      updateClosingDate(selectedForm, field?.value || '');
+    }
+
+    const sampleForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample"]');
+    const rollbackForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample-rollback"]');
+    const samplePending = data?.sample.pending ?? (sampleForm.dataset.updResume === '1');
+    const sampleStarted = data?.sample.started ?? !rollbackForm.hidden;
+    const sampleReady = data?.sample.ready ?? releaseAvailable;
+    const sampleSize = Number(root.dataset.updSampleSize);
+    const canSample = samplePending || (!sampleStarted && !invalidSelection
+      && (!selection.length || selection.length === sampleSize) && sampleIds(root, selection).length === sampleSize);
+    sampleForm.querySelector('button').disabled = locked || !sampleReady || !canSample;
+    setActionLabel(sampleForm, samplePending ? 'Продолжить пробу на 5 контрагентов' : 'Пробный выпуск на 5 контрагентов');
+    sampleForm.dataset.updResume = samplePending ? '1' : '0';
+    updateClosingDate(sampleForm, field?.value || '');
+    rollbackForm.hidden = !sampleStarted;
+    rollbackForm.querySelector('button').disabled = locked || !sampleReady;
+    for (const retry of dialog.querySelectorAll('[data-upd-batch-row] button')) retry.disabled = locked;
+  }
 
   function applyIssueStatus(root, dialog, data) {
     for (const cell of root.querySelectorAll('[data-upd-issue-id],[data-upd-registry-issue]')) {
@@ -115,6 +180,7 @@
       } else cell.innerHTML = record.registry;
     }
     if (!dialog || closingRunning) return;
+    issueStatuses.set(root, data);
     const active = ['starting','running'].includes(data.batch?.state);
     const queueFooter = dialog.querySelector('[data-upd-queue-footer]');
     if (queueFooter) {
@@ -126,32 +192,9 @@
           action + ' · Обработано ' + processed + ' из ' + total + (errors ? ' · ошибок ' + errors : '');
       }
     }
-    const date = dialog.querySelector('[data-upd-date-picker]')?.value || '';
     if (!startingBatch && active) showBatchError(dialog, '');
     if (!startingBatch && data.batch?.state === 'paused' && data.batch.notice) showBatchError(dialog, data.batch.notice);
-    const batchForm = dialog.querySelector('[data-upd-closing-action="upd.closing-batch"]');
-    if (batchForm) {
-      const hasReady = root.querySelector('tr:has([data-upd-sample-id]) [data-upd-issue-unavailable="0"]');
-      batchForm.querySelector('button').disabled = active || startingBatch || !data.releaseAvailable || (!data.pending && !hasReady);
-      setActionLabel(batchForm, data.pending ? batchForm.dataset.updBatchResume : batchForm.dataset.updBatchStart);
-      batchForm.dataset.updResume = data.pending ? '1' : '0';
-      updateClosingDate(batchForm, date);
-    }
-    const trial = dialog.querySelector('#upd-closing-trial button');
-    for (const choice of dialog.querySelectorAll('input[form="upd-closing-trial"]')) {
-      choice.disabled = active || !data.trialAvailable || Boolean(choice.closest('tr').querySelector('[data-upd-issue-unavailable="1"]'));
-    }
-    trial.disabled = active || startingBatch || !data.trialAvailable || !dialog.querySelector('input[form="upd-closing-trial"]:enabled');
-    const sampleForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample"]');
-    const rollbackForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample-rollback"]');
-    const canSample = data.sample.pending || (!data.sample.started && sampleIds(root).length === Number(root.dataset.updSampleSize));
-    sampleForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready || !canSample;
-    setActionLabel(sampleForm, data.sample.pending ? 'Продолжить пробу на 5 контрагентов' : 'Пробный выпуск на 5 контрагентов');
-    sampleForm.dataset.updResume = data.sample.pending ? '1' : '0';
-    updateClosingDate(sampleForm, date);
-    rollbackForm.hidden = !data.sample.started;
-    rollbackForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready;
-    for (const retry of dialog.querySelectorAll('[data-upd-batch-row] button')) retry.disabled = active || startingBatch;
+    updateClosingChoices(root, dialog, data);
     if (!active && !startingBatch) checkExchange(dialog);
   }
 
@@ -190,7 +233,7 @@
     const buttons = [...dialog.querySelectorAll('[data-upd-closing-action] button:enabled')];
     buttons.forEach(button => { button.disabled = true; });
     showBatchError(dialog, '');
-    if (body.get('action') === 'upd.closing-sample') body.set('sample_ids', sampleIds(root).join(','));
+    if (body.get('action') === 'upd.closing-sample') body.set('sample_ids', sampleIds(root, selectedIssues(root)).join(','));
     body.set('command_key', crypto.randomUUID());
     try {
       const response = await fetch(endpoint, {method:'POST',body,headers:{'X-Upd-Closing':'1',Accept:'application/json'},
@@ -254,7 +297,7 @@
     if (!form) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (closingRunning) return;
+    if (closingRunning || startingBatch || form.querySelector('button').disabled) return;
     const action = form.dataset.updClosingAction;
     const endpoint = new URL(form.getAttribute('action'), location.href);
     const dialog = form.closest('dialog');

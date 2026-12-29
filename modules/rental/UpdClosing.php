@@ -152,18 +152,21 @@ final class UpdClosing
             }
             if (!$invoiceId) throw new RuntimeException('Выберите один счёт для пробного УПД.',422);
         }
+        $selected=self::selectedIds($action,$input);
         if ($action===self::BATCH) {
             $readable=array_column(UpdRegister::invoices($db,$month),null,'id');
             foreach ($journal as $id=>$row) {
                 if (isset($readable[$id]) && self::issuePending($row,'batch')) $items[$id]=$row['operation'];
             }
-            if ($items) return UpdClosingBatch::reserve($db,$month,$actor,$items);
+            if ($items) {
+                if ($selected) throw new RuntimeException('Сначала завершите предыдущую очередь УПД.',409);
+                return UpdClosingBatch::reserve($db,$month,$actor,$items);
+            }
         }
         if (array_key_exists('document_date',$input)) {
             $date=$input['document_date'];
             if (!self::validDocumentDate($date)) throw new RuntimeException('Укажите корректную дату УПД.',422);
         }
-        $selected=$action===self::SAMPLE ? self::sampleIds($input['sample_ids'] ?? null) : [];
         $parties=[];
         $onecParties=[];
         $invoices=UpdRegister::invoices($db,$month,$action===self::TRIAL ? $invoiceId : 0);
@@ -175,7 +178,7 @@ final class UpdClosing
             if (isset($journal[$id]) && $journal[$id]['state']!=='rolled_back') continue;
             $proof=self::eligible($db,$invoice,$checks[$id] ?? [],$month);
             if (isset($proof['reason'])) continue;
-            if ($selected) {
+            if ($action===self::SAMPLE) {
                 if (isset($parties[$invoice['party_id']]) || isset($onecParties[$proof['party']])) continue;
                 $parties[$invoice['party_id']]=true;
                 $onecParties[$proof['party']]=true;
@@ -193,10 +196,12 @@ final class UpdClosing
             if (!$count) throw new RuntimeException('Этот счёт пока не готов к пробному выпуску. Проверьте его статус.',409);
             return ['next'=>$invoiceId,'operation'=>$intent['operation'],'message'=>'Пробный УПД поставлен в очередь.'];
         }
-        if ($selected && count($items)!==self::SAMPLE_SIZE) {
-            throw new RuntimeException('Для пробы нужны пять готовых счетов пяти разных компаний. Откройте окно выпуска заново.',409);
+        if ($selected && count($items)!==count($selected)) {
+            throw new RuntimeException($action===self::SAMPLE
+                ? 'Для пробы нужны пять готовых счетов пяти разных компаний. Откройте окно выпуска заново.'
+                : 'Один или несколько выбранных счетов больше не готовы к выпуску. Обновите список.',409);
         }
-        return UpdClosingBatch::reserve($db,$month,$actor,$items,$selected ? 'sample' : 'batch');
+        return UpdClosingBatch::reserve($db,$month,$actor,$items,$action===self::SAMPLE ? 'sample' : 'batch');
     }
 
     public static function sampleRows(array $journal): array
@@ -211,6 +216,20 @@ final class UpdClosing
         }
         $ids=array_fill_keys(explode(',',$raw),true);
         if (count($ids)!==self::SAMPLE_SIZE) throw new RuntimeException('Выберите счета пяти разных компаний.',422);
+        return $ids;
+    }
+
+    private static function selectedIds(string $action,array $input): array
+    {
+        if ($action===self::SAMPLE) return self::sampleIds($input['sample_ids'] ?? null);
+        if ($action!==self::BATCH || !array_key_exists('selected_ids',$input)) return [];
+        $raw=$input['selected_ids'];
+        if (!is_string($raw) || !preg_match('/\A[1-9]\d{0,17}(?:,[1-9]\d{0,17}){0,'.(UpdRegister::MAX_DRAFTS-1).'}\z/D',$raw)) {
+            throw new RuntimeException('Выберите от одного до '.UpdRegister::MAX_DRAFTS.' готовых счетов для выпуска УПД.',422);
+        }
+        $numbers=explode(',',$raw);
+        $ids=array_fill_keys($numbers,true);
+        if (count($ids)!==count($numbers)) throw new RuntimeException('Проверьте список выбранных счетов.',422);
         return $ids;
     }
 
