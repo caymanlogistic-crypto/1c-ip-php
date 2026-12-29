@@ -212,7 +212,7 @@ try {
     $_GET=['month'=>$month,'flag'=>'figures','id'=>$invoice,'view'=>'amount'];
     $noPayment=UpdCard::page();
     $expect(str_contains($noPayment,'В 1С выставлено') && str_contains($noPayment,'Если оплата уже поступила')
-        && str_contains($noPayment,'Для фактического выпуска понадобится подтверждённая оплата.')
+        && str_contains($noPayment,'без оплаты.')
         && !str_contains($noPayment,'Сверка сумм'),
         'The dialog explains zero payment and what the issue decision does.');
     $noIssueKey=bin2hex(random_bytes(16));
@@ -728,7 +728,7 @@ try {
         ['description'=>'Арендная плата за парковочное место 2.2, за декабрь 2026 г.','quantity'=>'1.00000000',
             'price'=>'19047.62','net'=>'19047.62','tax'=>'952.38','gross'=>'20000.00'],
     ]];
-    $preview=Modules\Rental\UpdDocumentPreview::reduceLine($documentBasis,$credit+['space'=>'2.2','number'=>'9']);
+    $preview=Modules\Rental\RentReturnAdjustment::applyToBasis($documentBasis,$credit+['space'=>'2.2','number'=>'9']);
     $expect([$preview['amount'],$preview['tax'],$preview['lines'][2]['net'],$preview['lines'][2]['tax'],$preview['lines'][2]['gross']]
         ===['69557.74','3312.27','10445.47','522.27','10967.74']
         && array_slice($preview['lines'],0,2)===array_slice($documentBasis['lines'],0,2)

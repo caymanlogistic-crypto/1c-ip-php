@@ -11,7 +11,8 @@ use RuntimeException;
 /** Basis of a closing UPD for fixed rent, taken from an exact 1C invoice original. */
 final class UpdReleaseBasis
 {
-    public static function inspect(PDO $db, array $invoice, array $check, array $decision, string $month, ?string $shortfallChoice=null): array
+    public static function inspect(PDO $db,array $invoice,array $check,array $decision,string $month,
+        ?string $shortfallChoice=null,bool $issueWithoutPayment=false): array
     {
         $id = (int)$invoice['id'];
         $bills = array_values(array_filter($check['bills'] ?? [], static fn(array $bill): bool => (int)$bill['invoice_id'] === $id));
@@ -23,7 +24,7 @@ final class UpdReleaseBasis
             ($check['party_type'] ?? null) !== 'company' || ($payer['party_type'] ?? null)==='person'
                 => 'Подтвердите тип арендатора по карточке 1С.',
             count($bills) !== 1 => 'Уточните связь счёта ERP с одним оригиналом 1С.',
-            default => self::comparison($check, $decision,$shortfallChoice!==null),
+            default => self::comparison($check,$decision,$shortfallChoice!==null,$issueWithoutPayment),
         };
         if ($reason !== null) return compact('amount','reason');
         $payments=UpdReconciliation::payments($db,$invoice);
@@ -33,7 +34,17 @@ final class UpdReleaseBasis
         try {
             $basis=self::archive($db, $invoice, $bills[0], $month);
             if (isset($check['rent_supplement'])) return self::withSupplement($db,$invoice,$check,$basis,$month);
-            if ($shortfallChoice===null) return $basis;
+            if ($shortfallChoice===null) {
+                if (($decision['source'] ?? null)!=='erp') {
+                    return $issueWithoutPayment ? $basis+['received_amount'=>'0.00'] : $basis;
+                }
+                $reduction=RentReturnAdjustment::forMonth($db,Access::contract((int)$invoice['contract_id']),$month);
+                if ($reduction && ($reduction['invoice_id']!==$id || $reduction['invoice_number']!==$invoice['number'])) {
+                    throw new DomainException('Сверьте перерасчёт по ДС с исходным счётом.');
+                }
+                $basis=self::onErpAmount($basis,$decision['amount'],$reduction);
+                return $issueWithoutPayment ? $basis+['received_amount'=>'0.00'] : $basis;
+            }
             $received=$check['received'];
             if (count($check['bills'])!==1 || $payments['allocated_paid']!==$received
                 || UpdEvidence::money($invoice['amount'])!==$basis['amount']) {
@@ -54,13 +65,20 @@ final class UpdReleaseBasis
             return ['amount'=>$amount, 'reason'=>$error->getMessage()];
         } catch (\InvalidArgumentException) {
             return ['amount'=>$amount, 'reason'=>'Сверьте точные реквизиты и значения строк в оригинале счёта 1С.'];
+        } catch (RuntimeException $error) {
+            if ($error instanceof \PDOException || $error->getCode()!==409) throw $error;
+            return ['amount'=>$amount,'reason'=>$error->getMessage()];
         }
     }
 
     public static function forDecision(PDO $db,array $invoice,array $check,array $amountDecision,string $month,array $paymentDecision): array
     {
         $choice=UpdAmountDecision::releaseChoice($paymentDecision);
-        $basis=self::inspect($db,$invoice,$check,$amountDecision,$month,$choice);
+        $issueWithoutPayment=($paymentDecision['source'] ?? null)==='issue'
+            && ($paymentDecision['invoice_id'] ?? null)===(int)$invoice['id']
+            && ($paymentDecision['received'] ?? null)==='0.00'
+            && self::isUnpaidInvoice($check);
+        $basis=self::inspect($db,$invoice,$check,$amountDecision,$month,$choice,$issueWithoutPayment);
         if ($choice!==null && !isset($basis['reason']) && $basis['amount']!==($paymentDecision['amount'] ?? null)) {
             return ['amount'=>$basis['amount'],'reason'=>'Сумма изменилась. Выберите сумму выпуска заново.'];
         }
@@ -109,7 +127,8 @@ final class UpdReleaseBasis
     public static function assertInvoiceUnchanged(array $source,array $basis,array $invoice,string $month,?array $additionalSource=null): void
     {
         $fresh=self::fromInvoice($source,$basis['ref'],$invoice,
-            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],'amount'=>$basis['rent_supplement']['base_amount'] ?? $basis['billed_amount'] ?? $basis['amount']],$month);
+            ['reference'=>$basis['ref'],'invoice_id'=>$invoice['id'],
+                'amount'=>$basis['rent_supplement']['base_amount'] ?? $basis['erp_amount']['original'] ?? $basis['billed_amount'] ?? $basis['amount']],$month);
         if (isset($basis['rent_supplement'])) {
             $charge=$basis['rent_supplement'];
             if (!$additionalSource || ($additionalSource['ВалютаДокумента_Key'] ?? null)!==($source['ВалютаДокумента_Key'] ?? null)) {
@@ -119,7 +138,11 @@ final class UpdReleaseBasis
                 ['reference'=>$charge['reference'],'invoice_id'=>null,'amount'=>$charge['amount']],$month);
             $fresh=self::combine($fresh,$extra,$charge);
         }
-        if (isset($basis['billed_amount'])) $fresh=self::onPayment($fresh,$basis['amount']);
+        if (isset($basis['erp_amount'])) {
+            $fresh=self::onErpAmount($fresh,$basis['amount'],$basis['erp_amount']['reduction']);
+        } elseif (isset($basis['billed_amount'])) {
+            $fresh=self::onPayment($fresh,$basis['amount']);
+        }
         // The invoice confirms its own lines. The worker has already verified the bank allocation separately.
         if (Importer::canonicalJson($fresh)!==Importer::canonicalJson(array_diff_key($basis,
             ['archive_sha256'=>true,'received_amount'=>true]))) {
@@ -127,7 +150,7 @@ final class UpdReleaseBasis
         }
     }
 
-    public static function comparison(array $check, array $decision,bool $withShortfall=false): ?string
+    public static function comparison(array $check,array $decision,bool $withShortfall=false,bool $issueWithoutPayment=false): ?string
     {
         if (isset($check['supplement'])) {
             return 'Сверьте начисление по ДС. Выпуск по одному основному счёту пропустит доплату.';
@@ -139,16 +162,42 @@ final class UpdReleaseBasis
         if ($withShortfall && UpdAmountDecision::shortfall($check)===null) {
             return 'Подтвердите частичную оплату по выписке 1С.';
         }
-        if (!$withShortfall && (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check) !== null)) {
+        $unpaid=$issueWithoutPayment && self::isUnpaidInvoice($check);
+        if (!$withShortfall && !$unpaid && (empty($check['bank_confirmed']) || UpdAmountDecision::paymentIssue($check)!==null)) {
             return 'Подтвердите полную оплату по выписке 1С.';
         }
-        if (!empty($check['matched']) || ($withShortfall && $check['calculated']===$check['billed'])) return null;
+        if (!empty($check['matched']) || (($withShortfall || $unpaid) && $check['calculated']===$check['billed'])) return null;
         $billed = UpdEvidence::money($check['billed'] ?? null);
         if ($billed !== null && bccomp($billed, '0', 2) > 0
             && ($decision['source'] ?? null) === 'onec' && ($decision['amount'] ?? null) === $billed) {
             return null;
         }
+        $calculated=UpdEvidence::money($check['calculated'] ?? null);
+        if (!$withShortfall && $calculated!==null && bccomp($calculated,'0',2)>0 && count($check['bills'])===1
+            && ($decision['source'] ?? null)==='erp' && ($decision['amount'] ?? null)===$calculated) {
+            return null;
+        }
         return 'Согласуйте сумму выпуска со строками выставленных счетов 1С.';
+    }
+
+    public static function isUnpaidInvoice(array $check): bool
+    {
+        return ($check['received'] ?? null)==='0.00' && !empty($check['all_linked']) && count($check['bills'] ?? [])===1;
+    }
+
+    private static function onErpAmount(array $basis,string $amount,?array $reduction): array
+    {
+        $original=$basis['amount'];
+        if ($reduction!==null) {
+            $basis=RentReturnAdjustment::applyToBasis($basis,$reduction);
+            if ($basis['amount']!==$amount) throw new DomainException('Принятая сумма ERP расходится с перерасчётом по ДС.');
+        } elseif (count($basis['lines'])===1) {
+            $line=self::atGross($basis['lines'][0],$amount,$basis['includesTax']);
+            $basis=array_replace($basis,['amount'=>$amount,'tax'=>$line['tax'],'lines'=>[$line]]);
+        } else {
+            throw new DomainException('Сверьте разбивку принятой суммы ERP по строкам счёта.');
+        }
+        return $basis+['erp_amount'=>compact('original','reduction')];
     }
 
     public static function onPayment(array $basis,string $amount): array
@@ -163,24 +212,28 @@ final class UpdReleaseBasis
         foreach ($basis['lines'] as &$line) {
             $referenceTotal=bcadd($referenceTotal,$line['gross'],2);
             $boundary=bcadd(bcdiv(bcmul($referenceTotal,$amount,4),$original,8),'0.005',2);
-            $gross=bcsub($boundary,$releasedTotal,2);
-            $tax=bcadd(bcdiv(bcmul($gross,'5',2),'105',8),'0.005',2);
-            $net=bcsub($gross,$tax,2);
-            if (bccomp($net,'0',2)<=0) throw new DomainException('Уточните разбивку оплаты по строкам счёта.');
-            $priceBase=$basis['includesTax'] ? $gross : $net;
-            $price=bcadd(bcdiv($priceBase,$line['quantity'],9),'0.000000005',8);
-            if (bcadd(bcmul($price,$line['quantity'],8),'0.005',2)!==$priceBase) {
-                throw new DomainException('Сверьте количество и цену строки для выпуска на сумму оплаты.');
-            }
-            $line=array_replace($line,compact('gross','tax','net','price'));
+            $line=self::atGross($line,bcsub($boundary,$releasedTotal,2),$basis['includesTax']);
             $releasedTotal=$boundary;
-            $taxTotal=bcadd($taxTotal,$tax,2);
+            $taxTotal=bcadd($taxTotal,$line['tax'],2);
         }
         unset($line);
         if ($referenceTotal!==$original || $releasedTotal!==$amount) {
             throw new DomainException('Суммы строк счёта расходятся с итогом УПД.');
         }
         return array_replace($basis,['billed_amount'=>$original,'amount'=>$amount,'tax'=>$taxTotal]);
+    }
+
+    private static function atGross(array $line,string $gross,bool $includesTax): array
+    {
+        $tax=bcadd(bcdiv(bcmul($gross,'5',2),'105',8),'0.005',2);
+        $net=bcsub($gross,$tax,2);
+        if (bccomp($net,'0',2)<=0) throw new DomainException('Уточните разбивку суммы выпуска по строкам счёта.');
+        $priceBase=$includesTax ? $gross : $net;
+        $price=bcadd(bcdiv($priceBase,$line['quantity'],9),'0.000000005',8);
+        if (bcadd(bcmul($price,$line['quantity'],8),'0.005',2)!==$priceBase) {
+            throw new DomainException('Сверьте количество и цену строки для согласованной суммы выпуска.');
+        }
+        return array_replace($line,compact('gross','tax','net','price'));
     }
 
     public static function archive(PDO $db, array $invoice, array $bill, string $month): array

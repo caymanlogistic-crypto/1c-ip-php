@@ -87,6 +87,31 @@ final class RentReturnAdjustment
         return $terms;
     }
 
+    public static function applyToBasis(array $basis,array $reduction): array
+    {
+        $place=preg_quote($reduction['space'],'/');
+        $matching=array_filter($basis['lines'],static fn(array $line): bool=>
+            preg_match('/(?:машино[- ]?место|парковочное место)\s*'.$place.'(?!\d)(?![.,]\d)/iu',$line['description'])===1);
+        $key=array_key_first($matching);
+        $line=$matching[$key] ?? null;
+        if ($basis['amount']!==$reduction['original'] || count($matching)!==1 || $line['gross']!==$reduction['monthly']
+            || bccomp($line['quantity'],'1',8)!==0 || bccomp($line['net'],$reduction['net'],2)<=0
+            || bccomp($line['tax'],$reduction['vat'],2)<0) {
+            throw new RuntimeException('Строка возвращаемого места расходится с подписанным ДС.',409);
+        }
+        [$period]=self::periods($reduction);
+        $line['net']=bcsub($line['net'],$reduction['net'],2);
+        $line['tax']=bcsub($line['tax'],$reduction['vat'],2);
+        $line['gross']=bcadd($line['net'],$line['tax'],2);
+        $line['price']=$basis['includesTax'] ? $line['gross'] : $line['net'];
+        $line['description']='Аренда машино-места '.$reduction['space'].' с '.Documents::dateText($period[0])
+            .' по '.Documents::dateText($period[1]).' по ДС № '.$reduction['number'];
+        $basis['lines'][$key]=$line;
+        $basis['tax']=bcsub($basis['tax'],$reduction['vat'],2);
+        $basis['amount']=bcsub($basis['amount'],$reduction['credit'],2);
+        return $basis;
+    }
+
     public static function periods(array $fact): array
     {
         [$first,$last]=InvoicePeriods::bounds($fact['month']);

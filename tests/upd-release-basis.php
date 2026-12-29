@@ -102,9 +102,57 @@ $check = ['matched'=>false, 'all_linked'=>true, 'bank_confirmed'=>true, 'bills'=
     'calculated'=>'106.00', 'billed'=>'105.00', 'received'=>'105.00'];
 $decision = ['source'=>'onec','amount'=>'105.00'];
 releaseExpect(UpdReleaseBasis::comparison($check, $decision), null, 'accepted 1C amount with verified payment');
-releaseExpect(UpdReleaseBasis::comparison($check, ['source'=>'erp','amount'=>'106.00']) !== null, true, 'a different approved amount needs evidence');
+releaseExpect(UpdReleaseBasis::comparison($check, ['source'=>'erp','amount'=>'106.00']), null,
+    'a current accepted ERP amount is passed to the source line checks');
+releaseExpect(UpdReleaseBasis::comparison($check, ['source'=>'erp','amount'=>'107.00']) !== null, true,
+    'an ERP amount that no longer matches the calculation cannot be used');
 releaseExpect(UpdReleaseBasis::comparison(array_replace($check, ['bank_confirmed'=>false]), $decision) !== null, true,
     'accepted amount cannot override missing bank evidence');
+$zero = array_replace($check,['calculated'=>'105.00','received'=>'0.00','bank_confirmed'=>false]);
+releaseExpect(UpdReleaseBasis::comparison($zero,[])!==null,true,'zero payment requires an explicit issue decision');
+releaseExpect(UpdReleaseBasis::comparison($zero,[],issueWithoutPayment:true),null,
+    'the unpaid decision can release one linked invoice for its verified amount');
+releaseExpect(UpdReleaseBasis::comparison(array_replace($zero,['calculated'=>'106.00']),[],issueWithoutPayment:true)!==null,true,
+    'the unpaid decision cannot settle an unapproved amount discrepancy');
+releaseExpect(UpdReleaseBasis::comparison(array_replace($zero,['received'=>null]),$decision,issueWithoutPayment:true)!==null,true,
+    'an unknown payment cannot be treated as zero');
+releaseExpect(UpdReleaseBasis::comparison($zero+['payment_purpose_issue'=>true],$decision,issueWithoutPayment:true)!==null,true,
+    'the unpaid decision does not override an unresolved bank conflict');
+releaseExpect(UpdReleaseBasis::comparison(array_replace($zero,['bills'=>[$bill,$bill]]),$decision,issueWithoutPayment:true)!==null,true,
+    'the unpaid decision cannot be reused for several original invoices');
+
+$erpAmount=new ReflectionMethod(UpdReleaseBasis::class,'onErpAmount');
+$accepted=$erpAmount->invoke(null,$result,'106.00',null);
+releaseExpect([$accepted['amount'],$accepted['tax'],$accepted['lines'][0]['net']],['106.00','5.05','100.95'],
+    'a single line is priced for the accepted ERP amount');
+UpdReleaseBasis::assertInvoiceUnchanged($record,$accepted,$invoice,$month);
+releaseReject(fn()=> $erpAmount->invoke(null,$several,'106.00',null),'multiple lines need an identified basis for the ERP amount');
+
+$signed=['month'=>'2026-12','effective'=>'2026-12-17','agreement_date'=>'2026-12-17','rate_from'=>'2026-12-18',
+    'original'=>'78590.00','monthly'=>'20000.00','remaining'=>'58590.00','credit'=>'9032.26','net'=>'8602.15',
+    'vat'=>'430.11','space'=>'2.2','number'=>'9'];
+$parkingLine=static fn(string $space,string $quantity,string $price,string $sum,string $vat):array=>array_replace($december,[
+    'Содержание'=>'Аренда машино-место '.$space.' за декабрь 2026 г.','Количество'=>$quantity,'Цена'=>$price,
+    'Сумма'=>$sum,'СуммаНДС'=>$vat,
+]);
+$parkingInvoice=array_replace($invoice,['amount'=>'78590.00']);
+$parkingRecord=array_replace($record,['СуммаДокумента'=>'78590.00','Товары'=>[
+    $parkingLine('1.46','1','19800.00','19800.00','990.00'),
+    $parkingLine('3.85 и 3.86','2','18000.00','36000.00','1800.00'),
+    $parkingLine('2.2','1','19047.62','19047.62','952.38'),
+]]);
+$parking=UpdReleaseBasis::fromInvoice($parkingRecord,$ref,$parkingInvoice,array_replace($bill,['amount'=>'78590.00']),'2026-12');
+$reduced=$erpAmount->invoke(null,$parking,'69557.74',$signed);
+releaseExpect([$reduced['amount'],$reduced['tax'],array_column($reduced['lines'],'gross')],
+    ['69557.74','3312.27',['20790.00','37800.00','10967.74']],'the signed reduction changes only the returned parking space');
+UpdReleaseBasis::assertInvoiceUnchanged($parkingRecord,$reduced,$parkingInvoice,'2026-12');
+$parkingRecord['Товары'][2]['Содержание']='Аренда парковочного места 2.21 за декабрь 2026 г.';
+try {
+    UpdReleaseBasis::assertInvoiceUnchanged($parkingRecord,$reduced,$parkingInvoice,'2026-12');
+    throw new LogicException('A different parking place was accepted.');
+} catch (RuntimeException $error) {
+    releaseExpect($error->getCode(),409,'the signed refund cannot be applied to another parking space in 1C');
+}
 
 $bankPayment = new ReflectionMethod(MonthlyBankEvidence::class, 'payment');
 $originals = [$ref=>['number'=>'АЯИП-000012','party_ref'=>$party,'currency_ref'=>'RUB','status'=>'Проведён']];
