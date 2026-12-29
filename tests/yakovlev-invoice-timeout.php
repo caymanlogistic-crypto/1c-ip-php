@@ -48,6 +48,7 @@ expectOnecTimeout('Expense invoice deletion',120,fn()=>$expense->delete('invoice
 expectOnecTimeout('Expense sale creation',120,fn()=>$expenseUpd->create('sale',['Ref_Key'=>$saleKey]));
 expectOnecTimeout('Expense sale posting',120,fn()=>$expenseUpd->setSalePosted($saleKey,true));
 expectOnecTimeout('Expense sale flag',120,fn()=>$expenseUpd->setUniversal($saleKey,'TEST',true));
+expectOnecTimeout('Expense sale flag removal',120,fn()=>$expenseUpd->setUniversal($saleKey,'TEST',false));
 expectOnecTimeout('Expense sale deletion',120,fn()=>$expenseUpd->delete('sale',$saleKey,'TEST'));
 expectOnecTimeout('Expense UPD creation',120,fn()=>$expenseUpd->create('upd',[
     'Ref_Key'=>$updKey,'ВидСчетаФактуры'=>'НаРеализацию','Организация_Key'=>OnecMapping::ORGANIZATION,
@@ -58,5 +59,7 @@ expectOnecTimeout('Expense UPD unposting',120,fn()=>$expenseUpd->unpostIssued($u
 expectOnecTimeout('Expense UPD deletion',120,fn()=>$expenseUpd->delete('upd',$updKey,'TEST'));
 expectOnecTimeout('Demo invoice creation',24,fn()=>$demo->create('invoice',['Ref_Key'=>$key]));
 expectOnecTimeout('Sale creation',24,fn()=>$sale->create('sale',['Ref_Key'=>$saleKey]));
+expectOnecTimeout('Rent sale flag setup',24,fn()=>$sale->setUniversal($saleKey,'TEST',true));
+expectOnecTimeout('Rent sale flag removal on rollback',60,fn()=>$sale->setUniversal($saleKey,'TEST',false));
 
 echo "1C request timeouts OK\n";
