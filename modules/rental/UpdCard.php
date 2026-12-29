@@ -167,7 +167,6 @@ final class UpdCard
         $drafts=[];
         $release=[];
         $rows=[];
-        $priorityIssues=[];
         $counts=array_fill_keys([...array_keys(self::FILTERS),'resolved','ready','prepared'],0);
         $totals=array_fill_keys(array_keys(self::FILTERS),['invoices'=>[],'upd'=>[]]);
         $matched=[];
@@ -178,7 +177,7 @@ final class UpdCard
         $canTrack=$prepare || UpdAmountDecision::canDecide();
         $journal=$canTrack ? UpdClosing::journal($db,$month) : [];
         $track=$canTrack && ($closingDate!==null || $journal);
-        foreach (UpdRegister::invoices($db,$month,byParty:$prepare) as $invoice) {
+        foreach (UpdRegister::invoices($db,$month,byParty:true) as $invoice) {
             $archived=$onec[(int)$invoice['id']] ?? null;
             $basis=UpdEvidence::basis($db,$invoice,$month);
             $row=UpdRegister::row($db,$invoice,$month,$rentAmounts,$archived['party_type'] ?? null,$basis);
@@ -314,11 +313,8 @@ final class UpdCard
                 : ($multipleBills ? self::note('За весь договор') : '')));
             $cells=[$tenant,View::e($invoice['contract_number']),$calculated,$invoiceCell,
                 self::money($supplement ? $check['received'] : ($bill['paid_from_1c'] ?? null)),$invoiceReference,$decision,$action];
-            $position=$counts['all'];
-            $cells['_attrs']='data-upd-group="'.$group.'" data-upd-position="'.$position.'"'
-                .($moneyMismatch?' data-upd-amount-issue':'').($visible?'':' hidden');
-            if ($filter==='figures' && $moneyMismatch) $priorityIssues[]=$cells;
-            else $rows[]=$cells;
+            $cells['_attrs']='data-upd-group="'.$group.'"'.($visible?'':' hidden');
+            $rows[]=$cells;
         }
         foreach (RentalServices::monthRows($db,$month) as $service) {
             if (isset($matched[$service['charge_id'] ?? ''])) continue;
@@ -333,12 +329,11 @@ final class UpdCard
                 ? self::issueAction('/rental/service?'.http_build_query(['id'=>$service['service_id'],'period'=>$month]),'Разобрать') : '';
             $rows[]=[View::e($service['kind']),View::e($lease['number']),
                 self::money($service['amount']),'—','—','','<strong class="registry-ui-error">Нет счёта</strong>',$serviceAction,
-                '_attrs'=>'data-upd-group="figures" data-upd-position="'.$counts['all'].'"'
-                    .(in_array($filter,['all','figures'],true)?'':' hidden')];
+                '_attrs'=>'data-upd-group="figures"'.(in_array($filter,['all','figures'],true)?'':' hidden')];
         }
         if ($prepare) return self::draftPreview($month,$filter,$counts['figures'],$ready,$drafts,$release,$journal,$availability);
         $table=Controller::table(['Арендатор','№ договора','Расчёт ERP','Выставлено в 1С',
-            'Получено в 1С','Счёт 1С','Статус','Действия'],array_merge($priorityIssues,$rows),
+            'Получено в 1С','Счёт 1С','Статус','Действия'],$rows,
             ['text','text','money','money','money','text','text','text'],inferRowLinks:false,
             profile:'rental-amount-comparison',horizontalScroll:true,showEmptyRow:$counts[$filter]===0);
         $draftAction='';
@@ -556,7 +551,7 @@ final class UpdCard
                 .View::e($resetStatus).'</span>';
         if ($state==='saved' && !UpdClosing::sent($entry)) $cell.='<div class="registry-ui-reason"><a href="https://diadoc.kontur.ru/'
             .\Modules\Integrations\YakovlevDiadocApi::SELLER_BOX.'/Folder/Drafts" target="_blank" rel="noopener">Открыть черновики</a></div>';
-        if ($canOperate && in_array($state,['error','running','queued'],true) && empty($entry['rollback_started'])) {
+        if ($canOperate && $state==='error' && empty($entry['rollback_started'])) {
             $cell.=self::closingForm($month,$filter,UpdClosing::RETRY,'Проверить и продолжить',$entry);
         }
         if ($canOperate && $entry['mode']==='trial' && $state!=='rolled_back' && !UpdClosing::sent($entry)) {

@@ -496,23 +496,13 @@
     const tbody = list?.querySelector('tbody');
     if (!tbody || button?.name!=='flag') return false;
     const flag = button.value;
-    const rows = [...tbody.querySelectorAll('[data-upd-group]')];
-    rows.sort((a,b)=>{
-      if (flag==='figures') {
-        const priority = Number(b.hasAttribute('data-upd-amount-issue'))-Number(a.hasAttribute('data-upd-amount-issue'));
-        if (priority) return priority;
-      }
-      return Number(a.dataset.updPosition)-Number(b.dataset.updPosition);
-    });
     let visible = 0;
-    const empty = tbody.querySelector('[data-registry-empty]');
-    for (const row of rows) {
+    for (const row of tbody.querySelectorAll('[data-upd-group]')) {
       const group = row.dataset.updGroup;
       row.hidden = flag!=='all' && group!==flag && !(flag==='review' && ['resolved','ready'].includes(group));
       if (!row.hidden) visible++;
-      tbody.insertBefore(row,empty);
     }
-    empty.hidden = visible!==0;
+    tbody.querySelector('[data-registry-empty]').hidden = visible!==0;
     for (const summary of list.querySelectorAll('[data-upd-totals]')) {
       summary.hidden = summary.dataset.updTotals!==flag;
     }

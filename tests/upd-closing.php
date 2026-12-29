@@ -66,6 +66,16 @@ closingCheck(substr_count($popup,'data-upd-closing-action="upd.closing-batch"')=
 closingCheck(substr_count($popup,'>Готов к выпуску<')===2 && substr_count($popup,'data-upd-choice')===2
     && str_contains($popup,'Проверьте сумму.') && !str_contains($popup,'>Разобрать<') && !str_contains($popup,'>Решение<'),
     'fresh and rolled-back eligible rows show the same status, and disagreements have no action in the release popup');
+$renderEntry=new ReflectionMethod(UpdCard::class,'closingEntry');
+$retryEntry=['mode'=>'batch','invoice_id'=>10,'operation'=>'retry','stage'=>'preflight','error'=>'Сбой 1С.'];
+foreach (['queued'=>false,'running'=>false,'error'=>true,'rolled_back'=>false] as $state=>$showRetry) {
+    $html=$renderEntry->invoke(null,'2026-12','review',$retryEntry+['state'=>$state],true);
+    closingCheck(str_contains($html,'data-upd-closing-action="upd.closing-retry"')===$showRetry,
+        'retry button visibility for '.$state);
+}
+$rollbackError=$renderEntry->invoke(null,'2026-12','review',$retryEntry+['state'=>'error','rollback_started'=>true],true);
+closingCheck(!str_contains($rollbackError,'data-upd-closing-action="upd.closing-retry"'),
+    'a failed rollback does not offer a release retry');
 $journal=APP_ROOT.'/private/integrations/yakovlev-diadoc-monthly-closing.json';
 if (is_file($journal)) throw new RuntimeException('Closing fixture needs an empty local journal.');
 \Modules\Integrations\Config::key();
