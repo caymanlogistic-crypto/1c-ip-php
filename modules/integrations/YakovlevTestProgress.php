@@ -8,6 +8,7 @@ use App\{SafeErrors,View};
 final class YakovlevTestProgress
 {
     public const CONTENT_TYPE = 'text/event-stream';
+    private const FASTCGI_FLUSH_BYTES = 8192;
 
     private int $started;
     private int $lastEvent;
@@ -97,7 +98,12 @@ final class YakovlevTestProgress
             ($this->record)($event);
             return;
         }
-        echo 'data: ',json_encode($event,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),"\n\n";
+        $frame = 'data: '.json_encode($event,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)."\n\n";
+        // Apache can hold short FastCGI writes until the response ends. SSE clients ignore comments.
+        if (PHP_SAPI==='fpm-fcgi' && strlen($frame)<self::FASTCGI_FLUSH_BYTES) {
+            $frame = str_pad($frame.':', self::FASTCGI_FLUSH_BYTES-2)."\n\n";
+        }
+        echo $frame;
         flush();
     }
 
