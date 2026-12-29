@@ -569,7 +569,7 @@ final class YakovlevSandbox
         $timeout=match (true) {
             $method==='GET'=>90,
             ($this->variableExpense || $rentInvoice || $rentContract!==null) && isset($this->closing[$group])=>120,
-            $closing && $salePatch && $body['ЭтоУниверсальныйДокумент']===false=>60,
+            isset($this->closing[$group]) && in_array($group,['sale','upd'],true)=>60,
             default=>24,
         };
         $send = fn(): array=>$this->send($method,$url,$headers,$body,$posting,$timeout);

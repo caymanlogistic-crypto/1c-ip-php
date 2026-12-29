@@ -38,7 +38,12 @@ $expense=new YakovlevSandbox($profile,'',0,production:true,closing:['invoice'=>$
 $expenseUpd=new YakovlevSandbox($profile,'',0,reference:[],production:true,
     closing:['sale'=>$saleKey,'upd'=>$updKey],variableExpense:true);
 $demo=new YakovlevSandbox($profile,'',0);
-$sale=new YakovlevSandbox($profile,'',0,production:true,closing:['sale'=>$saleKey]);
+$rentUpd=new YakovlevSandbox($profile,'',0,reference:[],production:true,
+    closing:['sale'=>$saleKey,'upd'=>$updKey]);
+$issuedBody=[
+    'Ref_Key'=>$updKey,'ВидСчетаФактуры'=>'НаРеализацию','Организация_Key'=>OnecMapping::ORGANIZATION,
+    'ДокументОснование'=>$saleKey,'ДокументОснование_Type'=>'StandardODATA.Document_РеализацияТоваровУслуг',
+];
 
 expectOnecTimeout('Expense invoice creation',120,fn()=>$expense->create('invoice',['Ref_Key'=>$key]));
 expectOnecTimeout('Expense invoice posting',120,fn()=>$expense->setReferenceInvoicePosted($key,true));
@@ -50,16 +55,22 @@ expectOnecTimeout('Expense sale posting',120,fn()=>$expenseUpd->setSalePosted($s
 expectOnecTimeout('Expense sale flag',120,fn()=>$expenseUpd->setUniversal($saleKey,'TEST',true));
 expectOnecTimeout('Expense sale flag removal',120,fn()=>$expenseUpd->setUniversal($saleKey,'TEST',false));
 expectOnecTimeout('Expense sale deletion',120,fn()=>$expenseUpd->delete('sale',$saleKey,'TEST'));
-expectOnecTimeout('Expense UPD creation',120,fn()=>$expenseUpd->create('upd',[
-    'Ref_Key'=>$updKey,'ВидСчетаФактуры'=>'НаРеализацию','Организация_Key'=>OnecMapping::ORGANIZATION,
-    'ДокументОснование'=>$saleKey,'ДокументОснование_Type'=>'StandardODATA.Document_РеализацияТоваровУслуг',
-]));
+expectOnecTimeout('Expense UPD creation',120,fn()=>$expenseUpd->create('upd',$issuedBody));
 expectOnecTimeout('Expense UPD posting',120,fn()=>$expenseUpd->postReferenceIssued($updKey));
 expectOnecTimeout('Expense UPD unposting',120,fn()=>$expenseUpd->unpostIssued($updKey));
 expectOnecTimeout('Expense UPD deletion',120,fn()=>$expenseUpd->delete('upd',$updKey,'TEST'));
 expectOnecTimeout('Demo invoice creation',24,fn()=>$demo->create('invoice',['Ref_Key'=>$key]));
-expectOnecTimeout('Sale creation',24,fn()=>$sale->create('sale',['Ref_Key'=>$saleKey]));
-expectOnecTimeout('Rent sale flag setup',24,fn()=>$sale->setUniversal($saleKey,'TEST',true));
-expectOnecTimeout('Rent sale flag removal on rollback',60,fn()=>$sale->setUniversal($saleKey,'TEST',false));
+expectOnecTimeout('Rent sale creation',60,fn()=>$rentUpd->create('sale',['Ref_Key'=>$saleKey]));
+expectOnecTimeout('Rent sale posting',60,fn()=>$rentUpd->setSalePosted($saleKey,true));
+expectOnecTimeout('Rent sale flag setup',60,fn()=>$rentUpd->setUniversal($saleKey,'TEST',true));
+expectOnecTimeout('Rent sale flag removal',60,fn()=>$rentUpd->setUniversal($saleKey,'TEST',false));
+expectOnecTimeout('Rent sale unposting',60,fn()=>$rentUpd->setSalePosted($saleKey,false));
+expectOnecTimeout('Rent sale deletion',60,fn()=>$rentUpd->delete('sale',$saleKey,'TEST'));
+expectOnecTimeout('Rent UPD creation',60,fn()=>$rentUpd->create('upd',$issuedBody));
+expectOnecTimeout('Rent UPD posting',60,fn()=>$rentUpd->postReferenceIssued($updKey));
+expectOnecTimeout('Rent UPD unposting',60,fn()=>$rentUpd->unpostIssued($updKey));
+expectOnecTimeout('Rent UPD deletion',60,fn()=>$rentUpd->delete('upd',$updKey,'TEST'));
+expectOnecTimeout('Rent sale verification',90,fn()=>$rentUpd->get('sale',$saleKey));
+expectOnecTimeout('Rent UPD verification',90,fn()=>$rentUpd->get('upd',$updKey));
 
 echo "1C request timeouts OK\n";
