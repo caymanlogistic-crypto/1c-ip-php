@@ -116,6 +116,16 @@
     }
     if (!dialog || closingRunning) return;
     const active = ['starting','running'].includes(data.batch?.state);
+    const queueFooter = dialog.querySelector('[data-upd-queue-footer]');
+    if (queueFooter) {
+      queueFooter.hidden = !active;
+      if (active) {
+        const {kind, processed, total, errors} = data.batch;
+        const action = kind === 'sample-rollback' ? 'Откат УПД' : 'Выпуск УПД';
+        queueFooter.querySelector('.alert-body-title').textContent =
+          action + ' · Обработано ' + processed + ' из ' + total + (errors ? ' · ошибок ' + errors : '');
+      }
+    }
     const date = dialog.querySelector('[data-upd-date-picker]')?.value || '';
     if (!startingBatch && active) showBatchError(dialog, '');
     if (!startingBatch && data.batch?.state === 'paused' && data.batch.notice) showBatchError(dialog, data.batch.notice);
@@ -128,12 +138,15 @@
       updateClosingDate(batchForm, date);
     }
     const trial = dialog.querySelector('#upd-closing-trial button');
-    trial.disabled = active || startingBatch || !data.trialAvailable || !dialog.querySelector('input[form="upd-closing-trial"]');
+    for (const choice of dialog.querySelectorAll('input[form="upd-closing-trial"]')) {
+      choice.disabled = active || !data.trialAvailable || Boolean(choice.closest('tr').querySelector('[data-upd-issue-unavailable="1"]'));
+    }
+    trial.disabled = active || startingBatch || !data.trialAvailable || !dialog.querySelector('input[form="upd-closing-trial"]:enabled');
     const sampleForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample"]');
     const rollbackForm = dialog.querySelector('[data-upd-closing-action="upd.closing-sample-rollback"]');
     const canSample = data.sample.pending || (!data.sample.started && sampleIds(root).length === Number(root.dataset.updSampleSize));
     sampleForm.querySelector('button').disabled = active || startingBatch || !data.sample.ready || !canSample;
-    setActionLabel(sampleForm, data.sample.pending ? 'Продолжить пробу на 5 компаний' : 'Пробный выпуск на 5 компаний');
+    setActionLabel(sampleForm, data.sample.pending ? 'Продолжить пробу на 5 контрагентов' : 'Пробный выпуск на 5 контрагентов');
     sampleForm.dataset.updResume = data.sample.pending ? '1' : '0';
     updateClosingDate(sampleForm, date);
     rollbackForm.hidden = !data.sample.started;
@@ -292,6 +305,12 @@
       }
       const result = await request();
       progress.finish(result.message, Boolean(result.failed));
+      if (!result.failed && progressDialog.open) {
+        const autoClose = setTimeout(() => {
+          if (progressDialog.isConnected && progressDialog.open) progressDialog.close();
+        }, 4000);
+        progressDialog.addEventListener('close', () => clearTimeout(autoClose), {once:true});
+      }
     } catch (error) {
       progress.finish(error.message, true);
     } finally {
